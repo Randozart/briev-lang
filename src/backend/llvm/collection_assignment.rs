@@ -164,7 +164,7 @@ mod tests {
         backend.generate(&items, None);
         let mut body = String::new();
         let stored =
-            backend.ensure_typed_value(&mut body, "  ", "i64", "%value", Some(Type::float()), None);
+            backend.ensure_typed_value(&mut body, "  ", "i64", "%value", Some(Type::float()));
         let ir = format!(
             "define i64 @box(float %value) {{\nentry:\n{body}  ret i64 {stored}\n}}\n\
             define i32 @main() {{\nentry:\n  %got = call i64 @box(float 5.000000e-01)\n\

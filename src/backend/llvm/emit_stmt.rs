@@ -2423,14 +2423,7 @@ pub(crate) fn emit_foreach_statement(
         IterKind::OpCollection { count, .. } | IterKind::VectorField { count, .. } => {
             let zero = backend.fun.gen_reg();
             writeln!(out, "{}{} = add {} 0, 0", indent, zero, slot_ty).ok();
-            let bound = backend.ensure_typed_value(
-                out,
-                indent,
-                &slot_ty,
-                count,
-                Some(Type::int()),
-                backend.ctx.type_universe.clone().as_ref(),
-            );
+            let bound = backend.ensure_typed_value(out, indent, &slot_ty, count, Some(Type::int()));
             (zero, bound, "slt")
         }
         IterKind::Tier1Cursor { iter_reg, .. } => (iter_reg.clone(), String::new(), ""),
@@ -3518,15 +3511,7 @@ fn adapt_word_store_value(
             return converted;
         }
     }
-    let universe = backend.ctx.type_universe.clone();
-    backend.ensure_typed_value(
-        out,
-        indent,
-        slot_ty,
-        &val.name,
-        Some(val.ty.clone()),
-        universe.as_ref(),
-    )
+    backend.ensure_typed_value(out, indent, slot_ty, &val.name, Some(val.ty.clone()))
 }
 
 fn store_word_pointer_value(
@@ -3918,7 +3903,6 @@ pub(crate) fn emit_assign_statement(
                             &salt,
                             &val.name,
                             Some(val.ty.clone()),
-                            backend.ctx.type_universe.clone().as_ref(),
                         );
                         writeln!(
                             out,
@@ -4474,7 +4458,6 @@ pub(crate) fn emit_assign_statement(
                         &alt,
                         &val.name,
                         Some(val.ty.clone()),
-                        backend.ctx.type_universe.clone().as_ref(),
                     );
                     writeln!(
                         out,
@@ -5349,14 +5332,8 @@ pub(crate) fn emit_let_statement(
         } else {
             writeln!(out, "{}{} = alloca {}, align 8", indent, slot, slot_ty).ok();
         }
-        let store_val = backend.ensure_typed_value(
-            out,
-            indent,
-            &slot_ty,
-            &val.name,
-            Some(val.ty.clone()),
-            None,
-        );
+        let store_val =
+            backend.ensure_typed_value(out, indent, &slot_ty, &val.name, Some(val.ty.clone()));
         writeln!(
             out,
             "{}store {} {}, ptr {}",

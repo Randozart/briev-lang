@@ -3916,22 +3916,8 @@ impl LlvmBackend {
             };
             let _ = stride;
             let sub = self.fun.gen_reg();
-            let lo_name = self.ensure_typed_value(
-                out,
-                indent,
-                &hw,
-                &lo.name,
-                Some(lo.ty),
-                self.ctx.type_universe.clone().as_ref(),
-            );
-            let hi_name = self.ensure_typed_value(
-                out,
-                indent,
-                &hw,
-                &hi.name,
-                Some(hi.ty),
-                self.ctx.type_universe.clone().as_ref(),
-            );
+            let lo_name = self.ensure_typed_value(out, indent, &hw, &lo.name, Some(lo.ty));
+            let hi_name = self.ensure_typed_value(out, indent, &hw, &hi.name, Some(hi.ty));
             // 2026-09-09 (Family C): state prefix when the symbol is
             // a pure-Briev defn (all defns carry %state).
             let st_sub = if self.ctx.defn_takes_state("briev_str_substr") {
@@ -3997,7 +3983,6 @@ impl LlvmBackend {
                 &hw,
                 &array_reg.name,
                 Some(array_reg.ty.clone()),
-                self.ctx.type_universe.clone().as_ref(),
             );
             let block = self.fun.gen_reg();
             writeln!(
@@ -4055,40 +4040,13 @@ impl LlvmBackend {
                 Type::Applied(_, args) => args.first().cloned().unwrap_or_else(Type::int),
                 _ => Type::int(),
             };
-            let lo_i64 = self.ensure_typed_value(
-                out,
-                indent,
-                "i64",
-                &lo.name,
-                Some(lo.ty.clone()),
-                self.ctx.type_universe.clone().as_ref(),
-            );
-            let hi_i64 = self.ensure_typed_value(
-                out,
-                indent,
-                "i64",
-                &hi.name,
-                Some(hi.ty.clone()),
-                self.ctx.type_universe.clone().as_ref(),
-            );
-            let n_i64 = self.ensure_typed_value(
-                out,
-                indent,
-                "i64",
-                &n_reg,
-                Some(Type::int()),
-                self.ctx.type_universe.clone().as_ref(),
-            );
+            let lo_i64 = self.ensure_typed_value(out, indent, "i64", &lo.name, Some(lo.ty.clone()));
+            let hi_i64 = self.ensure_typed_value(out, indent, "i64", &hi.name, Some(hi.ty.clone()));
+            let n_i64 = self.ensure_typed_value(out, indent, "i64", &n_reg, Some(Type::int()));
             let gathered = if let Some(stride_expr) = stride {
                 let st = emit_view_expr(self, out, stride_expr, indent);
-                let st_i64 = self.ensure_typed_value(
-                    out,
-                    indent,
-                    "i64",
-                    &st.name,
-                    Some(st.ty.clone()),
-                    self.ctx.type_universe.clone().as_ref(),
-                );
+                let st_i64 =
+                    self.ensure_typed_value(out, indent, "i64", &st.name, Some(st.ty.clone()));
                 let buf = self.fun.gen_reg();
                 let gp = if self.ctx.defn_takes_state("briev_slice_strided64") {
                     "ptr %state, "
@@ -5785,14 +5743,7 @@ impl LlvmBackend {
             self.llvm_type(&val.ty)
         };
         let asz = types::type_size(&val.ty, self.ctx.type_universe.as_ref()).max(1);
-        let store_val = self.ensure_typed_value(
-            out,
-            indent,
-            &alt,
-            &val.name,
-            Some(val.ty.clone()),
-            self.ctx.type_universe.clone().as_ref(),
-        );
+        let store_val = self.ensure_typed_value(out, indent, &alt, &val.name, Some(val.ty.clone()));
         writeln!(
             out,
             "{}  store atomic {} {}, ptr {} {}, align {}",
@@ -8724,14 +8675,8 @@ impl LlvmBackend {
                         self.llvm_type(&val.ty)
                     };
                     let asz = types::type_size(&val.ty, self.ctx.type_universe.as_ref()).max(1);
-                    let store_val = self.ensure_typed_value(
-                        out,
-                        indent,
-                        &alt,
-                        &val.name,
-                        Some(val.ty.clone()),
-                        self.ctx.type_universe.clone().as_ref(),
-                    );
+                    let store_val =
+                        self.ensure_typed_value(out, indent, &alt, &val.name, Some(val.ty.clone()));
                     writeln!(
                         out,
                         "{}  store atomic {} {}, ptr {} {}, align {}",

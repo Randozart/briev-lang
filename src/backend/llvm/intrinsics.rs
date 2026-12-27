@@ -1292,14 +1292,7 @@ fn coerce_float_operand(
 /// Emit an expression and adapt it to the i64 C-runtime ABI slot.
 fn emit_arg_i64(backend: &mut LlvmBackend, out: &mut String, arg: &Expr, indent: &str) -> String {
     let reg = backend.emit_expr(out, arg, indent);
-    backend.ensure_typed_value(
-        out,
-        indent,
-        "i64",
-        &reg.name,
-        Some(reg.ty),
-        backend.ctx.type_universe.clone().as_ref(),
-    )
+    backend.ensure_typed_value(out, indent, "i64", &reg.name, Some(reg.ty))
 }
 
 /// 2026-08-10: Truncate an i64-valued Int intrinsic result to the target int
@@ -2864,14 +2857,7 @@ fn emit_resize(
     let creg = backend.emit_expr(out, &args[1], indent);
     let h = backend.pointer_handle_of(out, indent, &hreg);
     let hw = format!("i{}", backend.ctx.int_bits);
-    let cap = backend.ensure_typed_value(
-        out,
-        indent,
-        &hw,
-        &creg.name,
-        Some(creg.ty.clone()),
-        backend.ctx.type_universe.clone().as_ref(),
-    );
+    let cap = backend.ensure_typed_value(out, indent, &hw, &creg.name, Some(creg.ty.clone()));
     let call = backend.fun.gen_reg();
     let rsym = bridge_symbol(backend, "coll_resize", "__briev_coll_resize");
     let ret = backend.defn_call_ret_ll(&rsym);
@@ -2914,14 +2900,7 @@ fn emit_ensure_cap(
     let nreg = backend.emit_expr(out, &args[1], indent);
     let h = backend.pointer_handle_of(out, indent, &hreg);
     let hw = format!("i{}", backend.ctx.int_bits);
-    let n = backend.ensure_typed_value(
-        out,
-        indent,
-        &hw,
-        &nreg.name,
-        Some(nreg.ty.clone()),
-        backend.ctx.type_universe.clone().as_ref(),
-    );
+    let n = backend.ensure_typed_value(out, indent, &hw, &nreg.name, Some(nreg.ty.clone()));
     let p = backend.fun.gen_reg();
     let cap_gep = backend.fun.gen_reg();
     let cur_cap = backend.fun.gen_reg();

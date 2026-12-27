@@ -195,3 +195,27 @@ fn cyclic_graph(mut seed: usize) -> Graph {
     }
     graph
 }
+
+#[test]
+fn copy_edges_merge_late_facts_in_both_directions_without_consuming_the_source() {
+    let mut graph = Graph::default();
+    let a = graph.root();
+    let b = graph.root();
+    graph.constants[a].insert(7);
+    graph.constants[b].insert(11);
+    graph.inexact_constants.insert(a);
+    assert!(!graph.apply(&Constraint::Copy(a, a), None, 1));
+    assert!(graph.apply(&Constraint::Copy(a, b), None, 1));
+    assert_eq!(graph.points[a].iter().collect::<Vec<_>>(), [a]);
+    assert_eq!(graph.constants[a], BTreeSet::from([7]));
+    assert_eq!(graph.points[b].iter().collect::<Vec<_>>(), [a, b]);
+    assert_eq!(graph.constants[b], BTreeSet::from([7, 11]));
+    assert!(graph.inexact_constants.contains(&b));
+    assert!(!graph.apply(&Constraint::Copy(a, b), None, 1));
+    assert!(graph.apply(&Constraint::Copy(b, a), None, 1));
+    assert_eq!(graph.points[a], graph.points[b]);
+    graph.constants[b].insert(13);
+    assert!(graph.apply(&Constraint::Copy(b, a), None, 1));
+    assert_eq!(graph.constants[a], BTreeSet::from([7, 11, 13]));
+    assert!(!graph.apply(&Constraint::Copy(b, a), None, 1));
+}

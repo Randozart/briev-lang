@@ -2714,7 +2714,6 @@ impl LlvmBackend {
                             &slot_ty,
                             &reg.name,
                             Some(reg.ty.clone()),
-                            None,
                         );
                         writeln!(out, "  store {} {}, ptr {}", slot_ty, store_val, slot).ok();
                         self.fun.let_binding_allocas.insert(slot.clone());

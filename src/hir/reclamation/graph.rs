@@ -6,7 +6,8 @@
 use super::super::expr::HirExpr;
 use super::super::program::HirCallable;
 use crate::analysis::reclamation::{
-    Constraint, ReclamationPlan, ReturnType, UnannotatedForeignArg, node_set::NodeSet, storage,
+    Constraint, ReclamationPlan, ReturnType, UnannotatedForeignArg, node_set::NodeSet,
+    propagate_copy, storage,
 };
 use crate::ast::{BinaryOpKind, Type};
 use crate::casting::graph::CastingGraph;
@@ -482,15 +483,13 @@ impl Graph {
                 self.interior_bases.union_with(&roots);
                 self.points[target].union_with(&roots) | self.inexact_constants.insert(target)
             }
-            Constraint::Copy(source, target) => {
-                let refs = self.points[source].clone();
-                let constants = self.constants[source].clone();
-                let inexact = self.inexact_constants.contains(&source)
-                    && self.inexact_constants.insert(target);
-                self.points[target].union_with(&refs)
-                    | extend(&mut self.constants[target], constants)
-                    | inexact
-            }
+            Constraint::Copy(source, target) => propagate_copy(
+                &mut self.points,
+                &mut self.constants,
+                &mut self.inexact_constants,
+                source,
+                target,
+            ),
             Constraint::Load(base, result) => {
                 let mut refs =
                     storage::contents_since(&self.points[base], &self.memory, None, after);

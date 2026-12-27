@@ -3996,7 +3996,6 @@ impl LlvmBackend {
             target.slot_llvm_ty,
             &coerced.name,
             Some(coerced.ty.clone()),
-            None,
         )
     }
 
@@ -4517,7 +4516,6 @@ impl LlvmBackend {
         expected_llvm_ty: &str,
         val: &str,
         briev_ty: Option<Type>,
-        _universe: Option<&crate::type_universe::TypeUniverse>,
     ) -> String {
         // 2026-08-13 (merge fix): Ptr<T> and struct/collection HANDLES are
         // stored as i64 (their llvm_type maps to "ptr" but the register is an

@@ -2609,7 +2609,6 @@ impl LlvmBackend {
                     &elem_llvm,
                     &val.name,
                     Some(val.ty.clone()),
-                    self.ctx.type_universe.clone().as_ref(),
                 );
                 writeln!(out, "  store {} {}, ptr {}", elem_llvm, store_val, elem_gep).ok();
             }
@@ -2751,7 +2750,6 @@ impl LlvmBackend {
                         &field_ty,
                         &vr.name,
                         Some(vr.ty.clone()),
-                        self.ctx.type_universe.clone().as_ref(),
                     );
                     writeln!(
                         out,
@@ -3561,14 +3559,7 @@ impl LlvmBackend {
                     .ok();
                     pointer
                 }
-                _ => self.ensure_typed_value(
-                    out,
-                    indent,
-                    &native_ty,
-                    &val,
-                    Some(Type::bits(64)),
-                    self.ctx.type_universe.clone().as_ref(),
-                ),
+                _ => self.ensure_typed_value(out, indent, &native_ty, &val, Some(Type::bits(64))),
             };
             writeln!(
                 out,
@@ -3694,7 +3685,6 @@ impl LlvmBackend {
                 &element_llvm,
                 &val.name,
                 Some(val.ty.clone()),
-                self.ctx.type_universe.clone().as_ref(),
             );
             writeln!(
                 out,
@@ -3758,14 +3748,8 @@ impl LlvmBackend {
                     .and_then(|rest| rest.split_once('x'))
                     .map(|(_, t)| t.trim().trim_end_matches(']').trim().to_string())
                     .unwrap_or_else(|| "i64".to_string());
-                let store_val = self.ensure_typed_value(
-                    out,
-                    indent,
-                    &load_ty,
-                    &val.name,
-                    Some(val.ty.clone()),
-                    self.ctx.type_universe.clone().as_ref(),
-                );
+                let store_val =
+                    self.ensure_typed_value(out, indent, &load_ty, &val.name, Some(val.ty.clone()));
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
@@ -5062,14 +5046,7 @@ impl LlvmBackend {
         // NATIVE LLVM types. The old path forced the handle and every member
         // read through i64, which read past 4-byte pointer slots on wasm32.
         let hw = format!("i{}", self.ctx.int_bits);
-        let handle = self.ensure_typed_value(
-            out,
-            indent,
-            &hw,
-            &val.name,
-            Some(val.ty.clone()),
-            self.ctx.type_universe.clone().as_ref(),
-        );
+        let handle = self.ensure_typed_value(out, indent, &hw, &val.name, Some(val.ty.clone()));
         let hp = self.fun.gen_reg();
         writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, hp, hw, handle).ok();
         for (fname, fty) in fields {
@@ -5109,17 +5086,7 @@ impl LlvmBackend {
             let store_val = match () {
                 _ if native_ty == load_ty => native,
                 _ if load_ty == "i64" => self.adapt_to_i64(out, indent, &native_reg),
-                _ => {
-                    let universe = self.ctx.type_universe.clone();
-                    self.ensure_typed_value(
-                        out,
-                        indent,
-                        &load_ty,
-                        &native,
-                        Some(fty.clone()),
-                        universe.as_ref(),
-                    )
-                }
+                _ => self.ensure_typed_value(out, indent, &load_ty, &native, Some(fty.clone())),
             };
             writeln!(
                 out,

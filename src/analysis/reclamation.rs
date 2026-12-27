@@ -637,15 +637,13 @@ impl Graph {
                 self.interior_bases.union_with(&roots);
                 self.points[target].union_with(&roots) | self.inexact_constants.insert(target)
             }
-            Constraint::Copy(source, target) => {
-                let refs = self.points[source].clone();
-                let constants = self.constants[source].clone();
-                let inexact = self.inexact_constants.contains(&source)
-                    && self.inexact_constants.insert(target);
-                self.points[target].union_with(&refs)
-                    | extend(&mut self.constants[target], constants)
-                    | inexact
-            }
+            Constraint::Copy(source, target) => propagate_copy(
+                &mut self.points,
+                &mut self.constants,
+                &mut self.inexact_constants,
+                source,
+                target,
+            ),
             Constraint::Load(base, result) => {
                 let mut refs =
                     storage::contents_since(&self.points[base], &self.memory, None, after);
@@ -1094,6 +1092,29 @@ impl Graph {
         }
         found
     }
+}
+
+/// 2026-12-27: both solvers merge immutable source facts into a distinct
+/// destination. Borrow disjoint slots to avoid two temporary sets per edge.
+/// If transfers ever replace facts, revisit self-copy and change detection.
+pub(crate) fn propagate_copy(
+    points: &mut [NodeSet],
+    constants: &mut [BTreeSet<i64>],
+    inexact: &mut BTreeSet<Node>,
+    source: Node,
+    target: Node,
+) -> bool {
+    if source == target {
+        return false;
+    }
+    let [refs, dest] = points
+        .get_disjoint_mut([source, target])
+        .expect("valid copy edge");
+    let [known, values] = constants
+        .get_disjoint_mut([source, target])
+        .expect("valid copy edge");
+    let widened = inexact.contains(&source) && inexact.insert(target);
+    dest.union_with(refs) | extend(values, known.iter().copied()) | widened
 }
 
 fn extend<T: Ord>(target: &mut BTreeSet<T>, values: impl IntoIterator<Item = T>) -> bool {
