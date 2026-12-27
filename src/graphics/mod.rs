@@ -1,13 +1,15 @@
 //! Inspect a bound, straight-line draw without invoking a compute backend.
 mod math;
 mod plan;
+mod records;
+use records::Data;
 mod source;
 use crate::ast::*;
 use math::Shape;
 use plan::{Plan, Rate, Value};
 use source::Module;
 use std::collections::BTreeMap;
-type Scope = BTreeMap<String, Value>;
+type Scope = BTreeMap<String, Data>;
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let [mode, path, options @ ..] = args else {
@@ -22,8 +24,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>), String> {
+fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>, plan::Profile), String> {
     let mut entry = None;
+    let mut profile = None;
     let mut rates = BTreeMap::new();
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
@@ -32,6 +35,10 @@ fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>), String> 
         let rate = match flag.as_str() {
             "--entry" if entry.is_none() => {
                 entry = Some(value.as_str());
+                continue;
+            }
+            "--target" if profile.is_none() => {
+                profile = Some(plan::Profile::parse(value)?);
                 continue;
             }
             "--vertex" => Rate::Vertex,
@@ -46,11 +53,15 @@ fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>), String> 
             Ok::<_, String>(())
         })?;
     }
-    Ok((entry.ok_or("select a draw with --entry NAME")?, rates))
+    Ok((
+        entry.ok_or("select a draw with --entry NAME")?,
+        rates,
+        profile.unwrap_or(plan::Profile::Logical),
+    ))
 }
 
 fn explain(source: &str, options: &[String]) -> Result<String, String> {
-    let (entry, mut rates) = bindings(options)?;
+    let (entry, mut rates, profile) = bindings(options)?;
     let module = Module::load(source)?;
     let function = module
         .functions
@@ -62,7 +73,7 @@ fn explain(source: &str, options: &[String]) -> Result<String, String> {
         let rate = rates
             .remove(name.as_str())
             .ok_or_else(|| format!("missing binding for {entry}.{name}"))?;
-        args.push(plan.add(module.shape(ty)?, rate, format!("input {name}"), &[])?);
+        args.push(module.input(&mut plan, name, ty, rate)?);
     }
     if let Some(name) = rates.keys().next() {
         return Err(format!("unknown binding {name}"));
@@ -74,7 +85,7 @@ fn explain(source: &str, options: &[String]) -> Result<String, String> {
         budget: 8192,
     }
     .call(function, &args)?;
-    plan.report(entry, result)
+    plan.report(entry, result.leaf()?, profile)
 }
 
 struct Eval<'a> {
@@ -84,7 +95,7 @@ struct Eval<'a> {
     budget: usize,
 }
 impl Eval<'_> {
-    fn call(&mut self, d: &Definition, args: &[Value]) -> Result<Value, String> {
+    fn call(&mut self, d: &Definition, args: &[Data]) -> Result<Data, String> {
         if self.stack.len() >= 32 || self.stack.contains(&d.name) {
             return Err(format!("recursive or too deep graphics call to {}", d.name));
         }
@@ -101,7 +112,7 @@ impl Eval<'_> {
         }
         let mut scope = Scope::new();
         for ((name, ty), v) in d.parameters.iter().zip(args) {
-            self.bind(&mut scope, name, Some(ty), *v)?;
+            self.bind(&mut scope, name, Some(ty), v.clone())?;
         }
         self.stack.push(d.name.clone());
         let value = self
@@ -110,11 +121,13 @@ impl Eval<'_> {
         self.stack.pop();
         match &d.output_type {
             None => Ok(value),
-            Some(OutputType::Single(ty)) if self.module.shape(ty)? == value.shape => Ok(value),
-            _ => Err(format!(
-                "{} return type disagrees with {}",
-                d.name, value.shape
-            )),
+            Some(OutputType::Single(ty)) => {
+                value
+                    .check(self.module, ty)
+                    .map_err(|e| format!("{} return: {e}", d.name))?;
+                Ok(value)
+            }
+            _ => Err(format!("unsupported return type for {}", d.name)),
         }
     }
 
@@ -123,12 +136,11 @@ impl Eval<'_> {
         scope: &mut Scope,
         name: &str,
         ty: Option<&Type>,
-        v: Value,
+        v: Data,
     ) -> Result<(), String> {
-        if let Some(t) = ty
-            && self.module.shape(t)? != v.shape
-        {
-            return Err(format!("{name} expects {t}, found {}", v.shape));
+        if let Some(t) = ty {
+            v.check(self.module, t)
+                .map_err(|e| format!("{name}: {e}"))?;
         }
         if scope.insert(name.into(), v).is_some() {
             return Err(format!("duplicate binding {name}"));
@@ -136,7 +148,7 @@ impl Eval<'_> {
         Ok(())
     }
 
-    fn body(&mut self, body: &[Statement], scope: &mut Scope) -> Result<Value, String> {
+    fn body(&mut self, body: &[Statement], scope: &mut Scope) -> Result<Data, String> {
         let [lets @ .., Statement::Term(Some(result))] = body else {
             return Err("expected a final term expression".into());
         };
@@ -162,7 +174,7 @@ impl Eval<'_> {
         self.expr(result, scope)
     }
 
-    fn expr(&mut self, e: &Expr, scope: &Scope) -> Result<Value, String> {
+    fn expr(&mut self, e: &Expr, scope: &Scope) -> Result<Data, String> {
         self.budget = self
             .budget
             .checked_sub(1)
@@ -170,21 +182,36 @@ impl Eval<'_> {
         match e {
             Expr::Identifier(n) => scope
                 .get(n)
-                .copied()
+                .cloned()
                 .ok_or_else(|| format!("unbound graphics value {n}")),
-            Expr::Float(v) if (*v as f32).is_finite() => {
-                self.plan
-                    .add(Shape::Float, Rate::Constant, format!("{v:?}"), &[])
-            }
+            Expr::Float(v) if (*v as f32).is_finite() => self
+                .plan
+                .add(Shape::Float, Rate::Constant, format!("{v:?}"), &[])
+                .map(Data::Leaf),
             Expr::Decimal(v) => self
                 .plan
-                .add(Shape::Int, Rate::Constant, v.to_string(), &[]),
+                .add(Shape::Int, Rate::Constant, v.to_string(), &[])
+                .map(Data::Leaf),
+            Expr::Field(base, key) => self.expr(base, scope)?.field(key),
+            Expr::StructLiteral {
+                type_name,
+                fields,
+                specs,
+            } if specs.is_empty() => {
+                let mut data = BTreeMap::new();
+                for (name, expr) in fields {
+                    if data.insert(name.clone(), self.expr(expr, scope)?).is_some() {
+                        return Err(format!("duplicate field {type_name}.{name}"));
+                    }
+                }
+                self.module.record(type_name, data)
+            }
             Expr::BinaryOp(op, l, r) => {
-                let a = self.expr(l, scope)?;
-                let b = self.expr(r, scope)?;
+                let a = self.expr(l, scope)?.leaf()?;
+                let b = self.expr(r, scope)?.leaf()?;
                 let op = op.to_string();
                 let shape = a.shape.binary(&op, b.shape)?;
-                self.plan.pure(shape, op, &[a, b])
+                self.plan.pure(shape, op, &[a, b]).map(Data::Leaf)
             }
             Expr::Call(name, args, _) if !scope.contains_key(name) => {
                 let values = args
@@ -199,7 +226,19 @@ impl Eval<'_> {
                         "unknown graphics function {name}, import the intended operation explicitly"
                     )
                 })?;
-                self.plan.primitive(id, &values)
+                if let ("Raster#", [clip, payload]) = (id.as_str(), values.as_slice()) {
+                    let clip = clip.leaf()?;
+                    return payload.map("payload", &mut |path, v| {
+                        self.plan
+                            .raster(clip, v, path)
+                            .map_err(|e| format!("{path}: {e}"))
+                    });
+                }
+                let leaves = values
+                    .iter()
+                    .map(Data::leaf)
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.plan.primitive(id, &leaves).map(Data::Leaf)
             }
             _ => Err(format!("unsupported graphics expression {e}")),
         }
@@ -223,14 +262,7 @@ pub(crate) fn check_module(path: &str, source: &str) -> Result<bool, String> {
         let args = d
             .parameters
             .iter()
-            .map(|(name, ty)| {
-                plan.add(
-                    module.shape(ty)?,
-                    Rate::Draw,
-                    format!("unbound {name}"),
-                    &[],
-                )
-            })
+            .map(|(name, ty)| module.input(&mut plan, name, ty, Rate::Draw))
             .collect::<Result<Vec<_>, _>>()?;
         Eval {
             module: &module,

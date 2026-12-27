@@ -10,6 +10,7 @@ fn parse(source: &str) -> Result<Vec<TopLevel>, String> {
 }
 
 pub(super) struct Module {
+    pub records: BTreeMap<String, StructDef>,
     pub functions: BTreeMap<String, Definition>,
     pub primitives: BTreeMap<String, String>,
     universe: TypeUniverse,
@@ -18,6 +19,7 @@ pub(super) struct Module {
 impl Module {
     pub fn load(source: &str) -> Result<Self, String> {
         let mut module = Self {
+            records: BTreeMap::new(),
             functions: BTreeMap::new(),
             primitives: BTreeMap::new(),
             universe: TypeUniverse::new(),
@@ -25,6 +27,10 @@ impl Module {
         let mut names = std::collections::BTreeSet::new();
         for item in parse(source)? {
             match item {
+                TopLevel::StaticStruct(s) => {
+                    unique(&mut names, &s.name)?;
+                    module.records.insert(s.name.clone(), s);
+                }
                 TopLevel::Definition(d) => {
                     unique(&mut names, &d.name)?;
                     module.functions.insert(d.name.clone(), d);
@@ -40,11 +46,14 @@ impl Module {
                 }
                 _ => {
                     return Err(
-                        "graphics inspection supports imports and pure defn declarations only"
+                        "graphics inspection supports imports, structs and pure defn declarations only"
                             .into(),
                     );
                 }
             }
+        }
+        for name in module.records.keys() {
+            module.validate_record(name, 0, &mut 1024)?;
         }
         Ok(module)
     }

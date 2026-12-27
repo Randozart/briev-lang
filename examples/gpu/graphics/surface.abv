@@ -1,0 +1,22 @@
+import { Vector } from "std/types/tensor.bv";
+import { raster, centroid, dot, normalize } from "std/graphics.bv";
+
+struct Material {
+    tint: Vector<Float32, 4>;
+    unused: Int;
+};
+
+struct Surface {
+    normal: Vector<Float32, 3>;
+    material: Material;
+};
+
+defn transfer(clip: Vector<Float32, 4>, s: Surface) -> Surface {
+    let v = Surface { normal: centroid(s.normal), material: s.material };
+    term raster(clip, v);
+};
+
+defn shade(clip: Vector<Float32, 4>, s: Surface, light: Vector<Float32, 3>) {
+    let f = transfer(clip, s);
+    term f.material.tint * dot(normalize(f.normal), light);
+};

@@ -9,13 +9,14 @@ and [current compute support](features/accelerated-briev.md).
 
 ## Inspect a draw today
 
-The first frontend slice checks a closed, straight-line graphics module.
+The frontend checks a closed, straight-line graphics module.
 Run these commands from the repository root with a current compiler.
 
 ```sh
 target/debug/brievc check examples/gpu/graphics/lighting.abv
 target/debug/brievc explain graphics examples/gpu/graphics/paint.abv --entry paint --vertex clip,tint
 target/debug/brievc explain graphics examples/gpu/graphics/lighting.abv --entry shade --vertex position,normal --instance model --draw projection,light
+target/debug/brievc explain graphics examples/gpu/graphics/surface.abv --entry shade --vertex clip,s --draw light --target webgl2
 ```
 
 In [paint](../../examples/gpu/graphics/paint.abv), replace
@@ -43,10 +44,42 @@ It makes no claim that an instance expression executes exactly once on hardware.
   vectors and matrices with dimensions 1 through 4. Scalar and vector transfers
   carry interpolation requests. Matrix products check inner dimensions.
 - The current draw assumes triangles and one inferred colour result.
-  Record payloads, general control flow, derivatives, target capability
-  checks, physical packing, code generation and host submission remain staged.
+  General control flow, derivatives, physical packing, shader generation
+  and host submission remain staged.
   The command does not produce runnable shaders. See the
   [CLI tests](../../tests/graphics_plan.rs) for rejection cases.
+
+## Reading the interface
+
+In [surface](../../examples/gpu/graphics/surface.abv), the draw binds one
+nested struct per vertex. A helper attaches centroid sampling to the normal
+and transfers the whole surface. The fragment reads the normal and material
+tint. The unused integer never consumes an attribute or varying slot.
+Names such as `payload.material.tint` trace the transfer back to the field.
+
+- Plain nested structs support typed parameters, literals, helper returns and
+  field access. All leaves of an input share the parameter's binding rate.
+  Split inputs into separate parameters to supply different rates. Apply
+  interpolation requests to individual leaves. The inspector limits record
+  nesting to 32 levels, expanded records to 1024 fields and plans to 16384 steps.
+- Attribute locations follow declaration order among live inputs. A matrix
+  reserves consecutive locations for its columns. Divisor 0 advances per
+  vertex and divisor 1 per instance. The host must provide matching columns.
+- A uniform lists the stages that consume it. Trace dependencies back from
+  the fragment output, switching to vertex use for raster operands. A shared
+  parameter can appear in both stages. Uniform indices are logical keys.
+- Each live transfer has one typed link shared by the vertex producer and
+  fragment reader. Record transfers visit fields in lexical order. The
+  varying number identifies this link independently of API location choices.
+
+The default `--target logical` preserves target-independent requirements.
+`--target webgl2` checks a conservative ES 3.00 interface with at most
+16 attribute locations and 15 unpacked varying slots. It supports perspective
+and centroid sampling. It rejects screen-linear transfer, flat transfer
+requiring first-vertex remapping, unprojected `Int` values and one-dimensional
+vector or matrix axes. No approximation or partial report is produced.
+These are limits of the current projection. Device-specific uniform budgets,
+actual linking and pixel correctness still need browser validation.
 
 ## What the programmer decides
 

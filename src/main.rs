@@ -152,7 +152,7 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         .unwrap_or("briev-compiler");
     writeln!(out, "Briev Compiler").ok();
     writeln!(out, "Usage:").ok();
-    writeln!(out, "  {name} explain graphics <file.abv> --entry NAME [--vertex a,b] [--instance c] [--draw d]").ok();
+    writeln!(out, "  {name} explain graphics <file.abv> --entry NAME [--vertex a,b] [--instance c] [--draw d] [--target logical|webgl2]").ok();
     writeln!(
         out,
         "  {} build <file.bv>                 Compile a Briev source file",

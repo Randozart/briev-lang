@@ -199,6 +199,7 @@ fn check_accepts_the_unbound_module_but_rejects_bad_shapes() {
         "lib/std/graphics.bv",
         "examples/gpu/graphics/paint.abv",
         "examples/gpu/graphics/lighting.abv",
+        "examples/gpu/graphics/surface.abv",
     ] {
         let checked = Command::new(env!("CARGO_BIN_EXE_brievc"))
             .args(["check", file])
@@ -229,4 +230,124 @@ fn check_accepts_the_unbound_module_but_rejects_bad_shapes() {
         .expect("check");
     assert!(!checked.status.success());
     assert!(String::from_utf8_lossy(&checked.stderr).contains("incompatible graphics operands"));
+}
+
+const SURFACE: &str = include_str!("../examples/gpu/graphics/surface.abv");
+const SURFACE_ARGS: &str = "--entry shade --vertex clip,s --draw light --target webgl2";
+
+#[test]
+fn nested_record_fields_keep_sampling_and_only_live_resources() {
+    let plan = inspect(SURFACE, SURFACE_ARGS).expect("structured interface");
+    assert!(plan.contains("interface webgl2 triangle"));
+    assert!(plan.contains("varying 0 payload.material.tint Vector<Float32,4> perspective / centre vertex %2 -> fragment %5"));
+    assert!(plan.contains(
+        "varying 1 payload.normal Vector<Float32,3> perspective / centroid vertex %1 -> fragment %7"
+    ));
+    assert_eq!(plan.matches("attribute ").count(), 3);
+    assert!(!plan.contains("unused"));
+    assert_eq!(
+        plan,
+        inspect(
+            SURFACE,
+            "--vertex s,clip --entry shade --target webgl2 --draw light"
+        )
+        .expect("reordered")
+    );
+}
+
+#[test]
+fn record_errors_are_local_and_bounded() {
+    rejects(
+        &SURFACE.replace(", material: s.material", ""),
+        SURFACE_ARGS,
+        "missing field Surface.material",
+    );
+    rejects(
+        &SURFACE.replace("f.material.tint", "f.material.unknown"),
+        SURFACE_ARGS,
+        "unknown field Material.unknown",
+    );
+    rejects(
+        &SURFACE.replace("unused: Int", "unused: Material"),
+        SURFACE_ARGS,
+        "recursive",
+    );
+    rejects(
+        &SURFACE.replace("material: s.material", "material: s.normal"),
+        SURFACE_ARGS,
+        "Surface.material",
+    );
+    rejects(
+        &SURFACE.replace("unused: Int", "tint: Int"),
+        SURFACE_ARGS,
+        "duplicate field",
+    );
+}
+
+#[test]
+fn profile_checks_only_live_transfers_and_never_approximates() {
+    for (mode, why) in [
+        ("linear", "screen-linear"),
+        ("flat", "first logical vertex"),
+    ] {
+        let source = PAINT
+            .replace("{ raster }", &format!("{{ raster, {mode} }}"))
+            .replace("clip, tint);", &format!("clip, {mode}(tint));"));
+        assert!(inspect(&source, BASIC).expect("logical").contains(mode));
+        rejects(&source, &format!("{BASIC} --target webgl2"), why);
+    }
+    rejects(
+        PAINT,
+        &format!("{BASIC} --target cuda"),
+        "unsupported graphics target",
+    );
+}
+
+#[test]
+fn interface_distinguishes_rate_from_stage_use() {
+    let plan = inspect(LIGHT, &format!("{LIT} --target webgl2")).expect("lighting");
+    assert!(plan.contains("attribute 2 columns 4 divisor 1 = %2"));
+    assert!(plan.contains("uniform 0 = %3 vertex\n"));
+    assert!(plan.contains("uniform 1 = %4 fragment\n"));
+    let both = PAINT.replace("raster(clip, tint)", "raster(clip + tint, clip) + tint");
+    let plan = inspect(&both, "--entry paint --vertex clip --draw tint").expect("both stages");
+    assert!(plan.contains("uniform 0 = %1 vertex+fragment"));
+}
+
+#[test]
+fn matrix_columns_reserve_locations_and_obey_profile_limit() {
+    let source = LIGHT.replace(
+        "projection * model * position",
+        "projection * model * model * position",
+    );
+    let args = "--entry shade --vertex position,normal --instance model,projection --draw light --target webgl2";
+    assert!(
+        inspect(&source, args)
+            .expect("two matrices")
+            .contains("attribute 6 columns 4 divisor 1 = %3")
+    );
+    let many = source
+        .replace(
+            "light: Vector",
+            "a: Matrix<Float32,4,4>, b: Matrix<Float32,4,4>, light: Vector",
+        )
+        .replace("projection * model", "a * b * projection * model");
+    rejects(
+        &many,
+        &args.replace("model,projection", "model,projection,a,b"),
+        "18/16 attribute",
+    );
+}
+
+#[test]
+fn varying_limit_counts_transfers_not_inputs() {
+    let inputs = |n| {
+        PAINT.replace(
+            "raster(clip, tint)",
+            &vec!["raster(clip, tint)"; n].join(" + "),
+        )
+    };
+    let args = format!("{BASIC} --target webgl2");
+    inspect(&inputs(15), &args).expect("portable slots");
+    rejects(&inputs(16), &args, "16/15 varying");
 }
