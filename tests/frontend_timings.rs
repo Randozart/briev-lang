@@ -448,3 +448,108 @@ fn advisories_match_with_hir_emit_on_and_off_for_check_and_build() {
     );
     assert_eq!(build_off_advisories, advisory_lines(&build_on));
 }
+
+fn fragment_work(statement: &str, mode: &str) -> (u64, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("fragments.bv");
+    let source = format!(
+        "defn step(x: Int) -> Int {{ term x + 1; }}
+         node start [beginprogram][true] {{
+             let x: Int = get_env_int!(\"BOUND\");
+             let xs: List<Int> = [];
+             {}
+             Print#(x); Print#(xs.Count#()); endprogram 0;
+         }}",
+        statement.repeat(16)
+    );
+    std::fs::write(&input, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .current_dir(root())
+        .env("BRIEV_HOME", root())
+        .env("BRIEV_PHASE_TIMINGS", "1")
+        .env("BRIEV_HIR_EMIT", mode)
+        .arg("build")
+        .arg(input)
+        .args(["--llvm", "--out"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let report = stderr
+        .lines()
+        .find(|line| line.starts_with("width_work "))
+        .unwrap();
+    let field = |key: &str| {
+        report
+            .split_whitespace()
+            .find_map(|p| p.strip_prefix(key))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let ir = std::fs::read_to_string(dir.path().join("fragments.ll")).unwrap();
+    assert_eq!(field("output="), ir.len() as u64);
+    assert!(ir.matches("call i64 @step(").count() >= 16, "missing calls");
+    assert!(field("definitions=") > 0 && field("parsed=") > 0);
+    (field("parsed="), field("output="))
+}
+
+// 2026-12-27: each scratch emission used to rewind the module scanner.
+// Allow one extra pass for temporary IR. A replay per statement exceeds it.
+#[test]
+fn inserting_call_results_does_not_replay_the_module() {
+    for mode in ["0", "1"] {
+        let (parsed, bytes) = fragment_work("xs <- step(x);\n", mode);
+        assert!(
+            parsed <= 2 * bytes,
+            "mode={mode} parsed={parsed} bytes={bytes}"
+        );
+    }
+}
+
+#[test]
+fn probing_match_arms_does_not_replay_the_module() {
+    for mode in ["0", "1"] {
+        let (parsed, bytes) = fragment_work("x = match x { 0 => step(x), _ => step(x) };\n", mode);
+        assert!(
+            parsed <= 2 * bytes,
+            "mode={mode} parsed={parsed} bytes={bytes}"
+        );
+    }
+}
+
+#[test]
+fn fresh_view_helpers_do_not_rescan_prior_functions() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .current_dir(root())
+        .env("BRIEV_HOME", root())
+        .env("BRIEV_PHASE_TIMINGS", "1")
+        .args([
+            "build",
+            "tests/fixtures/list_multi_each_wasm.rbv",
+            "--split",
+            "--out",
+        ])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{diagnostics}");
+    let ir = std::fs::read_to_string(dir.path().join("list_multi_each_wasm.ll")).unwrap();
+    assert!(ir.matches("define i32 @__view_items_").count() >= 2);
+    let parsed = diagnostics
+        .lines()
+        .filter(|l| l.starts_with("width_work "))
+        .flat_map(str::split_whitespace)
+        .find_map(|s| s.strip_prefix("parsed="))
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(
+        parsed > 0 && parsed <= 2 * ir.len(),
+        "parsed={parsed} bytes={}",
+        ir.len()
+    );
+}

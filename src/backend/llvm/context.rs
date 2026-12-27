@@ -1160,9 +1160,64 @@ pub struct WidthFact {
 pub struct WidthChannel {
     facts: HashMap<String, WidthFact>,
     epoch: u64,
+    fragments: Vec<WidthCheckpoint>,
+}
+
+// 2026-12-27: speculative fragments can overwrite an existing fact, clear
+// the channel or nest. Save only the first previous value of each touched
+// register, so many small operands never copy the whole growing function.
+#[derive(Clone, Debug)]
+struct WidthCheckpoint {
+    epoch: u64,
+    previous: HashMap<String, Option<WidthFact>>,
 }
 
 impl WidthChannel {
+    pub(super) fn begin_fragment(&mut self) {
+        self.fragments.push(WidthCheckpoint {
+            epoch: self.epoch,
+            previous: HashMap::new(),
+        });
+    }
+
+    fn remember(&mut self, reg: &str) {
+        let Some(checkpoint) = self.fragments.last_mut() else {
+            return;
+        };
+        checkpoint
+            .previous
+            .entry(reg.to_owned())
+            .or_insert_with(|| self.facts.get(reg).cloned());
+    }
+
+    pub(super) fn finish_fragment(&mut self, commit: bool) {
+        let checkpoint = self.fragments.pop().expect("paired width fragment");
+        if commit {
+            if let Some(parent) = self.fragments.last_mut() {
+                for (reg, prior) in checkpoint.previous {
+                    parent.previous.entry(reg).or_insert(prior);
+                }
+            }
+            return;
+        }
+        self.epoch = checkpoint.epoch;
+        for (reg, prior) in checkpoint.previous {
+            if let Some(fact) = prior {
+                self.facts.insert(reg, fact);
+            } else {
+                self.facts.remove(&reg);
+            }
+        }
+    }
+
+    fn record(&mut self, reg: String, llvm_ty: String) -> Option<String> {
+        self.remember(&reg);
+        let epoch = self.epoch;
+        self.facts
+            .insert(reg, WidthFact { epoch, llvm_ty })
+            .map(|old| old.llvm_ty)
+    }
+
     /// Record that `reg` was emitted as `llvm_ty`, in the current epoch.
     ///
     /// Same signature as `HashMap::insert`, so a caller that used the map directly
@@ -1190,10 +1245,7 @@ impl WidthChannel {
                 eprintln!("[ac0-bt] {}", frames.join(" | "));
             }
         }
-        let epoch = self.epoch;
-        self.facts
-            .insert(reg, WidthFact { epoch, llvm_ty })
-            .map(|old| old.llvm_ty)
+        self.record(reg, llvm_ty)
     }
 
     /// The recorded type for `reg`, from any epoch.
@@ -1230,10 +1282,17 @@ impl WidthChannel {
     }
 
     pub fn clear(&mut self) {
+        if let Some(checkpoint) = self.fragments.last_mut() {
+            for (reg, fact) in self.facts.drain() {
+                checkpoint.previous.entry(reg).or_insert(Some(fact));
+            }
+            return;
+        }
         self.facts.clear();
     }
 
     pub fn remove(&mut self, reg: &str) -> Option<String> {
+        self.remember(reg);
         self.facts.remove(reg).map(|f| f.llvm_ty)
     }
 
@@ -1265,7 +1324,6 @@ impl WidthChannel {
         text: &str,
         state: &mut crate::ir_verify::HarvestState,
     ) {
-        let epoch = self.epoch;
         state.harvest_new(text, |reg, ty| match reg {
             // A define crossed: names from the previous function are gone. Keep
             // only this function's facts — a fact about another body's `%t46`
@@ -1276,16 +1334,10 @@ impl WidthChannel {
             // poisoned main's `%t8` otherwise).
             None => {
                 self.epoch = self.epoch.wrapping_add(1);
-                self.facts.clear();
+                self.clear();
             }
             Some(reg) => {
-                self.facts.insert(
-                    reg.to_string(),
-                    WidthFact {
-                        epoch: self.epoch,
-                        llvm_ty: ty.to_string(),
-                    },
-                );
+                self.record(reg.to_owned(), ty.to_owned());
             }
         });
     }
@@ -1407,9 +1459,9 @@ pub struct FunctionContext {
     pub current_loop_engine: Option<crate::analysis::destination_model::LoopEnginePlan>,
     pub txn_counter: usize,
     pub within_counter: usize,
-    /// Where the emitted-text harvester stopped. Lives on the body state because
-    /// it positions INTO this body's output only; a fresh body re-harvests from
-    /// zero of ITS text (the buffers are per-function too, so the offsets line up).
+    /// Cursor into the active output. A module can span many functions and
+    /// a body can open nested instruction fragments. Switch cursors explicitly
+    /// at those boundaries so fragment offsets never index the parent text.
     pub(crate) harvest_state: crate::ir_verify::HarvestState,
     /// Arena bump counter for unique per-allocation register names
     pub arena_counter: usize,
@@ -2179,6 +2231,13 @@ impl FunctionContext {
         let n = self.txn_counter;
         self.txn_counter += 1;
         format!("%t{}", n)
+    }
+
+    /// Start a generated function at the current end of its module.
+    pub(super) fn for_appended_definition(module: &str) -> Self {
+        let mut fun = Self::new();
+        fun.harvest_state = crate::ir_verify::HarvestState::before_definition(module);
+        fun
     }
 
     pub fn new() -> Self {

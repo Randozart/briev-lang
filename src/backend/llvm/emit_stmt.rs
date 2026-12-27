@@ -3152,12 +3152,20 @@ fn arrow_insert(
     let tname = ctx.target.as_ref().and_then(ArrowOperand::name)?;
     let op_def = backend.find_insert_strategy_name(tname).cloned()?;
     let mut val_buf = String::new();
-    let val = ctx.value.emit(backend, &mut val_buf, indent);
-    let elem_ty = backend.insert_element_type_name(tname);
-    let val_ty = ctx
-        .value
-        .declared_type(backend)
-        .unwrap_or_else(|| val.ty.clone());
+    let (val, elem_ty, val_ty, dyn_push) = backend.with_width_fragment(out, |backend| {
+        let val = ctx.value.emit(backend, &mut val_buf, indent);
+        let elem_ty = backend.insert_element_type_name(tname);
+        let val_ty = ctx
+            .value
+            .declared_type(backend)
+            .unwrap_or_else(|| val.ty.clone());
+        let dyn_push = dyn_push_pair(elem_ty.as_ref(), &val_ty);
+        let accepted = insert_matches(backend, elem_ty.as_ref(), &val_ty, &dyn_push);
+        (
+            accepted.then_some((val, elem_ty, val_ty, dyn_push)),
+            accepted,
+        )
+    })?;
     // 2026-11-12 (coll Float fix — supersedes the 2026-11-10 box_scalar):
     // elements flow at their NATIVE width through the typed strategy arg.
     // The old unconditional i64 bits-box made Float elements round-trip as
@@ -3166,11 +3174,6 @@ fn arrow_insert(
     // (native arg width == synth push param width, both sides coerce once).
     // The payload block stays 8-byte-strided; native-width stores/loads hit
     // the same slot start, so Int/pointer elements are unchanged.
-    let _ = &val_buf;
-    let dyn_push = dyn_push_pair(elem_ty.as_ref(), &val_ty);
-    if !insert_matches(backend, elem_ty.as_ref(), &val_ty, &dyn_push) {
-        return None;
-    }
     out.push_str(&val_buf);
     let push_val = if let Some((trait_name, concrete)) = &dyn_push {
         let tag = backend

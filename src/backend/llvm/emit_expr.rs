@@ -12396,8 +12396,8 @@ impl LlvmBackend {
         // throwaway emission so heterogeneous (structural-sum) matches know
         // their tagged shape UPFRONT. Side effects are snapshotted: the
         // deferred-alloca queue truncates back and the tracked block is
-        // restored. Pattern BINDING lives outside emit_expr, so name maps
-        // are untouched by the probe.
+        // restored. The probe restores pattern bindings, and the enclosing
+        // fragment restores the width facts and cursor for the real arms.
         let match_result_hint = self.fun.item_return_type.clone();
         // 2026-12-01 (#190): a struct-typed match result must be heap-
         // allocated in every arm — the stack frame image dies when the
@@ -12417,7 +12417,15 @@ impl LlvmBackend {
         let probe_types = if let Some(expected) = expected_enum_result {
             vec![expected.clone(); n]
         } else {
-            self.probe_match_result_types(arms, &scrut, indent, match_result_hint.as_ref())
+            self.with_width_fragment(out, |backend| {
+                let types = backend.probe_match_result_types(
+                    arms,
+                    &scrut,
+                    indent,
+                    match_result_hint.as_ref(),
+                );
+                (types, false)
+            })
         };
         // 2026-10-05 (json.bv): canonicalize enum-handle probe types. An enum
         // CONSTRUCTOR (`Err(e)`) reports `Type::int()` (the i64 handle) while

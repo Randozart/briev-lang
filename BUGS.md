@@ -21467,3 +21467,18 @@ identity. Active interpreter tests and pending frontend/native disproofs are in
 `tests/guarded_lexical_bindings.rs`. The scope and independent LLVM
 reproduction are recorded in
 [the guarded shadowing plan](docs/plans/2026-12-26-160023-native-guard-shadowing.md).
+
+## 2026-12-27 — LLVM width queries repeatedly scanned completed functions
+
+A collection insertion or match-arm type probe could move the active reader
+from module text into an unrelated temporary string. Returning to the module
+replayed its prefix. Fresh generated helper contexts also began at byte zero.
+The retained AssemBLOCK input led to 18,999,647,004 bytes of parsing for
+29,839,959 bytes of emitted LLVM.
+
+Instruction fragments now have independent cursors and reversible width
+changes. Fresh helper contexts start before their own definition header.
+The same input required 59,136,890 parsed bytes and produced identical HTML.
+See the [comparison](docs/plans/2026-12-27-162533-width-fragment-evidence.md)
+and [regressions](tests/frontend_timings.rs). This finding concerns compiler
+work. No wrong application result was observed in the comparison.

@@ -17238,3 +17238,86 @@ node run [beginprogram][true] {
         "a guarded-arm load must not cross the merge into the tail load:\n{branch_body}"
     );
 }
+
+#[test]
+fn width_fragments_restore_parent_on_nested_discard() {
+    let mut backend = LlvmBackend::new();
+    let mut module = String::from("define i32 @parent() {\n  %x = add i32 1, 2\n");
+    backend.harvest_emitted_widths(&module);
+    let epoch = backend.fun.value_llvm_ty.epoch();
+    backend.with_width_fragment(&module, |outer| {
+        assert_eq!(outer.fun.value_width("%x"), Some("i32"));
+        outer.fun.record_value_width("%x", "ptr");
+        let text = "  %local = add i16 1, 2\n";
+        outer.with_width_fragment(text, |inner| {
+            assert_eq!(inner.fun.value_width("%local"), Some("i16"));
+            inner.harvest_emitted_widths("  %nested = add i64 1, 2\n");
+            ((), true)
+        });
+        assert_eq!(outer.fun.value_width("%nested"), Some("i64"));
+        outer.with_width_fragment(text, |inner| {
+            inner.fun.value_llvm_ty.remove("%local");
+            inner.fun.reset_register_names();
+            ((), false)
+        });
+        assert_eq!(outer.fun.value_width("%x"), Some("ptr"));
+        assert_eq!(outer.fun.value_width("%local"), Some("i16"));
+        ((), false)
+    });
+    assert_eq!(backend.fun.value_llvm_ty.epoch(), epoch);
+    assert_eq!(backend.fun.value_width("%x"), Some("i32"));
+    assert_eq!(backend.fun.value_width("%local"), None);
+    assert_eq!(backend.fun.value_width("%nested"), None);
+    module.push_str("  %y = trunc i32 %x to i8\n");
+    backend.harvest_emitted_widths(&module);
+    assert_eq!(backend.fun.value_width("%y"), Some("i8"));
+}
+
+#[test]
+fn width_fragments_agree_with_full_prefix_across_function_boundaries() {
+    let mut backend = LlvmBackend::new();
+    let mut module = String::from("define i32 @first() {\n  %x = add i32 1, 2\n");
+    for (name, suffix) in [
+        ("%b", "  %a = add i32 %x, 1\n"),
+        (
+            "%c",
+            "  ret i32 %a\n}\ndefine i64 @second() {\n  %x = add i64 1, 2\n",
+        ),
+    ] {
+        let fragment = format!("  {name} = add i16 1, 2\n");
+        backend.with_width_fragment(&module, |inner| {
+            inner.harvest_emitted_widths(&fragment);
+            assert_eq!(inner.fun.value_width(name), Some("i16"));
+            ((), true)
+        });
+        module.push_str(&fragment);
+        module.push_str(suffix);
+        backend.harvest_emitted_widths(&module);
+        let mut reference = LlvmBackend::new();
+        reference.harvest_emitted_widths(&module);
+        assert_eq!(
+            backend.fun.value_llvm_ty.iter_sorted(),
+            reference.fun.value_llvm_ty.iter_sorted()
+        );
+    }
+    assert_eq!(backend.fun.value_width("%x"), Some("i64"));
+    assert_eq!(backend.fun.value_width("%a"), None);
+}
+
+#[test]
+fn fresh_helper_harvests_only_its_own_complete_lines() {
+    let mut backend = LlvmBackend::new();
+    let mut module = String::from("define i32 @prior() {\n  %x = add i32 1, 2\n  ret i32 %x\n}\n");
+    backend.fun = FunctionContext::for_appended_definition(&module);
+    let work = crate::compiler_work::Scope::start();
+    let header = "define i64 @fresh() {\n";
+    module.push_str(header);
+    module.push_str("  %x = add");
+    backend.harvest_emitted_widths(&module);
+    assert_eq!(backend.fun.value_width("%x"), None);
+    assert_eq!(work.counts().parsed, header.len() as u64);
+    module.push_str(" i64 1, 2\n");
+    backend.harvest_emitted_widths(&module);
+    assert_eq!(backend.fun.value_width("%x"), Some("i64"));
+    assert_eq!(work.counts().definitions, 1);
+}
