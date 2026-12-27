@@ -1,8 +1,12 @@
 # LLVM Backend Memory Management
 
 **Date:** 2026-06-23
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-27
 **Status:** Current, with active destination-ownership migration
+
+## Scalar conversions
+
+The [LLVM conversion helper](../../src/backend/llvm/helpers.rs) reads the register evidence and semantic type in the active backend. Callers pass the expected LLVM type and the source value. Passing a cloned type universe used to duplicate the registry for each converted element even though the helper ignored that argument. Handle width adaptation and native storage widths retain their existing rules.
 
 ## Value destination ownership (2026-10-30)
 

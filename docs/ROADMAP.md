@@ -20,14 +20,14 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Next batch
 
-**First priority · 27 December 2026** — [Stop repeated LLVM parsing and measure ownership propagation](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md). The eight assignments in that plan cover slots 09 and 10, with independent verification and contract work alongside them. Start from compiler `7f89fea4c`. GitHub listed no open issues or pull requests at review. Fragment and helper measurements are in the [qualification record](plans/2026-12-27-162533-width-fragment-evidence.md). Further work covers ownership propagation and typed emission.
+**27 December 2026** · [Compiler feedback and HIR batch](plans/2026-12-27-190846-compiler-feedback-and-hir-batch.md). The [fragment replay fix](plans/2026-12-27-162533-width-fragment-evidence.md) landed. The new batch starts from `cefd496ff`. GitHub listed no open issues or pull requests at review. Focus on the cost of ownership propagation, durable binding identities and incremental feedback. Keep the [earlier measurements](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md) for comparison.
 
 These assignments track the active batch and outstanding dependencies. Keep the [previous batch](plans/2026-12-26-224951-native-stability-parallel-batch.md) for reproduction details. The IDs below refer to the acceptance tables further down.
 
 | Slot | IDs | Next result and dependencies |
 |---|---|---|
 | 01 | S1, S8, V2 | Native truth tables, rebuilt application and deliberate failures verified. #335 closed. Retain the application regression. |
-| 02 | S2, H1 | Both checker cases enabled. HIR now checks a shadow initializer and the prior outer write. Carry resolved declaration identity across elaboration and lowering. |
+| 02 | S2, H1 | Nested shadow initializers and restoration passed on both native routes. Both checker cases enabled. HIR now checks a shadow initializer and the prior outer write. Carry resolved declaration identity across elaboration and lowering. |
 | 03 | S2, C1, C2 | Both native cases enabled. Member scopes isolated. IR checks confirmed three slots moved outside the reactor loop. |
 | 04 | S4, H4 | Move and terminating-edge controls active. Extend proof to mutually exclusive conditional uses. |
 | 05 | S3, H2 | Nested reset, shadow and early break passed for six bounds on both routes. A conditional reset leaves header and exit unproved. Audit remaining backedges and termination paths. |
@@ -35,7 +35,7 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
 | 09 | F1, C2, C5 | Fragment isolation and fresh helper offsets reduced application parsing from 636.7× to 1.98×. Extend typed value coverage and independent width verification. |
-| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Measure where repeated pages arise and compare a delta propagation trial against exact release decisions. |
+| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Copy edges now borrow disjoint fact sets. Measure where repeated pages arise and compare a delta propagation trial against exact release decisions. |
 | 11 | F4, F5, H6 | Import resolution matches cold lookup on creation, replacement and deletion. Repeat at typed HIR and proof cache boundaries. |
 | 12 | P10 | Six retained pairs were byte identical. Requalify differing fallback code under controlled load. |
 | 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |
@@ -133,7 +133,7 @@ Keep compiler development latency separate from the time Briev users wait for th
 | F5 | Open | Cache verified summaries | Reprove changed guarantees, distinguish unchanged interfaces from inlined bodies |
 | F6 | Open | Cache compile-time evaluation | Track permissions, budgets, target, effects, files, missing inputs and provider |
 | F7 | Open | Investigate reusable native units | Proceed only where LLVM or linking dominates. Compare linked output and execution |
-| F8 | Partial | Compare limited debug information and optional static archive production | Interleave real edits on an idle host, preserve packaging and full debugging, measure aggregate memory |
+| F8 | Partial | Qualify the opt-in dev-fast profile and optional static archive production | Interleave real edits on an idle host, preserve packaging and full debugging, measure aggregate memory |
 | F9 | Open | Reduce redundant test builds | Same selected tests, devices, verifier obligations and freshness checks |
 | F10 | Open | Evaluate a resident compiler | Warm results equal fresh processes after graph edits, session isolation and bounded memory |
 

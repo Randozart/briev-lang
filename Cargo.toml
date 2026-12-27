@@ -17,6 +17,12 @@ debug-assertions = true
 overflow-checks = true
 debug = 1
 
+# 2026-12-27: reduce local debug artifact size while retaining dev checks.
+# Use the default dev profile for full type and variable inspection.
+[profile.dev-fast]
+inherits = "dev"
+debug = 1
+
 [lib]
 name = "briev_compiler"
 path = "src/lib.rs"

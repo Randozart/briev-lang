@@ -65,6 +65,8 @@ cargo build --release --bin brievc
 BRIEV_COUNT=5 ./target/demo/native/counter
 ```
 
+For local compiler edits, use `cargo build --profile dev-fast --bin brievc` and run `./target/dev-fast/brievc`. This profile inherits development checks and emits limited debug information. Use ordinary `cargo build` when you need full type and variable inspection. The verification scripts keep their existing profiles.
+
 For the web version, try the counter already in the repository. Its state starts at five, and the buttons call transactions on the counter object. The markup and the transactions live in the [same source file](examples/counter.rbv).
 
 ```sh

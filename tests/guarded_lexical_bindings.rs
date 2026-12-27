@@ -99,6 +99,26 @@ fn native_guarded_assignment_before_a_shadow_updates_the_outer_binding() {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_nested_guarded_shadowing_restores_each_enclosing_binding() {
+    let source = r#"
+defn nested_shadow(n: Int) -> Int {
+    let value: Int = n;
+    when n > 0 {
+        let value: Int = value + 10;
+        when value > 10 {
+            let value: Int = value + 10;
+            Print#(value); Print#("\n");
+        };
+        Print#(value); Print#("\n");
+    };
+    term value;
+};
+"#;
+    assert_native_branches(source, "nested_shadow", "-1\n", "21\n11\n1\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn assert_native_branches(source: &str, callable: &str, on_false: &str, on_true: &str) {
     use std::{fs, process::Command};
 
