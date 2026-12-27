@@ -399,6 +399,12 @@ contracts.
 
 ## Plans & Documentation
 
+[docs/ROADMAP.md](docs/ROADMAP.md) is authoritative for delivery status and
+priorities. The integrator follows its [maintenance rules](docs/ROADMAP.md#keeping-this-current)
+in the same change whenever progress, blockers, syntax coverage, qualification
+or scheduling changes. Keep the SPEC authoritative for semantics and link dated
+plans for evidence. Routine edits that change none of these need no roadmap edit.
+
 1. Write `docs/plans/YYYY-MM-DD-<topic>.md` before starting plan-driven work.
 2. Update `docs/architecture/` in the SAME commit as structural changes.
 3. Outdated docs are bugs. Update the tutorial, `spec/SPEC.md`, and the syntax

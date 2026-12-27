@@ -1,4 +1,6 @@
-# Plan Index — START HERE (current status)
+# Plan index
+
+Use the [compiler roadmap](../ROADMAP.md) for current status and priorities. This index preserves earlier plans.
 
 **2026-12-26.** [Native readiness and proof roadmap](2026-12-26-155304-native-readiness-and-proof-roadmap.md) covers verifier failures, the full CPU baseline, build latency and the next ten workstreams.
 

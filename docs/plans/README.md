@@ -1,9 +1,8 @@
-# Briev Compiler — Plan Documents Index
+# Historical plan index
+
+Use the [compiler roadmap](../ROADMAP.md) for current status and priorities. This index preserves earlier plans.
 
 **Last updated:** 2026-07-23
-
-This index links every active and completed plan document. If this session
-disappears, a new agent can pick up from here.
 
 ---
 

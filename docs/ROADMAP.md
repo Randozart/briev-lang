@@ -1,140 +1,184 @@
 # Briev compiler roadmap
 
-**Programme opened 26 December 2026.** The first deliverable is a compiler that preserves the identity and meaning of each value from a guarded declaration through native or WebAssembly emission. That work also supplies evidence needed for faster compilation, stronger contracts and more efficient generated code.
+**Current delivery status and priorities · 27 December 2026 · compiler `bcb8d8e85`**
+Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
-[Execution plan and 16 assignments](plans/2026-12-26-195257-native-stability-hir-programme.md) · [HIR and lowering architecture](architecture/hir-authority.md) · [Language design](architecture/semantic-transparency.md) · [Normative SPEC](../spec/SPEC.md)
+[Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
 
-## Starting point
+## Current position
 
-At `7490e446c` local main was five commits ahead of upstream `ef9edab7d`. The GitHub check found [#335](https://github.com/Randozart/briev-lang/issues/335) and no open PRs. The [bug ledger](../BUGS.md) also has 12 headings marked open and unverified. These are leads, including hardware and toolchain reports. Reproduce before counting them as current compiler defects.
+**First priority is guarded declaration identity.** The interpreter restores shadowed bindings. Four [checker and native tests](../tests/guarded_lexical_bindings.rs) remain ignored. A local created inside a guard can affect lookup or storage outside it. Use [the failing cases](plans/2026-12-26-213628-guard-declaration-identity.md) to align checking, ownership and lowering. Native stability remains open.
 
-* The loop-header repair in `47fb8268a` passed the combined full gate with 5,810 tests and 28 skipped. Later documentation commits passed quick and complementary conformance. These runs do not cover a future combined revision.
-* The early-return controls in `b4e60cf72` improve verifier coverage. They do not prove all transitive callee promises.
-* The guarded-binding interpreter repair is present. Four checker and native controls remain ignored. The narrower residual-guard proof at `e5e337667` passed its isolated checks and awaits review and integration. It changes no emitter.
-* The [Blood adoption record](architecture/blood-provenance.md) now records finite-state checking and simulated time. SimClock exercises a scheduling model. Live scheduler qualification remains outstanding.
-* Language decisions in [semantic transparency](architecture/semantic-transparency.md) are settled. Staged features still need implementation and cross-target qualification.
+| Evidence through this revision | Remaining limit |
+|---|---|
+| Full gate on `bcb8d8e85` passed 5,831 tests with 28 skipped. Local and upstream main agreed at review. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
+| `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) was the only open GitHub issue at review, with no open PRs. Reconcile native IR and browser evidence before closure. Counted fallback still needs P1. |
+| `6734a0874` connected lifetime analysis to final HIR identities, bounded optional proof work and deferred resource summaries until needed. [Regression tests](../tests/allocation_lifetime.rs) cover pointer choice and repeated allocations. | Inconclusive proofs retain tracking. [Lifetime and resource plan](plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md) and [authority boundaries](architecture/hir-authority.md) describe the scope. Shared ownership and task evidence remain incomplete. |
+| The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. Profile backend emission (218.1 s), ownership (83.3 s) and allocation lifetime (19.4 s) separately. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
 
-## Order of work
+**Status key.** Verified means the stated criterion has evidence on the named revision. Partial means a subset has evidence. Open means completion still needs evidence. Staged means the SPEC settles the design and complete compiler support is pending. Blocked names a prerequisite. A queued assignment does not imply a running worker.
 
-1. **Restore correctness.** Reproduce the RBV width mismatch and lexical binding failures. Establish independent controls, then repair their common mechanisms where the evidence supports that conclusion.
-2. **Make evidence reusable.** Give each semantic decision one HIR producer and each physical value a reliable representation. Establish invalidation before expanding optimization or caching.
-3. **Deliver vertical slices.** Connect each language feature from source and checking through interpretation, lowering, diagnostics, tooling and negative tests. Start performance and rebuild measurements immediately.
-4. **Qualify the combined compiler.** Use real applications, matched benchmarks, forced device paths and clean versus warm builds. Keep an unsupported target visible in the report.
+## Next batch
 
-The tracks below overlap. The [integration order](plans/2026-12-26-195257-native-stability-hir-programme.md#integration-order) specifies where work must wait for another result.
+These are proposed parallel assignments for the next integration. Keep the [previous batch](plans/2026-12-26-224951-native-stability-parallel-batch.md) for reproduction details. The IDs below refer to the acceptance tables further down.
+
+| Slot | IDs | Next result and dependencies |
+|---|---|---|
+| 01 | S1, S8, V2 | Reconcile #335 against native and Wasm truth tables, the application and a deliberately invalid control. |
+| 02 | S2, H1 | Fix checker lookup and enable both ignored checker cases. Publish the binding identity for 03 and 04. |
+| 03 | S2, C1, C2 | Use 02’s identity in native storage and joins. Enable both ignored native cases. |
+| 04 | S4, H4 | Distinguish consumption of a shadow from possible consumption of its outer binding using 02. |
+| 05 | S3, H2 | Audit carried values, skipped paths, nested resets and loop exits. |
+| 06 | H3, H8 | Extend the HIR bypass inventory and identify competing effect producers. |
+| 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
+| 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
+| 09 | F1, C5 | Split AssemBLOCK backend timings and verify unchanged output. |
+| 10 | H4, F1 | Attribute ownership cost by operation and check identical release decisions. |
+| 11 | F4, F5, H6 | Test typed HIR and proof reuse against changed dependencies and fresh builds. |
+| 12 | P10 | Interleave baseline and candidate runs with matching geometry and correctness checks. |
+| 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |
+| 14 | P2, P7 | Isolate allocation and synchronization costs in linked code using 12’s controls. |
+| 15 | E1, E2 | Exercise registry resolution, missing and ambiguous providers and environment aliases. |
+| 16 | S5, V1–V6 | Reproduce ledger entries and application failures. Record unavailable targets separately. |
 
 ## I. Correctness and native stability
 
-| ID | Outcome | Evidence required |
-|---|---|---|
-| S1 | Repair #335 at the first incorrect representation boundary | AssemBLOCK reproducer and independent Boolean truth-table cases build and run with valid Wasm and native IR |
-| S2 | Resolve guarded locals throughout elaboration, checking and lowering | Four ignored controls activated and both branches agree with the interpreter |
-| S3 | Audit loop-carried HIR facts | Zero, one and several trips, nested loops, resets and unaffected facts pass |
-| S4 | Preserve conditional ownership | Reject possible use after consumption, accept exclusive safe use and independent shadows |
-| S5 | Requalify historical findings | Each ledger entry has a revision, reproducer, disposition and hardware availability |
-| S6 | Review and integrate the narrow residual proof | Supported witnesses and refusal controls pass on main without selecting new emission |
-| S7 | Reconcile upstream and isolated work | Reviewed commit inventory, full gate on the intended revision, explicit remaining drift |
-| S8 | Strengthen cross-target IR checks | Verify before and after optimization with a positive module count and a forced invalid case |
+| ID | Status | Outcome | Evidence required |
+|---|---|---|---|
+| S1 | Partial | Repair #335 at the first incorrect representation boundary | AssemBLOCK reproducer and independent Boolean truth-table cases build and run with valid Wasm and native IR |
+| S2 | Partial | Resolve guarded locals throughout elaboration, checking and lowering | Four ignored controls activated and both branches agree with the interpreter |
+| S3 | Partial | Audit loop-carried HIR facts | Zero, one and several trips, nested loops, resets and unaffected facts pass |
+| S4 | Partial | Preserve conditional ownership | Reject possible use after consumption, accept exclusive safe use and independent shadows |
+| S5 | Open | Requalify historical findings | Each ledger entry has a revision, reproducer, disposition and hardware availability |
+| S6 | Verified · `52a8761cf` | Review and integrate the narrow residual proof | Supported witnesses and refusal controls pass on main without selecting new emission |
+| S7 | Partial | Reconcile upstream and isolated work | Reviewed commit inventory, full gate on the intended revision, explicit remaining drift |
+| S8 | Partial | Strengthen cross-target IR checks | Verify before and after optimization with a positive module count and a forced invalid case |
 
 ## II. Authoritative semantic HIR
 
-| ID | Deliverable | Completion test |
-|---|---|---|
-| H1 | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
-| H2 | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
-| H3 | Unified transitive effects | Direct calls, callbacks, opaque boundaries and cleanup reach the same summaries |
-| H4 | Ownership and lifetime evidence | Reclamation, escape diagnostics and task capture consume the same lifetime facts |
-| H5 | Logical access regions | Strided, nested, partially initialized, aliased and device regions retain their roots and extents |
-| H6 | Interprocedural proof dependencies | A proven chain is usable, a false, cyclic or unresolved premise cannot authorize removal |
-| H7 | Independent transformation verification | Deliberately corrupt a premise at the consuming pass and observe the correct refusal |
-| H8 | Inventory of bypasses and consumers | Count producers, remaining AST reads, name lookups, duplicates, unused facts and unsupported paths with coverage floors |
+The [decision guide](architecture/hir-authority.md) records producers, bypasses and invalidation. The loop-header correction in `47fb8268a` and [early-return controls](plans/2026-12-26-152418-verify-return-coverage.md) in `b4e60cf72` cover specific cases. Transitive guarantees still require H6.
+
+| ID | Status | Deliverable | Completion test |
+|---|---|---|---|
+| H1 | Partial | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
+| H2 | Partial | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
+| H3 | Partial | Unified transitive effects | Direct calls, callbacks, opaque boundaries and cleanup reach the same summaries |
+| H4 | Partial | Ownership and lifetime evidence | Reclamation, escape diagnostics and task capture consume the same lifetime facts |
+| H5 | Partial | Logical access regions | Strided, nested, partially initialized, aliased and device regions retain their roots and extents |
+| H6 | Partial | Interprocedural proof dependencies | A proven chain is usable, a false, cyclic or unresolved premise cannot authorize removal |
+| H7 | Open | Independent transformation verification | Deliberately corrupt a premise at the consuming pass and observe the correct refusal |
+| H8 | Partial | Inventory of bypasses and consumers | Count producers, remaining AST reads, name lookups, duplicates, unused facts and unsupported paths with coverage floors |
 
 ## III. Compiler structure and lowering
 
-| ID | Deliverable | Completion test |
-|---|---|---|
-| C1 | Carry representation with each emitted value | Width, semantic identity and actual definition agree across calls and joins |
-| C2 | Bound emission state to its function | Repeat register spellings in neighboring functions with differing widths without contamination |
-| C3 | Centralize representation selection | ABI, Boolean, integer, float, aggregate destination and addressability controls preserve value-specific layouts |
-| C4 | Separate legality from target selection | Backends consume checked decisions and explicitly decline unsupported realizations |
-| C5 | Independently verify lowering | Dominance, widths, alignment, initialization, provenance, resource and host/device obligations survive optimization |
-| C6 | Measure Rust dependency boundaries | Retain per-unit and linker evidence before proposing a crate split. Reject added complexity without repeated gains |
+| ID | Status | Deliverable | Completion test |
+|---|---|---|---|
+| C1 | Partial | Carry representation with each emitted value | Width, semantic identity and actual definition agree across calls and joins |
+| C2 | Open | Bound emission state to its function | Repeat register spellings in neighboring functions with differing widths without contamination |
+| C3 | Open | Centralize representation selection | ABI, Boolean, integer, float, aggregate destination and addressability controls preserve value-specific layouts |
+| C4 | Open | Separate legality from target selection | Backends consume checked decisions and explicitly decline unsupported realizations |
+| C5 | Partial | Independently verify lowering | Dominance, widths, alignment, initialization, provenance, resource and host/device obligations survive optimization |
+| C6 | Partial | Measure Rust dependency boundaries | Retain per-unit and linker evidence before proposing a crate split. Reject added complexity without repeated gains |
 
 ## IV. Semantic transparency
 
-| ID | Language delivery | Acceptance |
-|---|---|---|
-| T1 | Restore `[[post]` and `[pre]]` consistently | Preserve `[pre]`, inversion, nested brackets, watchdogs and omission provenance through round trips |
-| T2 | Current-frame `::Property` | Resolve nested callable versus ordinary block correctly and reject absent receivers |
-| T3 | Semantic `::Effects` | Expose input-dependent effects, including nonreturning paths |
-| T4 | Physical descriptors | Distinguish an eliminated allocation from a backend-introduced heap temporary |
-| T5 | Contracts and external `check` | Both reject the same violated guarantee, including through an imported helper |
-| T6 | Ownership and lifetime reflection | Retain logical relationships when physical storage disappears |
-| T7 | Region predicates and access sets | Both predicate spellings agree. Shadowed declarations remain distinct |
-| T8 | Resource upper bounds | Cover nested calls and concurrent lifetimes. Unknown usage cannot certify a limit |
-| T9 | `$when`, `$foreach` and `$hold` | Changed membership and specialization invalidate affected checks and maintained laws |
-| T10 | Explanations and structured output | Text and JSON report the actual proof, refusal and selected implementation |
+The [worked language examples](architecture/semantic-transparency.md) distinguish existing foundations from staged commitments. Use the linked SPEC sections for exact grammar. The examples below identify the intended surface. A working subset does not certify every spelling or target.
+
+* **T1, T5** — [Contracts](../spec/SPEC.md#101-contracts) preserve omitted sides alongside `[pre]`, `[pre][post]` and authored truth. `e77cbc91b` preserves a single precondition in the formatter. The [round-trip matrix](plans/2026-12-26-224951-native-stability-parallel-batch.md#e-carry-authored-contract-sides-through-the-pipeline) remains open. A consumer can require `check !decode::Allocates;`.
+* **T2–T4** — [Frame descriptors](../spec/SPEC.md#172-compile-time-descriptor-access) distinguish `::Effects.Allocation` from physical `::Allocates`, `::Releases`, `::Blocks` and `value::Materialized`. Logical effects include `::Reads`, `::Writes`, `::IO` and `::Spawns`. Querying a descriptor must preserve layout freedom.
+* **T6–T8** — Track `value::Owner`, `::Ownership`, `::Borrowed`, `::Shared`, `::Lifetime` and `::Escapes`. [Region checks](../spec/SPEC.md#145-transitive-effects-and-logical-regions-staged) include `::Initialized`, `a.Disjoint#(b)`, `a::Region.Disjoint#(b::Region)`, `Overlaps#`, `Within#`, `Contains#` and `Subset#`. Prove peak `::StackBytes` and `::HeapBytes`.
+* **T9, T10** — [Compile-time control](../spec/SPEC.md#181-compile-time-only-bindings) includes `$foreach operation in AudioEngine::Ops` inside `$hold realtime`. Changing interface membership invalidates the law. [Evidence](../spec/SPEC.md#237-verification-evidence-staged) must explain the resulting decision.
+
+| ID | Status | Language delivery | Acceptance |
+|---|---|---|---|
+| T1 | Partial | Restore `[[post]` and `[pre]]` consistently | Preserve `[pre]`, inversion, nested brackets, watchdogs and omission provenance through round trips |
+| T2 | Staged | Current-frame `::Property` | Resolve nested callable versus ordinary block correctly and reject absent receivers |
+| T3 | Staged | Semantic `::Effects` | Expose input-dependent effects, including nonreturning paths |
+| T4 | Staged | Physical descriptors | Distinguish an eliminated allocation from a backend-introduced heap temporary |
+| T5 | Staged | Contracts and external `check` | Both reject the same violated guarantee, including through an imported helper |
+| T6 | Staged | Ownership and lifetime reflection | Retain logical relationships when physical storage disappears |
+| T7 | Staged | Region predicates and access sets | Both predicate spellings agree. Shadowed declarations remain distinct |
+| T8 | Staged | Resource upper bounds | Cover nested calls and concurrent lifetimes. Unknown usage cannot certify a limit |
+| T9 | Staged | `$when`, `$foreach` and `$hold` | Changed membership and specialization invalidate affected checks and maintained laws |
+| T10 | Staged | Explanations and structured output | Text and JSON report the actual proof, refusal and selected implementation |
 
 ## V. Environments and task lifetime
 
-| ID | Language delivery | Acceptance |
-|---|---|---|
-| E1 | `environment.dbvl` | Explicit and inferred interfaces, configuration precedence, missing and ambiguous target rows |
-| E2 | `env clock: Clock;` | Alias-independent resolution, ordinary identifiers preserved, no implicit namespace |
-| E3 | Provider verification | Reject stronger preconditions, weaker guarantees, retention violations and unsupported capabilities |
-| E4 | Instance substitution | Two instances can use different providers without capturing private imports or sharing stale evidence |
-| E5 | System linkage migration | Verify target and ABI parity before converting sources and retiring `#System`. Preserve `#Link<name>` and PascalCase intrinsics |
-| E6 | Complete the ownership algebra | Prove visible borrow, consume, owned result, returned view and shared policy cases, record opaque trust |
-| E7 | Conditional `defer free` | Pending cleanup runs exactly once across consumption, transfer, shadow and early exit |
-| E8 | `scope` cancellation | Join outstanding cleanup before releasing captures. Test blocked children, failures and foreign-call boundaries |
+* **E1–E5** — [Register](../spec/SPEC.md#228-environment-registry-staged) an interface, [import it](../spec/SPEC.md#76-environment-namespaces-staged) with `env clock: Clock;` and bind a provider per instance with `import application: "./application.bv" { clock: simulated };`. Reflect on `clock::Environment`, `clock::Interface` and `clock::Provider`. Intrinsics retain `PascalCase#()`.
+* **E6–E8** — [Ownership](../spec/SPEC.md#141-universal-ownership-algebra) and [task containment](../spec/SPEC.md#124-task-containment-and-conditional-cleanup-staged) govern transfer, conditional cleanup and cancellation. The allocation proof in H4 alone cannot establish task safety.
+
+| ID | Status | Language delivery | Acceptance |
+|---|---|---|---|
+| E1 | Staged | `environment.dbvl` | Explicit and inferred interfaces, configuration precedence, missing and ambiguous target rows |
+| E2 | Staged | `env clock: Clock;` | Alias-independent resolution, ordinary identifiers preserved, no implicit namespace |
+| E3 | Staged | Provider verification | Reject stronger preconditions, weaker guarantees, retention violations and unsupported capabilities |
+| E4 | Staged | Instance substitution | Two instances can use different providers without capturing private imports or sharing stale evidence |
+| E5 | Staged | System linkage migration | Verify target and ABI parity before converting sources and retiring `#System`. Preserve `#Link<name>` and PascalCase intrinsics |
+| E6 | Partial | Complete the ownership algebra | Prove visible borrow, consume, owned result, returned view and shared policy cases, record opaque trust |
+| E7 | Staged | Conditional `defer free` | Pending cleanup runs exactly once across consumption, transfer, shadow and early exit |
+| E8 | Staged | `scope` cancellation | Join outstanding cleanup before releasing captures. Test blocked children, failures and foreign-call boundaries |
 
 ## VI. Compilation and test feedback
 
 Keep compiler development latency separate from the time Briev users wait for their own builds. The [pilot](plans/2026-12-26-173155-blood-performance-baseline-probes.md) attributed about 94 of 117 ms to import resolution and typing and about 7 ms to final HIR phases. The binary was fingerprinted without an independently established source revision. One shared-host Cargo pilot measured 192.53 s clean, 0.40 s unchanged, 1.73 s for a CLI edit and 16.42 s for an analysis edit. Repeat before selecting a reuse boundary.
 
-| ID | Experiment | Required control |
-|---|---|---|
-| F1 | Profile larger import graphs | Pin compiler revision, graph size, phase counts, memory and cold/warm state |
-| F2 | Cache parsed modules | Source, dialect and parser changes invalidate results |
-| F3 | Reuse resolution | Adding a missing higher-priority candidate changes the resolution |
-| F4 | Reuse typed HIR | Late transformations and changes in resolved dependencies force fresh typing |
-| F5 | Cache verified summaries | Reprove changed guarantees, distinguish unchanged interfaces from inlined bodies |
-| F6 | Cache compile-time evaluation | Track permissions, budgets, target, effects, files, missing inputs and provider |
-| F7 | Investigate reusable native units | Proceed only where LLVM or linking dominates. Compare linked output and execution |
-| F8 | Profile Cargo and linker | Repeated analysis edits on an idle host with unchanged and CLI controls |
-| F9 | Reduce redundant test builds | Same selected tests, devices, verifier obligations and freshness checks |
-| F10 | Evaluate a resident compiler | Warm results equal fresh processes after graph edits, session isolation and bounded memory |
+| ID | Status | Experiment | Required control |
+|---|---|---|---|
+| F1 | Partial | Profile larger import graphs | Pin compiler revision, graph size, phase counts, memory and cold/warm state |
+| F2 | Open | Cache parsed modules | Source, dialect and parser changes invalidate results |
+| F3 | Open | Reuse resolution | Adding a missing higher-priority candidate changes the resolution |
+| F4 | Open | Reuse typed HIR | Late transformations and changes in resolved dependencies force fresh typing |
+| F5 | Open | Cache verified summaries | Reprove changed guarantees, distinguish unchanged interfaces from inlined bodies |
+| F6 | Open | Cache compile-time evaluation | Track permissions, budgets, target, effects, files, missing inputs and provider |
+| F7 | Open | Investigate reusable native units | Proceed only where LLVM or linking dominates. Compare linked output and execution |
+| F8 | Partial | Profile Cargo and linker | Repeated analysis edits on an idle host with unchanged and CLI controls |
+| F9 | Open | Reduce redundant test builds | Same selected tests, devices, verifier obligations and freshness checks |
+| F10 | Open | Evaluate a resident compiler | Warm results equal fresh processes after graph edits, session isolation and bounded memory |
 
 ## VII. Runtime performance
 
+The five-sample release candidate sweep for `6734a0874` used the [runtime reference protocol](plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md#runtime-reference-before-implementation). Of 38 timed comparisons, Briev used less user CPU in 20 and C in 18. Across 44 rows, 41 matched and two passed. `bridge_multi` was unavailable because Node Koffi was missing. The largest Briev/C ratios were `nbody_newton_accel` 7.24×, `arena_bump` 2.12× and `spsc_ring` 2.07×. These separate runs leave regression attribution open for P10.
+
 The [recorded release sweep](plans/2026-12-26-155304-native-readiness-and-proof-roadmap.md#runtime-evidence) at `e8470a3a5` covered 44 rows, including 38 timed comparisons. Briev used less CPU time in 21, C in 17. A separate [linked experiment](plans/2026-12-26-142705-pe6-and-compiler-measurement.md) reduced one CPU fallback from 0.901788 s to 0.171803 s, about 5.25×. The sweep's C comparison was 0.105660 s. This estimates an opportunity and says nothing about shipped GPU throughput.
 
-| ID | General mechanism | Evidence before selection |
-|---|---|---|
-| P1 | Counted accelerator CPU fallback | Progress, guards, runtime extents, effects, counter visibility, stalled and nonpositive cases, linked benefit and forced-device parity |
-| P2 | Allocation elimination and arena reuse | Escape, lifetime and last use plus actual allocation counts |
-| P3 | Reduce memory traffic | Alias and interference proofs with observable accesses preserved |
-| P4 | Loop transformations | Valid induction, range and progress facts on every continuation |
-| P5 | Interprocedural optimization | Discharged result and effect dependencies, including early exits |
-| P6 | Aggregate destinations | ABI, overlap and ownership proofs for direct construction and scalar replacement |
-| P7 | Synchronization and ordering | Equivalent observable ordering across interacting workers and foreign calls |
-| P8 | Residency and transfer reduction | Prove validity and invalidation on both host and device before pricing alternatives |
-| P9 | Floating-point transformations | Exactness proof or applicable permission under `exact`, `approx` and sequential constraints |
-| P10 | Requalify every slower comparison | Full matching before/after tables, interleaved repetitions and a second independent workload per mechanism |
+| ID | Status | General mechanism | Evidence before selection |
+|---|---|---|---|
+| P1 | Partial | Counted accelerator CPU fallback | Progress, guards, runtime extents, effects, counter visibility, stalled and nonpositive cases, linked benefit and forced-device parity |
+| P2 | Partial | Allocation elimination and arena reuse | Escape, lifetime and last use plus actual allocation counts |
+| P3 | Open | Reduce memory traffic | Alias and interference proofs with observable accesses preserved |
+| P4 | Open | Loop transformations | Valid induction, range and progress facts on every continuation |
+| P5 | Open | Interprocedural optimization | Discharged result and effect dependencies, including early exits |
+| P6 | Open | Aggregate destinations | ABI, overlap and ownership proofs for direct construction and scalar replacement |
+| P7 | Open | Synchronization and ordering | Equivalent observable ordering across interacting workers and foreign calls |
+| P8 | Open | Residency and transfer reduction | Prove validity and invalidation on both host and device before pricing alternatives |
+| P9 | Open | Floating-point transformations | Exactness proof or applicable permission under `exact`, `approx` and sequential constraints |
+| P10 | Partial | Requalify every slower comparison | Full matching before/after tables, interleaved repetitions and a second independent workload per mechanism |
 
 The goal is to surpass C across the suite through general improvements. No benchmark or algorithm spelling may select a compiler path.
 
 ## VIII. Verification and applications
 
-| ID | Qualification | Required evidence |
-|---|---|---|
-| V1 | Interpreter, native Linux and Windows | Same results, failures, cleanup and observable ordering in supported configurations |
-| V2 | Wasm, RBV and AssemBLOCK | Bundle validation and actual interaction alongside reduced regressions |
-| V3 | Vulkan, CUDA and OpenCL | Forced device identification, output checks, residency transitions and real shapes |
-| V4 | Embedded and hardware generation | Target ABI, resource and layout checks plus applicable hardware or toolchain evidence |
-| V5 | [Rubedo](plans/2026-12-21-185649-rubedo-inference-qualification.md) | Pinned models, multi-prompt logits, tensor initialization, CPU, mixed and device paths, memory, first-token latency, sustained throughput and soak |
-| V6 | Deterministic verification | Generated cases within contracts, replay, shrinking, bounded exploration, simulated time, scheduler integration and mutation controls |
+| ID | Status | Qualification | Required evidence |
+|---|---|---|---|
+| V1 | Partial | Interpreter, native Linux and Windows | Same results, failures, cleanup and observable ordering in supported configurations |
+| V2 | Partial | Wasm, RBV and AssemBLOCK | Bundle validation and actual interaction alongside reduced regressions |
+| V3 | Open | Vulkan, CUDA and OpenCL | Forced device identification, output checks, residency transitions and real shapes |
+| V4 | Open | Embedded and hardware generation | Target ABI, resource and layout checks plus applicable hardware or toolchain evidence |
+| V5 | Open | [Rubedo](plans/2026-12-21-185649-rubedo-inference-qualification.md) | Pinned models, multi-prompt logits, tensor initialization, CPU, mixed and device paths, memory, first-token latency, sustained throughput and soak |
+| V6 | Partial | Deterministic verification | Generated cases within contracts, replay, shrinking, bounded exploration, simulated time, scheduler integration and mutation controls |
+
+## Research behind the work
+
+[Blood](architecture/blood-provenance.md) informs boundary ownership, provider substitution, bounded evaluation and deterministic testing. The [adoption plan](plans/2026-12-26-blood-adoption-plan.md) connects these ideas to delivery. SimClock exercises a model. Live scheduler qualification remains open under V6.
+
+The [comparative research](architecture/optimization-prior-art.md) connects Rattle to independent transformation checks (H7), Goose to value-specific proofs (H2, H4), Vx to transfer legality and cost (P8), and Plush to stable resolution (F3). Use the [proof inventory](architecture/proof-efficiency-inventory.md) to identify actual consumers.
 
 ## Release decision
 
 Report each track as pending, reproduced, verified on a named revision, blocked with a specific dependency, or rejected by evidence. Stable native qualification requires no unresolved reproduced native miscompilation in scope, an accounted-for bug ledger and fresh application and target evidence. A skipped device is unverified. A passing model cannot substitute for a live scheduler. Measure retired semantic bypasses and compare before/after latency and runtime with preserved correctness. The programme remains open while required guarantees exist only in the SPEC.
+
+## Keeping this current
+
+The integrator updates the affected IDs in the same change that alters delivery status, priorities, blockers, syntax coverage or qualification. For a new batch, refresh the review date, compiler revision, GitHub snapshot and queue. Keep each ID stable and link the dated plan, test or measured result. Replace stale current claims while retaining the historical records.
+
+Promote an objective to verified only when its acceptance column has evidence for the stated revision and targets. Name missing prerequisites for blocked work. Reopen affected rows when evidence fails or a dependency changes. Check links and anchors, unique IDs and queue references before committing. A documentation commit may cite the last tested compiler revision.
