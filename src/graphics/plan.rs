@@ -1,5 +1,6 @@
 mod interface;
-use super::Shape;
+use super::{Shape, math::Function};
+use crate::ast::BinaryOpKind;
 pub(super) use interface::Profile;
 use interface::{Interface, Mode, Transfer};
 use std::collections::BTreeSet;
@@ -27,14 +28,34 @@ pub(super) struct Value {
     request: Request,
 }
 
-enum Kind {
-    Input,
-    Operation,
+pub(super) enum Kind {
+    Input(String),
+    Float(f32),
+    Int(i64),
+    Binary(BinaryOpKind),
+    Call(Function),
     Raster(Transfer),
 }
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(n) => write!(f, "input {n}"),
+            Self::Float(n) => write!(f, "{n:?}"),
+            Self::Int(n) => write!(f, "{n}"),
+            Self::Binary(op) => write!(f, "{op}"),
+            Self::Call(func) => f.write_str(func.name()),
+            Self::Raster(t) => write!(f, "raster {} / {}", t.mode.name(), t.location()),
+        }
+    }
+}
+struct Draw<'a> {
+    entry: &'a str,
+    clip: usize,
+    result: Value,
+}
+
 struct Step {
     value: Value,
-    op: String,
     inputs: Vec<usize>,
     kind: Kind,
 }
@@ -49,7 +70,7 @@ impl Plan {
         &mut self,
         shape: Shape,
         rate: Rate,
-        op: String,
+        op: Kind,
         args: &[Value],
     ) -> Result<Value, String> {
         if self.steps.len() >= 16384 {
@@ -63,19 +84,16 @@ impl Plan {
         };
         self.steps.push(Step {
             value,
-            op,
+            kind: op,
             inputs: args.iter().map(|a| a.id).collect(),
-            kind: Kind::Operation,
         });
         Ok(value)
     }
 
     pub fn input(&mut self, shape: Shape, rate: Rate, name: &str) -> Result<Value, String> {
-        let v = self.add(shape, rate, format!("input {name}"), &[])?;
-        self.steps[v.id].kind = Kind::Input;
-        Ok(v)
+        self.add(shape, rate, Kind::Input(name.into()), &[])
     }
-    pub fn pure(&mut self, shape: Shape, op: String, args: &[Value]) -> Result<Value, String> {
+    pub fn pure(&mut self, shape: Shape, op: Kind, args: &[Value]) -> Result<Value, String> {
         let mut rate = Rate::Constant;
         for a in args {
             a.unmarked()?;
@@ -88,7 +106,7 @@ impl Plan {
                     .ok_or("missing geometry input")?;
                 return Err(format!(
                     "G042: {} reaches fragment {op} without transfer. Compute {op} on geometry inputs before raster when possible, or pass this input through raster(clip, payload) before {op}",
-                    self.steps[producer.id].op
+                    self.steps[producer.id].kind
                 ));
             }
             rate = rate.max(a.rate);
@@ -102,14 +120,17 @@ impl Plan {
             ("Perspective#", [a]) => a.mark(Some(Mode::Perspective)),
             ("Linear#", [a]) => a.mark(Some(Mode::Linear)),
             ("Centroid#", [a]) => a.mark(None),
-            ("Dot#" | "Max#" | "Normalize#", _) => {
-                let name = id.trim_end_matches('#').to_ascii_lowercase();
-                let shapes = args.iter().map(|a| a.shape).collect::<Vec<_>>();
-                let shape = Shape::intrinsic(&name, &shapes)?;
-                self.pure(shape, name, args)
-            }
+            ("Dot#", [_, _]) => self.call(Function::Dot, args),
+            ("Max#", [_, _]) => self.call(Function::Max, args),
+            ("Normalize#", [_]) => self.call(Function::Normalize, args),
             _ => Err(format!("unsupported primitive or wrong arity for {id}")),
         }
+    }
+
+    fn call(&mut self, func: Function, args: &[Value]) -> Result<Value, String> {
+        let shapes = args.iter().map(|a| a.shape).collect::<Vec<_>>();
+        let shape = Shape::intrinsic(func, &shapes)?;
+        self.pure(shape, Kind::Call(func), args)
     }
 
     pub fn raster(&mut self, clip: Value, payload: Value, path: &str) -> Result<Value, String> {
@@ -127,18 +148,24 @@ impl Plan {
             mode: payload.interpolation()?,
             centroid: payload.request.centroid,
         };
-        let label = format!("raster {} / {}", transfer.mode.name(), transfer.location());
-        let v = self.add(payload.shape, Rate::Fragment, label, &[clip, payload])?;
-        self.steps[v.id].kind = Kind::Raster(transfer);
-        Ok(v)
+        self.add(
+            payload.shape,
+            Rate::Fragment,
+            Kind::Raster(transfer),
+            &[clip, payload],
+        )
     }
 
-    pub fn report(&self, entry: &str, result: Value, profile: Profile) -> Result<String, String> {
+    fn resolve(
+        &self,
+        result: Value,
+        profile: Profile,
+    ) -> Result<(BTreeSet<usize>, usize, Interface<'_>), String> {
         result.unmarked()?;
         if result.geometry() {
             return Err(format!(
-                "G042: {} reaches fragment output of {entry} without raster. Transfer the result with raster(clip, result) or transfer vertex inputs before shading",
-                self.steps[result.id].op
+                "G042: {} reaches fragment output without raster. Transfer the result with raster(clip, result) or transfer vertex inputs before shading",
+                self.steps[result.id].kind
             ));
         }
         if matches!(result.shape, Shape::Matrix(..)) {
@@ -156,13 +183,31 @@ impl Plan {
         }
         let clip = clips
             .pop_first()
-            .ok_or_else(|| format!("{entry} has no live raster boundary for fragment output"))?;
+            .ok_or_else(|| "no live raster boundary for fragment output".to_string())?;
         if !clips.is_empty() {
             return Err(
                 "incompatible clip positions across raster calls, share one clip binding".into(),
             );
         }
         let interface = Interface::derive(self, &live, profile, result.id)?;
+        Ok((live, clip, interface))
+    }
+
+    pub fn emit(&self, entry: &str, result: Value) -> Result<super::build::Bundle, String> {
+        let (live, clip, interface) = self.resolve(result, Profile::WebGl2)?;
+        interface.emit(
+            self,
+            &live,
+            Draw {
+                entry,
+                clip,
+                result,
+            },
+        )
+    }
+
+    pub fn report(&self, entry: &str, result: Value, profile: Profile) -> Result<String, String> {
+        let (live, clip, interface) = self.resolve(result, profile)?;
         let mut report = format!("graphics {entry} (triangle, logical plan)\n");
         for id in live {
             let s = &self.steps[id];
@@ -174,7 +219,7 @@ impl Plan {
                 .collect::<String>();
             report.push_str(&format!(
                 "%{id} {rate} {}{refs} -> {}\n",
-                s.op, s.value.shape
+                s.kind, s.value.shape
             ));
         }
         report.push_str(&format!("fragment output 0 = %{}\n", result.id));

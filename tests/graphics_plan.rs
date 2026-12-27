@@ -351,3 +351,140 @@ fn varying_limit_counts_transfers_not_inputs() {
     inspect(&inputs(15), &args).expect("portable slots");
     rejects(&inputs(16), &args, "16/15 varying");
 }
+
+fn build(dir: &std::path::Path, source: &str, options: &str) -> Result<[String; 3], String> {
+    let path = dir.join("fixture.abv");
+    std::fs::write(&path, source).expect("fixture");
+    let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args(["build", "--target", "webgl2"])
+        .arg(&path)
+        .arg("--out")
+        .arg(dir)
+        .args(options.split_whitespace())
+        .output()
+        .expect("brievc");
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(["vert.glsl", "frag.glsl", "bindings.json"].map(|suffix| {
+        std::fs::read_to_string(dir.join(format!("fixture.{suffix}"))).expect("artifact")
+    }))
+}
+
+#[test]
+fn build_preserves_source_order_and_shared_interface() {
+    let dir = tempfile::tempdir().expect("directory");
+    let artifacts = build(dir.path(), LIGHT, LIT).expect("lighting");
+    assert_eq!(
+        artifacts,
+        build(
+            dir.path(),
+            LIGHT,
+            "--draw light,projection --instance model --vertex normal,position --entry shade"
+        )
+        .expect("rebuild")
+    );
+    let [vertex, fragment, bindings] = artifacts;
+    assert!(vertex.contains("mat4x4 v5 = v3 * v2;"));
+    assert!(vertex.contains("gl_Position = v6;"));
+    assert!(!vertex.contains("normalize"));
+    assert!(fragment.contains("normalize(v7)") && fragment.contains("max(v9, v10)"));
+    let meta: serde_json::Value = serde_json::from_str(&bindings).expect("json");
+    let model = &meta["attributes"][2];
+    assert_eq!(model["columns"], 4);
+    assert_eq!(model["location"], 2);
+    assert_eq!(model["divisor"], 1);
+    assert_eq!(model["strideBytes"], 64);
+    assert_eq!(model["columnBytes"], 16);
+    assert_eq!(meta["output"]["type"], "float");
+    let index = fragment
+        .lines()
+        .position(|line| line.contains("normalize"))
+        .expect("normalize")
+        + 1;
+    let offset = meta["sourceMap"]["firstLine"].as_u64().expect("line") as usize;
+    assert_eq!(meta["sourceMap"]["fragment"][index - offset], 8);
+}
+
+#[test]
+fn nested_centroid_matches_both_stages_and_dead_fields_are_omitted() {
+    let dir = tempfile::tempdir().expect("directory");
+    let [vertex, fragment, bindings] = build(
+        dir.path(),
+        SURFACE,
+        "--entry shade --vertex clip,s --draw light",
+    )
+    .expect("surface");
+    assert!(vertex.contains("centroid out highp vec3 v7;"));
+    assert!(fragment.contains("centroid in highp vec3 v7;"));
+    assert!(!bindings.contains("unused"));
+    assert!(bindings.contains("s.material.tint"));
+}
+
+#[test]
+fn rectangular_matrix_and_shared_parameters_use_glsl_dimensions() {
+    let dir = tempfile::tempdir().expect("directory");
+    let source = PAINT
+        .replace("{ Vector }", "{ Vector, Matrix }")
+        .replace(
+            "clip: Vector<Float32, 4>",
+            "clip: Vector<Float32, 3>, transform: Matrix<Float32, 4, 3>",
+        )
+        .replace(
+            "raster(clip, tint)",
+            "raster(transform * clip + tint, tint) + tint",
+        );
+    let [vertex, fragment, bindings] = build(
+        dir.path(),
+        &source,
+        "--entry paint --vertex clip --instance transform --draw tint",
+    )
+    .expect("rectangular");
+    assert!(vertex.contains("in highp mat3x4 v1;"));
+    assert!(
+        vertex.contains("uniform highp vec4 v2;") && fragment.contains("uniform highp vec4 v2;")
+    );
+    assert!(bindings.contains("vertex+fragment"));
+}
+
+#[test]
+fn rejected_build_preserves_existing_outputs() {
+    let dir = tempfile::tempdir().expect("directory");
+    let original = build(dir.path(), PAINT, BASIC).expect("paint");
+    let linear = PAINT
+        .replace("{ raster }", "{ raster, linear }")
+        .replace("clip, tint);", "clip, linear(tint));");
+    assert!(
+        build(dir.path(), &linear, BASIC)
+            .expect_err("no approximation")
+            .contains("screen-linear")
+    );
+    assert!(build(dir.path(), PAINT, "--entry paint --vertex clip").is_err());
+    for (i, suffix) in ["vert.glsl", "frag.glsl", "bindings.json"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(format!("fixture.{suffix}")))
+                .expect("previous"),
+            original[i]
+        );
+    }
+    let blocker = dir.path().join("fixture.bindings.json");
+    std::fs::remove_file(&blocker).expect("remove test file");
+    std::fs::create_dir(blocker).expect("block destination");
+    assert!(build(dir.path(), LIGHT, LIT).is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("fixture.vert.glsl")).expect("previous"),
+        original[0]
+    );
+}
+
+#[test]
+fn webgl_rejects_compute_nodes_without_publishing_shaders() {
+    let dir = tempfile::tempdir().expect("directory");
+    let source = include_str!("../examples/gpu/vector_product/product.abv");
+    let error = build(dir.path(), source, "--entry project").expect_err("compute dispatch");
+    assert!(error.contains("pure defn"));
+    assert!(!dir.path().join("fixture.vert.glsl").exists());
+}

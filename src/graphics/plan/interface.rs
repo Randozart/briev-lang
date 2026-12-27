@@ -2,6 +2,7 @@
 //! WebGL locations here are attribute locations. Varying ids and uniform ids
 //! are compiler-owned keys, not driver-assigned uniform locations.
 use super::*;
+mod glsl;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Profile {
@@ -22,7 +23,7 @@ impl Profile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mode {
+pub(in crate::graphics) enum Mode {
     Flat,
     Linear,
     Perspective,
@@ -37,7 +38,7 @@ impl Mode {
     }
 }
 
-pub(super) struct Transfer {
+pub(in crate::graphics) struct Transfer {
     pub clip: usize,
     pub source: usize,
     pub path: String,
@@ -110,6 +111,7 @@ struct Link<'a> {
 
 #[derive(Default)]
 pub(super) struct Interface<'a> {
+    uses: Vec<Uses>,
     attributes: Vec<Attribute>,
     uniforms: Vec<(usize, Uses)>,
     links: Vec<Link<'a>>,
@@ -131,8 +133,8 @@ impl<'a> Interface<'a> {
                 validate_webgl(s)?;
             }
             match &s.kind {
-                Kind::Input if s.value.rate == Rate::Draw => out.uniforms.push((id, uses[id])),
-                Kind::Input => {
+                Kind::Input(_) if s.value.rate == Rate::Draw => out.uniforms.push((id, uses[id])),
+                Kind::Input(_) => {
                     let columns = match s.value.shape {
                         Shape::Matrix(_, c) => c,
                         _ => 1,
@@ -150,7 +152,7 @@ impl<'a> Interface<'a> {
                     reader: id,
                     shape: s.value.shape,
                 }),
-                Kind::Operation => (),
+                Kind::Float(_) | Kind::Int(_) | Kind::Binary(_) | Kind::Call(_) => (),
             }
         }
         // Portable minimum for ES 3.0. No varying packing in this profile.
@@ -160,6 +162,7 @@ impl<'a> Interface<'a> {
                 out.links.len()
             ));
         }
+        out.uses = uses;
         Ok(out)
     }
 

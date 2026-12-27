@@ -1,4 +1,6 @@
-//! Inspect a bound, straight-line draw without invoking a compute backend.
+//! Inspect or project a bound, straight-line draw without invoking a compute backend.
+mod build;
+pub use build::build_webgl;
 mod math;
 mod plan;
 mod records;
@@ -10,6 +12,14 @@ use plan::{Plan, Rate, Value};
 use source::Module;
 use std::collections::BTreeMap;
 type Scope = BTreeMap<String, Data>;
+
+pub fn is_webgl_build(args: &[String]) -> bool {
+    let flags = args.split(|a| a == "--").next().unwrap_or_default();
+    flags
+        .windows(2)
+        .any(|p| p[0] == "--target" && p[1] == "webgl2")
+        && flags.iter().any(|a| a.ends_with(".abv"))
+}
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let [mode, path, options @ ..] = args else {
@@ -61,6 +71,14 @@ fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>, plan::Pro
 }
 
 fn explain(source: &str, options: &[String]) -> Result<String, String> {
+    let (entry, plan, result, profile) = lower(source, options)?;
+    plan.report(entry, result, profile)
+}
+
+fn lower<'a>(
+    source: &str,
+    options: &'a [String],
+) -> Result<(&'a str, Plan, Value, plan::Profile), String> {
     let (entry, mut rates, profile) = bindings(options)?;
     let module = Module::load(source)?;
     let function = module
@@ -85,7 +103,7 @@ fn explain(source: &str, options: &[String]) -> Result<String, String> {
         budget: 8192,
     }
     .call(function, &args)?;
-    plan.report(entry, result.leaf()?, profile)
+    Ok((entry, plan, result.leaf()?, profile))
 }
 
 struct Eval<'a> {
@@ -186,11 +204,16 @@ impl Eval<'_> {
                 .ok_or_else(|| format!("unbound graphics value {n}")),
             Expr::Float(v) if (*v as f32).is_finite() => self
                 .plan
-                .add(Shape::Float, Rate::Constant, format!("{v:?}"), &[])
+                .add(
+                    Shape::Float,
+                    Rate::Constant,
+                    plan::Kind::Float(*v as f32),
+                    &[],
+                )
                 .map(Data::Leaf),
             Expr::Decimal(v) => self
                 .plan
-                .add(Shape::Int, Rate::Constant, v.to_string(), &[])
+                .add(Shape::Int, Rate::Constant, plan::Kind::Int(*v), &[])
                 .map(Data::Leaf),
             Expr::Field(base, key) => self.expr(base, scope)?.field(key),
             Expr::StructLiteral {
@@ -209,9 +232,11 @@ impl Eval<'_> {
             Expr::BinaryOp(op, l, r) => {
                 let a = self.expr(l, scope)?.leaf()?;
                 let b = self.expr(r, scope)?.leaf()?;
-                let op = op.to_string();
-                let shape = a.shape.binary(&op, b.shape)?;
-                self.plan.pure(shape, op, &[a, b]).map(Data::Leaf)
+
+                let shape = a.shape.binary(*op, b.shape)?;
+                self.plan
+                    .pure(shape, plan::Kind::Binary(*op), &[a, b])
+                    .map(Data::Leaf)
             }
             Expr::Call(name, args, _) if !scope.contains_key(name) => {
                 let values = args

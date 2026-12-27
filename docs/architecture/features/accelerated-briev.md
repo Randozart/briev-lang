@@ -13,6 +13,7 @@ Accelerated Briev is the GPU dialect. Native compute kernels currently target
 Vulkan SPIR-V and NVIDIA PTX. The [staged graphics contract](../../../spec/SPEC.md#99-graphics-evaluation-and-rasterisation-staged)
 derives vertex and fragment stages from draw bindings and rasterisation.
 See [Inspect a draw today](../graphics-pipeline.md#inspect-a-draw-today) for the supported subset of `brievc explain graphics`, examples and limits.
+[Build a WebGL2 draw](../graphics-pipeline.md#build-a-webgl2-draw) covers shader generation and the host binding manifest.
 
 ## Matrix buffers
 

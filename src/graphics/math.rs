@@ -1,3 +1,19 @@
+use crate::ast::BinaryOpKind;
+#[derive(Clone, Copy)]
+pub(super) enum Function {
+    Normalize,
+    Dot,
+    Max,
+}
+impl Function {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normalize => "normalize",
+            Self::Dot => "dot",
+            Self::Max => "max",
+        }
+    }
+}
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,27 +36,29 @@ impl fmt::Display for Shape {
 }
 
 impl Shape {
-    pub fn binary(self, op: &str, rhs: Self) -> Result<Self, String> {
+    pub fn binary(self, op: BinaryOpKind, rhs: Self) -> Result<Self, String> {
+        use BinaryOpKind::{Add, Div, Mul, Sub};
         use Shape::*;
         match (self, op, rhs) {
-            (a, "+" | "-", b) if a == b => Ok(a),
-            (Int, "*" | "/", Int) => Ok(Int),
-            (Float, "*", b) if b != Int => Ok(b),
-            (a, "*" | "/", Float) if a != Int => Ok(a),
-            (Vector(n), "*" | "/", Vector(m)) if n == m => Ok(self),
-            (Matrix(r, c), "*", Matrix(k, n)) if c == k => Ok(Matrix(r, n)),
-            (Matrix(r, c), "*", Vector(k)) if c == k => Ok(Vector(r)),
-            (Vector(r), "*", Matrix(1, c)) => Ok(Matrix(r, c)),
+            (a, Add | Sub, b) if a == b => Ok(a),
+            (Int, Mul | Div, Int) => Ok(Int),
+            (Float, Mul, b) if b != Int => Ok(b),
+            (a, Mul | Div, Float) if a != Int => Ok(a),
+            (Vector(n), Mul | Div, Vector(m)) if n == m => Ok(self),
+            (Matrix(r, c), Mul, Matrix(k, n)) if c == k => Ok(Matrix(r, n)),
+            (Matrix(r, c), Mul, Vector(k)) if c == k => Ok(Vector(r)),
+            (Vector(r), Mul, Matrix(1, c)) => Ok(Matrix(r, c)),
             _ => Err(format!("incompatible graphics operands {self} {op} {rhs}")),
         }
     }
 
-    pub fn intrinsic(name: &str, args: &[Self]) -> Result<Self, String> {
+    pub fn intrinsic(function: Function, args: &[Self]) -> Result<Self, String> {
         use Shape::*;
-        match (name, args) {
-            ("normalize", [v @ Vector(_)]) => Ok(*v),
-            ("dot", [Vector(n), Vector(m)]) if n == m => Ok(Float),
-            ("max", [a, b]) if a == b && !matches!(a, Matrix(..)) => Ok(*a),
+        let name = function.name();
+        match (function, args) {
+            (Function::Normalize, [v @ Vector(_)]) => Ok(*v),
+            (Function::Dot, [Vector(n), Vector(m)]) if n == m => Ok(Float),
+            (Function::Max, [a, b]) if a == b && !matches!(a, Matrix(..)) => Ok(*a),
             _ => Err(format!("incompatible arguments to {name}: {args:?}")),
         }
     }

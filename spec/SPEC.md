@@ -2656,8 +2656,9 @@ cooperative counter reset satisfies this by construction.
 ### 9.9 Graphics evaluation and rasterisation (Staged)
 
 **Staged.** This section specifies graphics in Accelerated Briev. The current
-compiler implements native compute and inspection of a restricted graphics
-plan. Graphics execution and render pipeline generation remain unimplemented. This section supersedes
+compiler implements native compute and a restricted graphics plan with
+inspection and GLSL ES 3.00 shader generation for WebGL2. A host must still
+compile, link and submit each draw. This section supersedes
 proposals requiring stage declarations on shader functions or nodes.
 
 #### 9.9.1 Evaluation and binding

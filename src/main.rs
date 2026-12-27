@@ -152,6 +152,7 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         .unwrap_or("briev-compiler");
     writeln!(out, "Briev Compiler").ok();
     writeln!(out, "Usage:").ok();
+    writeln!(out, "  {name} build <file.abv> --target webgl2 --entry NAME [bindings] [--out DIR]").ok();
     writeln!(out, "  {name} explain graphics <file.abv> --entry NAME [--vertex a,b] [--instance c] [--draw d] [--target logical|webgl2]").ok();
     writeln!(
         out,
@@ -1704,6 +1705,13 @@ fn run_build(args: &[String]) -> Result<(), String> {
     // were asked for a report, and a `deny` refusal would suppress it (the
     // report file is written after typechecking). They announce at `warn`.
     install_contract_policy(args);
+    if briev_compiler::graphics::is_webgl_build(args) {
+        return briev_compiler::graphics::build_webgl(args);
+    }
+    run_program_build(args)
+}
+
+fn run_program_build(args: &[String]) -> Result<(), String> {
     let opts = parse_build_args(args)?;
 
     // --config-dir must reach the IR-lowering tuning too (baked config is the

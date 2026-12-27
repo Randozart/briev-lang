@@ -44,10 +44,56 @@ It makes no claim that an instance expression executes exactly once on hardware.
   vectors and matrices with dimensions 1 through 4. Scalar and vector transfers
   carry interpolation requests. Matrix products check inner dimensions.
 - The current draw assumes triangles and one inferred colour result.
-  General control flow, derivatives, physical packing, shader generation
-  and host submission remain staged.
-  The command does not produce runnable shaders. See the
+  General control flow, derivatives, automatic packing and host submission
+  remain staged. Use `build` to generate shader sources. See the
   [CLI tests](../../tests/graphics_plan.rs) for rejection cases.
+
+## Build a WebGL2 draw
+
+Use the same entry and input rates as `explain graphics`. The two commands
+share the typed operation graph, liveness analysis and interface checks.
+The compiler emits GLSL ES 3.00 from the checked operations in each stage.
+A computation shared by both stages can appear in both shaders.
+
+```sh
+target/release/brievc build examples/gpu/graphics/paint.abv --target webgl2 --entry paint --vertex clip,tint --out target/graphics
+target/release/brievc build examples/gpu/graphics/lighting.abv --target webgl2 --entry shade --vertex position,normal --instance model --draw projection,light --out target/graphics
+target/release/brievc build examples/gpu/graphics/surface.abv --target webgl2 --entry shade --vertex clip,s --draw light --out target/graphics
+glslangValidator -l target/graphics/paint.vert.glsl target/graphics/paint.frag.glsl
+node tests/graphics_webgl.mjs target/release/brievc
+```
+
+The [browser test](../../tests/graphics_webgl.mjs) needs Node, Playwright
+and Chromium with WebGL2. Set `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_EXECUTABLE`
+to use local installations. It links generated pairs, checks an incompatible
+pair fails and reads pixels after changing colour, geometry and instance data.
+
+By default the compiler writes to the working directory. Each source stem
+owns three files, for example `paint.vert.glsl`, `paint.frag.glsl` and
+`paint.bindings.json`. Use separate directories for different draws from
+the same stem. Compilation finishes before publication. Files are staged
+together and a failed replacement attempts to restore previous outputs.
+Concurrent readers can observe intermediate states during the three renames.
+
+The version 1 JSON manifest describes a triangle draw. Bind by the supplied
+names and locations, since generated identifiers can change between builds.
+
+* Each attribute has a source path, GLSL name and type. For a tightly packed
+  Float32 stream, bind column `i` to `location + i` with `components` floats,
+  `strideBytes` stride, `i * columnBytes` offset and the listed divisor.
+  Repack row-major data into columns. A Briev matrix with R rows and C
+  columns becomes GLSL `matCxR`. Upload matrix uniforms with transpose false.
+* Uniforms list a source path, name, type and consuming stages. Resolve
+  their names on the linked program. Varyings describe the shared stage
+  interface. The fragment colour output occupies location zero.
+* For a one-based GLSL line L at or after `sourceMap.firstLine`, index
+  `sourceMap.vertex` or `sourceMap.fragment` at L minus that first line.
+  A number points to the corresponding `%id` in the draw report. Null marks
+  scaffolding. Exact Briev source spans are unavailable.
+
+The next host layer needs WebGL2 context and resource handles, typed buffer
+and uniform uploads, compile and link logs, cleanup and context-loss handling.
+The compiler does not open a browser or submit draws.
 
 ## Reading the interface
 
