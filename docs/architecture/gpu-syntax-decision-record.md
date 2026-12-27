@@ -509,7 +509,7 @@ by default" is won.
 Each decision below gives **context · problem · alternatives · decision ·
 rationale · grammar · semantics · examples · interactions**.
 
-## 6. Syntax decisions (D1–D30)
+## 6. Syntax decisions (D1–D32)
 
 ### D1 — Shape declarations are node-level parametric modifiers. **DECIDED**
 
@@ -993,6 +993,29 @@ layout (swizzled smem) expressed WITHOUT the dropped keywords must
 compile, pass the scoped-sharing/alignment proofs, and hit the vendor
 kernel's numbers; failures are derivation gaps and trigger admissions
 under this process.
+
+### D32 — Infer graphics stages from bindings and rasterisation
+
+**Decided 2026-12-27 · Staged in [SPEC §9.9](../../spec/SPEC.md#99-graphics-evaluation-and-rasterisation-staged).**
+
+Use ordinary value-producing functions. The draw supplies input frequencies
+and output requirements. The raster operation identifies which values cross
+from geometry to the covered surface. Infer entry points, interfaces and
+legal placement. Ask for the missing mathematical choice when it matters.
+
+This supersedes the stage-first graphics sketches (`vertex node`, `fragment
+node`, `compute node`, `at<vertex>`, `stage<vertex>`) and the proposal to
+require stage-specific names such as `VertexPosition` and `FragmentColour`.
+These were alternatives under discussion. No shipped shader syntax needs
+migration. D14's `stage<N>` denotes software-pipeline depth. Its tensor
+`fragment<m,n,k>` history and D31's freeze decisions remain separate.
+The [September graphics plan](../plans/2026-09-02-graphics-ray-and-images.md)
+deferred graphics stages while pursuing compute-rendered images. D32 resolves
+that authoring question and leaves those compute programs valid.
+
+Apply D31 before adding an explicit placement escape. First record a real
+program whose intended result cannot be expressed with bindings, ordinary
+operations and a defined transfer. See the [design and implementation sequence](graphics-pipeline.md).
 
 ## 7. Architectural decisions (A1–A10)
 

@@ -1,6 +1,6 @@
 # Briev Language Specification
 
-**Version:** Draft 2026-12-26
+**Version:** Draft 2026-12-27
 **Status:** Normative target specification; implementation conformance is staged
 **Authority:** This document is the language contract. Architecture documents explain implementation. Tutorials teach only this syntax.
 
@@ -2652,6 +2652,118 @@ Y dispatch dimension is inert); tile coordinates decode from
 deployments use batched submission (K identical dispatches, one fence).
 Batched launches require launch-invariant host scalar state — the
 cooperative counter reset satisfies this by construction.
+
+### 9.9 Graphics evaluation and rasterisation (Staged)
+
+**Staged.** This section specifies graphics in Accelerated Briev. The current
+compiler implements native compute. Graphics evaluation, the graphics library
+and render pipeline generation remain unimplemented. This section supersedes
+proposals requiring stage declarations on shader functions or nodes.
+
+#### 9.9.1 Evaluation and binding
+
+A draw binds a value-producing `defn` to typed inputs, a primitive topology and
+output attachments. The binding establishes which values are shared by the draw,
+which vary per instance or vertex, and which outputs are required per fragment
+or sample. The same value type may appear at several frequencies. Identifier
+spelling, storage layout and the presence of a vector or matrix type cannot
+establish an evaluation frequency.
+
+Ordinary function, contract and effect rules apply. Pure helpers may be used
+at every legal frequency. A helper with no binding remains constrained by its
+operations until use. A draw must resolve every required input, output and
+resource unambiguously. Resource updates and draw submission retain the
+transaction and reactive scheduling semantics of §§9.3–9.4. Shader evaluation
+does not implicitly fire a node or commit host state.
+
+#### 9.9.2 The raster boundary
+
+The standard graphics operation `raster(clip, payload)` relates vertex values
+to values at covered locations of the primitive assembled by the draw.
+`clip` supplies one homogeneous four-component floating-point position per
+vertex. The payload supplies the values to transfer. The result has the
+payload's logical structure with interpolation requests resolved. A call
+describes a collective operation. Evaluating it as an identity on one vertex
+is invalid.
+
+The following staged fixture binds both inputs per vertex and the result to
+a four-component colour attachment.
+
+```briev
+import { Vector } from "std/types/tensor.bv";
+import { raster } from "std/graphics.bv";
+
+defn paint(clip: Vector<Float32, 4>, tint: Vector<Float32, 4>) {
+    term raster(clip, tint);
+};
+```
+
+A single draw must establish one coherent clip position and raster boundary.
+Multiple results may share that boundary. Incompatible boundaries, uncovered
+paths to required outputs and uses outside a compatible graphics context are
+errors. A fragment-only result cannot feed its own vertex inputs. An ordinary
+shared draw value can be used on both sides without interpolation.
+
+The planned standard library exposes the compiler primitive through an
+ordinary import. Resolve it by declaration identity, including through
+aliases. An unrelated function named `raster` remains ordinary. The names
+`paint`, `clip`, `tint` and the local spelling of the imported operation
+carry no privileges. No stage keyword, `attr` entry or physical `spec`
+property is required to select the execution stage.
+
+#### 9.9.3 Interpolation and interfaces
+
+Apply the following rules to each live payload leaf, recursively through
+records. The compiler must derive matching producers and consumers.
+
+| Value or request | Required meaning |
+|---|---|
+| Floating scalar or vector | Perspective-correct interpolation at the default centre location |
+| Integer scalar or vector | Flat selection of a single vertex value |
+| `perspective(v)` | Perspective-correct interpolation of floating components |
+| `linear(v)` | Screen-space affine interpolation of floating components |
+| `flat(v)` | The draw's designated provoking vertex supplies the value |
+| `centroid(v)` | Evaluate a compatible interpolant at a location within the pixel and covered primitive |
+
+The default provoking vertex is the first vertex in the primitive's logical
+order. A backend with a different convention must preserve the selected
+value or diagnose the unsupported requirement. Centroid changes sampling
+location, independently of the interpolation formula. It does not
+request the geometric centre of the primitive. Reject contradictory
+requests, centroid on a flat value, fractional interpolation of an integer,
+and unsupported leaf types. Require a defined transfer for opaque resources
+or a separate binding. A vertex position used for clipping is not itself an
+implicit payload field.
+
+Interpolation requests are semantic operations at the crossing. They must
+survive helper expansion and field projection. Neither a change in colour
+space nor normalisation is implicit. For example, interpolating normalised
+vectors and normalising an interpolated vector generally give different
+results. The compiler must preserve which computation the author requested.
+
+#### 9.9.4 Inference, equivalence and failure
+
+Infer legal execution domains from the draw bindings, data and control
+dependencies, operation capabilities and raster crossings. Preserve the
+distinction between the frequency at which a value varies and the domains
+in which its computation is legal. Check called functions transitively,
+including derivative requirements, control-flow uniformity and effects.
+Compute dispatch (§9.7) cannot silently become a draw.
+
+The compiler may choose among proven equivalent implementations. Equivalence
+includes numerical contracts, coverage, interpolation, resource observations,
+ordering, evaluation count where observable and failures. Reassociation,
+motion across rasterisation and duplication of effects require such proof.
+A vertex-dependent value reaching a fragment consumer must pass through
+a defined transfer. Never invent an implicit raster crossing.
+
+If legal interpretations differ observably, identify the producer, consumer,
+unresolved choice and the source changes that express each intended result.
+If no legal placement exists, report the conflicting operations and the
+unsatisfied capability. An unavailable target feature requires an equivalent
+lowering or a capability error. Silent approximation is invalid.
+
+See the [graphics architecture and conformance cases](../docs/architecture/graphics-pipeline.md).
 
 ## 10. Contracts, invariants, and watchdogs
 

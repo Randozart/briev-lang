@@ -1,0 +1,201 @@
+# Graphics in Accelerated Briev
+
+**Decision of 27 December 2026. Staged for implementation.**
+[SPEC §9.9](../../spec/SPEC.md#99-graphics-evaluation-and-rasterisation-staged)
+defines the language contract. [GPU decision D32](gpu-syntax-decision-record.md#d32--infer-graphics-stages-from-bindings-and-rasterisation)
+supersedes stage-first authoring proposals. D31 in that record governs
+admission of new syntax. See the [decision plan](../plans/2026-12-27-170102-inferred-graphics.md)
+and [current compute support](features/accelerated-briev.md).
+
+## What the programmer decides
+
+A mesh carries a colour at each vertex. A framebuffer needs a colour at
+each covered location. The programmer specifies how one becomes the other.
+The compiler generates the shader entry points and the interface between them.
+
+All examples here are proposed source or mathematical sketches. The graphics
+module, draw API and inspection command are pending.
+
+```briev
+import { Vector } from "std/types/tensor.bv";
+import { raster } from "std/graphics.bv";
+
+defn paint(clip: Vector<Float32, 4>, tint: Vector<Float32, 4>) {
+    term raster(clip, tint);
+};
+```
+
+For a triangle, bind three clip positions and three colours as vertex
+streams. Bind the result to a colour attachment. The vertex entry writes
+position and tint. The rasteriser assembles and clips the triangle, determines
+coverage and interpolates tint. The fragment entry returns that colour.
+There is no scalar call that could calculate that result from one vertex.
+
+Change only the tint binding to a draw parameter. The same source now
+describes a constant colour across the triangle. A backend can read it
+directly in the fragment entry if precision and observable behaviour agree.
+The position still determines coverage. Removing the last interpolant must
+never remove the draw's geometry.
+
+A possible host call is `draw(mesh, shade, camera, model)`. Its typed
+contract supplies topology, stream rates, resources and output attachments.
+Each binding carries its rate even when camera and model have identical
+types. A future `env` (§7.6) could supply shared inputs. The first draw
+requires no such extension. A library projection helper can accept a vertex
+and camera and expand to the same explicit clip and payload operation.
+
+## The question the compiler cannot answer
+
+Consider diffuse lighting with a unit light direction. Both expressions
+are useful and all their arithmetic is pure.
+
+```text
+Gouraud   raster(clip, max(dot(normalize(n), light), 0.0))
+Phong     max(dot(normalize(raster(clip, n)), light), 0.0)
+```
+
+Take two endpoints with equal clip w, normals (1,0,0) and (0,1,0), and
+light (1,0,0). At the midpoint the first gives 0.5. The second normalises
+(0.5,0.5,0) and gives approximately 0.7071. Moving normalisation across
+the boundary would visibly change the image. Even a perfectly inferred
+stage for every operation cannot recover a missing artistic decision.
+
+A multi-field example uses illustrative aliases for vectors and matrices.
+The record fields describe a surface independently of any target's slots.
+
+```text
+struct Surface { normal: Vec3, colour: Vec4, uv: Vec2, materialId: Int }
+
+defn shade(position: Vec4, transform: Mat4, s: Surface, light: Vec3) {
+    let clip = transform * position;
+    let f = raster(clip, Surface {
+        normal: s.normal, colour: s.colour, uv: s.uv,
+        materialId: flat(s.materialId)
+    });
+    term illuminate(f.colour, normalize(f.normal), light, f.materialId);
+};
+```
+
+Here the transform is per instance and light is shared by the draw.
+The normal and colour use perspective interpolation. The material comes
+from the first logical vertex, even if a backend reorders indices. The
+integer default already requests flat transfer. Spelling it out documents
+intent. The unused UV can disappear if its production is unobservable.
+If a later material reads UV, derive the additional interface automatically.
+
+Use `linear(v)` for a screen-space ramp, `perspective(v)` for perspective
+correction and `centroid(perspective(v))` to constrain sampling near an edge.
+Preserve requests through helper calls and record construction. A target
+may choose among permitted centroid locations. Exact cross-device agreement
+on the sample point is outside this guarantee.
+
+## How this fits Briev
+
+- Ordinary `defn` helpers express value dependencies. Instantiate a shared
+  helper at each legal use. Keep `node` and `txn` responsible for changes
+  over time, including submission and resource updates.
+- Use `struct` for payloads and existing `type` and `op` mechanisms for
+  mathematical abstractions. Resolve the standard transfer primitive by
+  identity. Renaming a helper or aliasing the import leaves its meaning intact.
+- Keep `attr` (§8.9) descriptive and `spec` concerned with physical
+  representation. Neither may secretly change how often code executes.
+- A stage annotation on every function would force shared helpers to choose
+  prematurely. A special position type alone would leave the interpolation
+  choice unresolved. Admit an explicit placement escape only after a concrete
+  counterexample survives D31 review. Compute pipeline depth `stage<N>` and
+  historical tensor fragment shapes carry no graphics meaning.
+
+## One analysis for all targets
+
+1. **Bind the invocation.** Begin at the selected draw or dispatch. Retain
+   source spans and binding provenance for every input and required output.
+   Represent constant, scene, frame, draw, instance, vertex, primitive,
+   fragment and sample frequencies. Compute work items and groups form a
+   separate execution context. These relationships form a graph. A vertex
+   can be shared by multiple primitives.
+2. **Collect constraints.** Track variability separately from permitted
+   execution domains. A derivative of a draw constant can still require
+   fragment execution. Propagate operation requirements through calls and
+   control flow. Check uniform control where required. A compute workgroup
+   barrier cannot be satisfied by a graphics entry on the initial profiles.
+3. **Resolve transfers.** Trace required outputs backwards and available
+   producers forwards. Unify compatible crossings for one clip position,
+   checking every path. Preserve the logical primitive order. Reject
+   incompatible clip positions, circular dependencies and missing transfers.
+4. **Build the interface.** Flatten live fields with stable logical paths,
+   scalar kinds, precision, interpolation and sampling. Pack only compatible
+   fields within target limits. Assign physical locations and resource
+   bindings once for both sides. Retain a map back to source fields.
+5. **Choose a legal implementation.** Lift invariant arithmetic or specialise
+   helpers only with evidence for §9.9.4 equivalence. Preserve precision,
+   failures, resource reads and observable evaluation counts. Never assume
+   reassociation is harmless. Reject a missing capability if no equivalent
+   implementation exists.
+6. **Project and check.** Emit entry points and host binding metadata from
+   that plan. Validate the generated pair together. Translate target errors
+   through the source map. Keep target syntax out of the frontend contract.
+
+## Diagnostics and inspection
+
+A missing transfer deserves a different diagnostic from an impossible
+one. Proposed diagnostic wording for a vertex normal used directly by
+fragment lighting follows. The code is illustrative.
+
+```text
+G042  vertex input n reaches fragment colour without a transfer
+      producer  mesh.normal → n
+      consumer  colour attachment ← diffuse(n, light)
+      interpolate lighting   raster(clip, diffuse(n, light))
+      interpolate normals    diffuse(raster(clip, n), light)
+```
+
+Show both rewrites when both are legal. For a derivative needed by clip
+position, trace the call chain to the fragment requirement and the vertex
+consumer. No choice of interpolation can send that value backwards.
+For unsupported interpolation name the target, field and exact requirement.
+
+A proposed `brievc explain graphics dungeon.abv` report for a bound draw
+would expose decisions even on failure. For example, with the surface
+above and a profile supporting first-vertex selection, show the following.
+
+```text
+vertex     position, instance transform → clip
+transfer   normal, colour    perspective / centre
+transfer   materialId        flat / first logical vertex
+omitted    uv                no live consumer, pure producer
+fragment   normalise → illuminate → colour attachment 0
+resources  vertex streams, instance transform, draw light
+retained   normalise after transfer    nonlinear, no equivalence proof
+```
+
+## Delivery and falsification
+
+| Step | Evidence required before advancing |
+|---|---|
+| Frontend | Rename every identifier, alias the import and shadow its name. Rebind tint per draw. Check shared helpers on both sides, nested records, unused fields, conflicting positions, missing transfers and backwards dependencies. |
+| WebGL2 first | Emit GLSL ES 3.00 and linked host metadata. Compile and link in a browser. Render a triangle, independently change position and colour in source, and read back interior and exterior pixels. Reject compute dispatch. |
+| Semantics | Test the lighting midpoint, unequal clip w, flat integer IDs with distinct values and reordered indices, centroid edges, precision limits, divergent derivative control, illegal barriers and mismatched generated interfaces. Check rejection paths as well as successful draws. |
+| WebGPU | Project the same plan to WGSL. Verify matching interpolation on both sides and explicit first-vertex semantics. Compare fixtures within declared precision and sampling guarantees. |
+| Native graphics | Generate Vulkan SPIR-V graphics entries and validate the same draws. Preserve native compute regressions on Vulkan and CUDA. PTX compute support implies no graphics target. |
+
+WebGL2 lacks a general native screen-linear qualifier. Require a proven
+equivalent lowering or reject that request. Likewise a backend using a
+different provoking vertex must preserve the logical selection or report
+the limitation. WGSL's flat selection allowing either endpoint cannot
+implement a guarantee of the first vertex without additional evidence.
+
+Reopen the design if two intended images cannot be distinguished by the
+bindings, operations and transfers, or a valid portable draw forces authors
+to duplicate a pure helper solely to name stages. Preserve the smallest
+counterexample with its expected pixels and inferred plan.
+
+## Prior art
+
+[Spire's example](https://github.com/csyonghe/Spire/blob/master/Examples/hello/hello.spire)
+and [variant analysis](https://github.com/csyonghe/Spire/blob/master/Source/SpireCore/VariantIR.cpp)
+show dependency traversal across explicit transfers.
+[Slang capability inference](https://github.com/shader-slang/slang/blob/master/docs/user-guide/05-capabilities.md#inference-of-capability-requirements)
+illustrates transitive restrictions on reusable functions.
+[WGSL interpolation](https://www.w3.org/TR/WGSL/#interpolation) and
+[GLSL variable rules](https://github.com/KhronosGroup/GLSL/blob/main/chapters/variables.adoc)
+motivate explicit checks of interpolation and provoking-vertex conventions.
