@@ -876,41 +876,31 @@ fn analyze_program_with_prepared_hir(
     timings.finish("boundary");
     let ast_analysis =
         crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
-    let registered =
-        use_hir.then(|| crate::hir::reclamation::Registered::new(&hir, items, type_universe));
-    let (reclamation, tuple_placements, region_frames) = if let Some(index) = &registered {
-        let drift_dir = std::env::var_os("BRIEV_DRIFT_DIR");
-        let check_ast =
-            audit || drift_dir.is_some() || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
-        let ast = check_ast.then(|| ast_analysis.reclamation());
-        let (h, placements, frames) = index.solve_with_plans();
-        if let Some(ast) = ast {
-            check_reclamation(
-                &h,
-                &ast,
-                audit,
-                drift_dir.as_deref().map(std::path::Path::new),
-            );
-        }
-        (h, placements, frames)
-    } else {
-        (
-            ast_analysis.reclamation(),
-            crate::hir::reclamation::TuplePlacementPlan::default(),
-            crate::hir::reclamation::RegionFrameFacts::default(),
-        )
-    };
-    timings.finish("reclamation");
-    let overwrite_loops = match registered {
-        Some(index) => select_analysis(
-            true,
+    // 2026-12-27: tuple placement and region frames only exist in the
+    // registered solve. Both emitters need these facts. Keep the independent
+    // AST comparison for audits and diagnostics until the oracle retires.
+    let registered = crate::hir::reclamation::Registered::new(&hir, items, type_universe);
+    let drift_dir = std::env::var_os("BRIEV_DRIFT_DIR");
+    let check_ast =
+        audit || drift_dir.is_some() || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
+    let ast = check_ast.then(|| ast_analysis.reclamation());
+    let (reclamation, tuple_placements, region_frames) = registered.solve_with_plans();
+    if let Some(ast) = ast {
+        check_reclamation(
+            &reclamation,
+            &ast,
             audit,
-            "overwrite plan",
-            || index.overwrite_loops(&reclamation),
-            || ast_analysis.overwrite_loops(&reclamation),
-        ),
-        None => ast_analysis.overwrite_loops(&reclamation),
-    };
+            drift_dir.as_deref().map(std::path::Path::new),
+        );
+    }
+    timings.finish("reclamation");
+    let overwrite_loops = select_analysis(
+        true,
+        audit,
+        "overwrite plan",
+        || registered.overwrite_loops(&reclamation),
+        || ast_analysis.overwrite_loops(&reclamation),
+    );
     timings.finish("overwrite");
     // 2026-11-14 (A/B byte-identity, recommender): owned-storage releases are
     // statements (`ReleaseOwned`/`TempTransfer`) that the HIR statement walk

@@ -1,6 +1,6 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 27 December 2026 · compiler `0b387f528`**
+**Current delivery status and priorities · 27 December 2026 · [opt-out qualification](plans/2026-12-27-143034-optout-proof-and-artifact-parity.md)**
 Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
@@ -11,7 +11,7 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 | Evidence through this revision | Remaining limit |
 |---|---|
-| Full gate on the source in `0b387f528` passed 5,838 tests with 24 skipped. Both debug and release compilers passed the same 166-program O0/O2/O3 matrix. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
+| Full default workspace passed 5,839 tests with 24 skipped. AST opt-out passed 5,837 with 26 skipped. The 166-program debug and release O0/O2/O3 comparison was on `0b387f528`. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
 | `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) closed as completed on 27 December. GitHub then listed zero open issues and zero open PRs. Native truth tables passed in both modes and Chromium accepted all four application interactions. The rebuilt bundle passed with an inverted expectation as a negative control. Counted fallback still needs P1. |
 | `6734a0874` connected lifetime analysis to final HIR identities, bounded optional proof work and deferred resource summaries until needed. [Regression tests](../tests/allocation_lifetime.rs) cover pointer choice and repeated allocations. | Inconclusive proofs retain tracking. [Lifetime and resource plan](plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md) and [authority boundaries](architecture/hir-authority.md) describe the scope. Shared ownership and task evidence remain incomplete. |
 | The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. 73 of 77 sampled LLVM stacks included register-width harvesting. Measure repeated scans and ownership set operations before optimizing. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
@@ -29,7 +29,7 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | 03 | S2, C1, C2 | Both native cases enabled. Member scopes isolated. IR checks confirmed three slots moved outside the reactor loop. |
 | 04 | S4, H4 | Move and terminating-edge controls active. Extend proof to mutually exclusive conditional uses. |
 | 05 | S3, H2 | Nested reset, shadow and early break passed for six bounds on both routes. Audit carried facts across continue edges. |
-| 06 | H3, H8 | Extend the HIR bypass inventory and identify competing effect producers. |
+| 06 | H3, H8 | Reclamation and paired arithmetic and allocation sites now share HIR evidence. Audit unpaired expressions and competing effect producers. H6 must establish when defn preconditions can supply the same range facts as transactions. |
 | 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
 | 09 | F1, C5 | Count width harvesting by output stream and compare with independent parsing. |
@@ -39,7 +39,7 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |
 | 14 | P2, P7 | Isolate allocation and synchronization costs in linked code using 12’s controls. |
 | 15 | E1, E2 | Exercise registry resolution, missing and ambiguous providers and environment aliases. |
-| 16 | S5, V1–V6 | Large-string stack overflow repaired. Resolve eight AST opt-out failures and the reproduced CI artifact timestamp mismatch. Continue ledger and device checks. |
+| 16 | S5, V1–V6 | Large-string stack overflow repaired. Eight AST regressions pass locally. The [nightly freshness check](plans/2026-12-27-143034-optout-proof-and-artifact-parity.md) now follows a local build. Confirm hosted results. Continue ledger and device checks. |
 
 ## I. Correctness and native stability
 

@@ -162,6 +162,23 @@ mod backend_tests {
     }
 
     #[test]
+    fn nested_rewrites_keep_their_own_dividend_facts() {
+        let ir = compile(
+            "txn t(x: Int, y: Int) [x >= 0] {
+                let a: Int = 1 + (x / 8);
+                a = a + (x % 8);
+                let b: Int = 1 + (y / 8);
+                term a + b;
+            };",
+        );
+        let body = body(&ir, "t");
+        assert!(body.contains("lshr i64"), "{body}");
+        assert!(body.contains("and i64"), "{body}");
+        assert_eq!(body.matches("sdiv i64").count(), 1, "{body}");
+        assert!(!body.contains("srem i64"), "{body}");
+    }
+
+    #[test]
     fn missing_contract_premise_keeps_signed_operations() {
         let ir = compile(
             "defn f(x: Int) -> Int {\n\

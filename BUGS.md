@@ -12,15 +12,14 @@ Both cast libraries now compare in a loop and the short matrix includes
 the 200 KB round trip. A signal now fails the matrix even if all levels
 die identically. See the [reproduction and IR comparison](docs/plans/2026-12-27-132331-guarded-bindings-and-parallel-qualification.md).
 
-**Open.** The same nightly reported nine AST opt-out failures. With
-`BRIEV_HIR_EMIT=0`, a focused local run reproduced three missing division
-or remainder rewrites, two tuple placement differences, two allocation
-tracking differences and a missing HIR ownership timing report. Inspect
-which proof inputs reach the legacy route and distinguish code quality
-from observable differences. Keep the existing assertions. The ninth
-failure was a stale compiler refusal in the IR sweep after CI unpacked
-the compiler. An unchanged later checkout reproduced the refusal locally. Verify
-source identity on both sides of installation before relying on installation time. A successful local rebuild cannot certify that artifact.
+The same nightly reported nine AST opt-out failures. The missing
+ownership report and two placement differences came from skipping the
+registered solve. Two allocation cases and three arithmetic cases lost
+the HIR site when emitting a paired value. Both modes now share those
+inputs, with a nested signed-division control. The ninth failure was
+a freshness refusal after unpacking a verified compiler into a newer
+checkout. The nightly now builds against local sources and checks
+freshness after restore. See the [reproduction and verification record](docs/plans/2026-12-27-143034-optout-proof-and-artifact-parity.md).
 
 ## 2026-12-27 — Guarded declarations leaked across the join
 

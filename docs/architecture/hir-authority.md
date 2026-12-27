@@ -60,6 +60,12 @@ The checker discards name-based facts about the local and joins possible consump
 
 [Guarded binding controls](../../tests/guarded_lexical_bindings.rs) cover the immediate mismatch. [Loop-header evidence](../plans/2026-12-26-164912-auxv-range-failure-triage.md) records why the observed negative-load failure required a scalar control independent of memory.
 
+## AST emission and proof identity
+
+The [analysis driver](../../src/backend/mod.rs) runs registered HIR reclamation in both emission modes. It supplies tuple placement, region frames and the plan used by overwrite analysis. The AST implementation remains an independent comparison in audit runs. A change of emitter cannot substitute empty lifetime plans.
+
+The paired [statement walk](../../src/backend/llvm/emit_hir_stmt.rs) gives an initializer or assignment both its source and its HIR value. In AST opt-out mode, [value routing](../../src/backend/llvm/emit_expr.rs) retains HIR for expressions containing division, remainder or an allocation site with an explicit-free proof. Routing alone confers no proof. The consumer queries the actual expression and its operands. A neighboring dividend can still require signed arithmetic. Unpaired AST expressions and unsupported conversions retain conservative behavior. This boundary leaves other AST paths available for comparison.
+
 ## Proof lifecycle
 
 A reusable decision needs the producer revision, typed subject and value version, program point, path, predicate, evidence strength, assumptions, dependency identities and invalidation events. Keep evidence about an assumed foreign interface distinct from an independently checked body. These are conceptual requirements. Reuse existing representations wherever possible.

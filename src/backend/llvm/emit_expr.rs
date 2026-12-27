@@ -1622,10 +1622,6 @@ impl LlvmBackend {
         Some(reg)
     }
 
-    /// Emit one operand natively when its family is ported; otherwise convert
-    /// just this leaf to AST and emit it. Callers guard whole expressions with
-    /// `hir_expr_family_covered` (deep), so a `None` here means an
-    /// unreconstructable node — never partial emission.
     fn transparent_marked_allocation(&self, expr: &crate::hir::expr::HirExpr) -> bool {
         use crate::hir::expr::HirExprKind;
         match &expr.kind {
@@ -1640,6 +1636,31 @@ impl LlvmBackend {
         }
     }
 
+    /// 2026-12-27: paired initializers and assignments must retain the
+    /// exact HIR site for lifetime and division facts even in AST mode.
+    /// Unpaired AST expressions have no such authority. Retire this switch
+    /// with the AST control path, never infer a site from expression text.
+    pub(super) fn use_hir_value(&self, expr: &crate::hir::expr::HirExpr) -> bool {
+        use crate::ast::BinaryOpKind::{Div, Mod};
+        use crate::hir::expr::HirExprKind;
+        if crate::backend::hir_emit_enabled() {
+            return true;
+        }
+        let mut needs_site = false;
+        crate::hir::walk::walk_expr(expr, &mut |node| {
+            needs_site |= match node.kind {
+                HirExprKind::Binary { op: Div | Mod, .. } => true,
+                HirExprKind::Call { .. } => self.explicit_free_sites.contains(&node.id.0),
+                _ => false,
+            };
+        });
+        needs_site
+    }
+
+    /// Emit one operand natively when its family is ported; otherwise convert
+    /// just this leaf to AST and emit it. Callers guard whole expressions with
+    /// `hir_expr_family_covered` (deep), so a `None` here means an
+    /// unreconstructable node — never partial emission.
     pub(crate) fn emit_hir_operand(
         &mut self,
         out: &mut String,

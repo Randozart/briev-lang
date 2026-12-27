@@ -2906,10 +2906,10 @@ fn emit_assign_value(
     match value {
         AssignValue::Ast(rhs) => backend.emit_expr(out, rhs, indent),
         AssignValue::Hir(hir, ast) => {
-            if crate::backend::hir_emit_enabled() {
-                if let Some(reg) = backend.emit_hir_operand(out, hir, indent) {
-                    return reg;
-                }
+            if backend.use_hir_value(hir)
+                && let Some(reg) = backend.emit_hir_operand(out, hir, indent)
+            {
+                return reg;
             }
             backend.emit_expr(out, ast, indent)
         }
@@ -4576,7 +4576,7 @@ fn emit_let_value(
     value: &LetValue<'_>,
 ) -> TypedRegister {
     if let LetValue::Hir(Some(h), _) = value
-        && crate::backend::hir_emit_enabled()
+        && backend.use_hir_value(h)
         && let Some(reg) = backend.emit_hir_operand(out, h, indent)
     {
         return reg;

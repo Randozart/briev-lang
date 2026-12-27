@@ -85,6 +85,12 @@ jobs:
         with:
           native: "true"
           nextest: "true"
+      # 2026-12-27: this checkout can postdate the verified archive.
+      # Mirror the workspace build until freshness uses source identities.
+      - name: Build and verify the workspace compiler
+        run: |
+          cargo build --release --bin brievc
+          target/release/brievc freshness
       # The flipped default is HIR; this keeps the one-release opt-out path
       # honest without doubling every PR gate.
       # 2026-11-15: two tests are HIR-specific and must be excluded:

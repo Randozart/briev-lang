@@ -164,15 +164,23 @@ class WorkflowControls(unittest.TestCase):
         self.assertEqual({name.strip() for name in names}, required)
 
     def test_workspace_checks_freshness_after_local_build(self):
-        workflow = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text()
-        job = workflow.split("\n  workspace:\n", 1)[1].split("\n  native:", 1)[0]
-        restore = job.index("uses: ./.github/actions/use-ci-compiler")
-        build = job.index("cargo build --release --bin brievc")
-        check = job.index("target/release/brievc freshness")
-        tests = job.index("cargo nextest run --all")
-        self.assertLess(restore, build)
-        self.assertLess(build, check)
-        self.assertLess(check, tests)
+        for workflow, job, following in [
+            ("ci.yml", "workspace", "native"),
+            ("verification-nightly.yml", "ast-optout-suite", "full-opt-matrix"),
+        ]:
+            with self.subTest(job=job):
+                text = (SCRIPTS.parent / ".github/workflows" / workflow).read_text()
+                section = text.split(f"\n  {job}:\n", 1)[1].split(f"\n  {following}:", 1)[0]
+                commands = [line.strip() for line in section.splitlines()
+                            if not line.lstrip().startswith("#")]
+                restore = commands.index("- uses: ./.github/actions/use-ci-compiler")
+                build = commands.index("cargo build --release --bin brievc")
+                check = commands.index("target/release/brievc freshness")
+                tests = next(i for i, line in enumerate(commands)
+                             if line.removeprefix("run: ").startswith("cargo nextest run --all"))
+                self.assertLess(restore, build)
+                self.assertLess(build, check)
+                self.assertLess(check, tests)
 
     def test_nightly_ast_job_has_the_compiler_before_tests(self):
         """The AST opt-out suite spawns target/release/brievc (the saltpetre
