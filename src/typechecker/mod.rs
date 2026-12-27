@@ -39,6 +39,7 @@ thread_local! {
 
 pub struct TypecheckContext<'a> {
     pub bindings: HashMap<String, Type>,
+    guard_bindings: crate::ast_helpers::GuardBindings<OuterLocal>,
     /// 2026-07-18: Names of state-level bindings (top-level let, state fields,
     /// txn parameters). Used by is_mutable_location to distinguish mutable
     /// state fields from immutable let-bindings for PtrConst inference.
@@ -242,6 +243,7 @@ impl<'a> TypecheckContext<'a> {
             init_names: std::collections::HashSet::new(),
             defined_fns: std::collections::HashSet::new(),
             program_fns: None,
+            guard_bindings: Default::default(),
             consumed_locals: std::collections::HashSet::new(),
             current_owner: None,
             coll_types: std::collections::HashSet::new(),
@@ -3919,26 +3921,6 @@ fn elaborate_stmt(stmt: &mut Statement, ctx: &mut TypecheckContext, errors: &mut
             expr,
             ..
         } => {
-            // 2026-10-19 (contract tiers): a (re)binding conservatively kills
-            // every fact mentioning the bound name(s) — then re-derives what
-            // the initializer establishes (v2: initializer facts).
-            ctx.known_facts
-                .retain(|f| !crate::proof_engine::callgate::mentions(f, name));
-            if let Some(init) = expr {
-                let mut bound: Vec<&String> = names.iter().collect();
-                bound.push(&name);
-                for n in bound {
-                    if let Some(f) = crate::proof_engine::callgate::initializer_fact(n, init) {
-                        ctx.known_facts.push(f);
-                    }
-                }
-                if names.len() == 1 {
-                    if let Some(f) = crate::proof_engine::callgate::initializer_equality(name, init)
-                    {
-                        ctx.known_facts.push(f);
-                    }
-                }
-            }
             if let Some(e) = expr {
                 elaborate_expr(e, ctx, errors);
             }
@@ -3953,11 +3935,11 @@ fn elaborate_stmt(stmt: &mut Statement, ctx: &mut TypecheckContext, errors: &mut
             } else {
                 names.as_slice()
             };
+            declare_locals(ctx, bound_names, expr.as_ref());
             if let Some(t) = bound_ty {
                 ctx.bindings
                     .extend(bound_names.iter().map(|n| (n.clone(), t.clone())));
             }
-            record_call_post_facts(expr.as_ref(), bound_names, ctx);
         }
         Statement::Assign(l, r) => {
             elaborate_expr(l, ctx, errors);
@@ -5105,17 +5087,75 @@ fn call_site(
     }
 }
 
+struct OuterLocal {
+    ty: Option<Type>,
+    consumed: bool,
+    shadows_constant: bool,
+}
+
+struct SkippedGuard {
+    facts: Vec<Expr>,
+    consumed: std::collections::HashSet<String>,
+}
+
+// 2026-12-27: evaluate the initializer against the old declaration. A
+// rebinding revives only the new local. A name-only proof cannot express
+// equality between two versions of x in let x = x + 1.
+fn declare_locals(ctx: &mut TypecheckContext, names: &[String], init: Option<&Expr>) {
+    use crate::proof_engine::callgate::{initializer_equality, initializer_fact, mentions};
+    for name in names {
+        ctx.guard_bindings.declare(name, || OuterLocal {
+            ty: ctx.bindings.get(name).cloned(),
+            consumed: ctx.consumed_locals.contains(name),
+            shadows_constant: ctx.local_shadows.contains(name),
+        });
+        ctx.consumed_locals.remove(name);
+        if ctx.constant_defs.contains_key(name) {
+            ctx.local_shadows.insert(name.clone());
+        }
+        // 2026-10-19 (contract tiers): kill facts mentioning rebound names
+        // before deriving any facts about the new bindings.
+        ctx.known_facts.retain(|f| !mentions(f, name));
+    }
+    let Some(init) = init else { return };
+    if names.iter().any(|name| mentions(init, name)) {
+        return;
+    }
+    if let [name] = names {
+        ctx.known_facts.extend(initializer_fact(name, init));
+        ctx.known_facts.extend(initializer_equality(name, init));
+    }
+    record_call_post_facts(Some(init), names, ctx);
+}
+
+fn leave_guard_bindings(ctx: &mut TypecheckContext) {
+    use crate::ast_helpers::{restore_binding, restore_membership};
+    for (name, outer) in ctx.guard_bindings.leave() {
+        restore_binding(&mut ctx.bindings, &name, outer.ty);
+        restore_membership(&mut ctx.local_shadows, &name, outer.shadows_constant);
+        restore_membership(&mut ctx.consumed_locals, &name, outer.consumed);
+        ctx.known_facts
+            .retain(|fact| !crate::proof_engine::callgate::mentions(fact, &name));
+    }
+}
+
 /// Facts available if a guard is skipped. Keep the two paths separate until
 /// the join because statements in the taken path can kill earlier facts.
-fn begin_guard(cond: &Expr, ctx: &mut TypecheckContext) -> Vec<Expr> {
+fn begin_guard(cond: &Expr, ctx: &mut TypecheckContext) -> SkippedGuard {
+    ctx.guard_bindings.enter();
     let mut skipped = ctx.known_facts.clone();
     skipped.extend(crate::proof_engine::callgate::fallthrough_facts(cond));
     ctx.known_facts
         .extend(crate::proof_engine::callgate::facts_of(cond));
-    skipped
+    SkippedGuard {
+        facts: skipped,
+        consumed: ctx.consumed_locals.clone(),
+    }
 }
 
-fn finish_guard(cond: &Expr, body: &[Statement], skipped: Vec<Expr>, ctx: &mut TypecheckContext) {
+fn finish_guard(cond: &Expr, body: &[Statement], edge: SkippedGuard, ctx: &mut TypecheckContext) {
+    leave_guard_bindings(ctx);
+    let skipped = edge.facts;
     use crate::proof_engine::callgate::{Verdict, prove_precondition};
 
     // 2026-11-22: endprogram, trap and halt exit in all callable kinds.
@@ -5127,12 +5167,16 @@ fn finish_guard(cond: &Expr, body: &[Statement], skipped: Vec<Expr>, ctx: &mut T
         .iter()
         .any(|stmt| exits_guard(stmt, defn, bare_term_exits));
     if exits || matches!(cond, Expr::Bool(false)) {
+        ctx.consumed_locals = edge.consumed;
         ctx.known_facts = skipped;
         return;
     }
     if matches!(cond, Expr::Bool(true)) {
         return;
     }
+
+    // A read requires availability on both continuing paths.
+    ctx.consumed_locals.extend(edge.consumed);
 
     // 2026-12-26: a prefix length can retain a taken-path fact after an
     // assignment kills an incoming fact. Join by entailment across paths.
@@ -5587,26 +5631,6 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
             expr,
             ..
         } => {
-            // 2026-10-19 (contract tiers): a (re)binding conservatively kills
-            // every fact mentioning the bound name(s) — then re-derives what
-            // the initializer establishes (v2: initializer facts).
-            ctx.known_facts
-                .retain(|f| !crate::proof_engine::callgate::mentions(f, name));
-            if let Some(init) = expr {
-                let mut bound: Vec<&String> = names.iter().collect();
-                bound.push(&name);
-                for n in bound {
-                    if let Some(f) = crate::proof_engine::callgate::initializer_fact(n, init) {
-                        ctx.known_facts.push(f);
-                    }
-                }
-                if names.len() == 1 {
-                    if let Some(f) = crate::proof_engine::callgate::initializer_equality(name, init)
-                    {
-                        ctx.known_facts.push(f);
-                    }
-                }
-            }
             // 2026-08-09 (init kind, Phase 2): a `let` declaring an `init`
             // name would shadow the seeded invariant — reject the shadow.
             if names.iter().any(|n| ctx.init_names.contains(n)) {
@@ -5631,10 +5655,6 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
                 return Ok(());
             }
             // 2026-07-25: Single-name let: bind name or handle discard (_).
-            // 2026-08-01 (Phase 3): a `let` rebinding revives a consumed name.
-            if names.len() == 1 {
-                ctx.consumed_locals.remove(&names[0]);
-            }
             let inferred = match expr {
                 Some(e) => {
                     // 2026-08-14 (generic `defn f<T>`): a nullary generic
@@ -5838,13 +5858,8 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
                 }
             }
             let resolved = ty.clone().unwrap_or(inferred);
-            for n in std::iter::once(&*name).chain(names.iter()) {
-                if ctx.constant_defs.contains_key(n) {
-                    ctx.local_shadows.insert(n.clone());
-                }
-            }
+            declare_locals(ctx, std::slice::from_ref(name), expr.as_ref());
             ctx.bindings.insert(name.clone(), resolved);
-            record_call_post_facts(expr.as_ref(), std::slice::from_ref(name), ctx);
             Ok(())
         }
         Statement::Assign(lhs, rhs) => {
@@ -6397,11 +6412,11 @@ fn check_let_destructure(
         },
         None => declared_elems.unwrap_or_else(|| vec![Type::int(); names.len()]),
     };
+    declare_locals(ctx, names, expr.as_ref());
     let count = elem_types.len().min(names.len());
     for i in 0..count {
         ctx.bindings.insert(names[i].clone(), elem_types[i].clone());
     }
-    record_call_post_facts(expr.as_ref(), names, ctx);
     Ok(())
 }
 

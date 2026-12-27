@@ -10,7 +10,7 @@ defn shadow(n: Int) -> Int {
     let value: Int = n;
     when n > 0 {
         let value: Int = n - 1;
-        Print#(value);
+        Print#(value); Print#("\n");
     };
     term value;
 };
@@ -22,7 +22,7 @@ defn write_before_shadow(n: Int) -> Int {
     when n > 0 {
         value = n + 4;
         let value: Bool = value == n + 4;
-        Print#(value);
+        Print#(value); Print#("\n");
     };
     term value;
 };
@@ -58,7 +58,6 @@ fn interpreter_keeps_outer_binding_after_a_guard_shadows_it() {
 }
 
 #[test]
-#[ignore = "open guarded binding identity defect: checker leaks branch-local declarations"]
 fn checker_rejects_a_guarded_local_read_after_scope_exit() {
     let source = r#"
 defn escape(flag: Bool) -> Int {
@@ -77,7 +76,6 @@ defn escape(flag: Bool) -> Int {
 }
 
 #[test]
-#[ignore = "open guarded binding identity defect: a shadowed local changes the type and storage of its outer binding"]
 fn checker_accepts_a_different_type_for_the_guarded_shadow() {
     let result = parse_and_check("<scope>", WRITE_BEFORE_SHADOW);
     assert!(result.is_ok(), "valid typed shadow: {:?}", result.err());
@@ -85,14 +83,12 @@ fn checker_accepts_a_different_type_for_the_guarded_shadow() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-#[ignore = "open guarded binding identity defect: native LLVM emission fails dominance verification"]
 fn native_guard_branches_preserve_lexical_binding_identity() {
     assert_native_branches(SHADOW, "shadow", "-1\n", "0\n1\n");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-#[ignore = "open guarded binding identity defect: a shadow must have independent storage"]
 fn native_guarded_assignment_before_a_shadow_updates_the_outer_binding() {
     assert_native_branches(
         WRITE_BEFORE_SHADOW,
@@ -113,7 +109,7 @@ fn assert_native_branches(source: &str, callable: &str, on_false: &str, on_true:
         format!(
             "{source}\nnode start [beginprogram][true] {{\n \
              let n: Int = get_env_int!(\"BOUND\");\n \
-             Print#({callable}(n));\n endprogram 0;\n}};"
+             Print#({callable}(n)); Print#(\"\\n\");\n endprogram 0;\n}};"
         ),
     )
     .unwrap();
@@ -195,6 +191,8 @@ defn tuple_shadow(n: Int) -> Int {
     term a + b;
 };
 "#;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    assert_native_branches(source, "tuple_shadow", "-1\n", "5\n");
     let (items, _) = parse_and_check("<scope>", source).expect("ordinary tuple shadow");
     let mut interpreter = Interpreter::new();
     interpreter.load_program(&items);
@@ -313,4 +311,56 @@ defn lookup(flag: Bool, initial: Int) [initial >= 0] -> Int {
 }
 "#;
     check_guard_bounds(source).expect("both paths establish a nonnegative index");
+}
+
+#[test]
+fn guarded_consumption_tracks_each_continuing_outer_binding() {
+    for body in [
+        "a ~= b; when flag { b = 5; };",
+        "when flag { a ~= b; let b: Int = 5; };",
+        "when flag { a ~= b; let b: Int = b; };",
+    ] {
+        let source = format!("defn sample(flag: Bool, a: Int, b: Int) -> Int {{ {body} term b; }}");
+        let err = parse_and_check("<scope>", &source)
+            .err()
+            .expect("possible use after move");
+        assert!(err.contains("consumed"), "{source}: {err}");
+    }
+}
+
+#[test]
+fn guarded_local_moves_and_exiting_paths_leave_the_outer_value_live() {
+    for body in [
+        "when flag { let b: Int = 5; a ~= b; };",
+        "when flag { a ~= b; term a; };",
+        "when flag { let b: Int = b + 1; when b > 1 { let b: Int = b + 2; a ~= b; }; };",
+    ] {
+        let source = format!("defn sample(flag: Bool, a: Int, b: Int) -> Int {{ {body} term b; }}");
+        parse_and_check("<scope>", &source).unwrap_or_else(|e| panic!("{source}: {e}"));
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn nested_guard_initializers_see_the_previous_declaration() {
+    assert_native_branches(
+        r#"
+defn nested(n: Int) -> Int {
+    let v: Int = n;
+    when n > 0 {
+        let v: Int = v + 1;
+        when v > 1 {
+            v = v + 2;
+            let v: Int = v + 4;
+            Print#(v); Print#("\n");
+        };
+        Print#(v); Print#("\n");
+    };
+    term v;
+};
+"#,
+        "nested",
+        "-1\n",
+        "8\n4\n1\n",
+    );
 }

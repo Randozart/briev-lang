@@ -27,6 +27,63 @@
 
 use crate::ast::{Expr, Statement, TopLevel};
 
+/// 2026-12-27: elaboration, checking and both emitters must unwind the
+/// same declarations. Record each spelling once per lexical depth, at the
+/// declaration (after its initializer), so earlier writes reach the parent.
+/// Retire when all four walks directly consume resolved HIR declarations.
+#[derive(Clone, Debug)]
+pub(crate) struct GuardBindings<T>(Vec<std::collections::HashMap<String, T>>);
+
+impl<T> Default for GuardBindings<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> GuardBindings<T> {
+    pub fn enter(&mut self) {
+        self.0.push(Default::default());
+    }
+
+    pub fn declare(&mut self, name: &str, prior: impl FnOnce() -> T) -> bool {
+        let Some(frame) = self.0.last_mut() else {
+            return false;
+        };
+        if !frame.contains_key(name) {
+            frame.insert(name.to_owned(), prior());
+        }
+        true
+    }
+
+    pub fn leave(&mut self) -> std::collections::HashMap<String, T> {
+        self.0.pop().expect("guard exit requires a matching entry")
+    }
+}
+
+pub(crate) fn restore_binding<T>(
+    map: &mut std::collections::HashMap<String, T>,
+    name: &str,
+    previous: Option<T>,
+) {
+    if let Some(value) = previous {
+        map.insert(name.to_owned(), value);
+    } else {
+        map.remove(name);
+    }
+}
+
+pub(crate) fn restore_membership(
+    set: &mut std::collections::HashSet<String>,
+    name: &str,
+    present: bool,
+) {
+    if present {
+        set.insert(name.to_owned());
+    } else {
+        set.remove(name);
+    }
+}
+
 /// The Briev name of an obj/type member declaration.
 pub fn member_briev_name(member: &TopLevel) -> &str {
     match member {

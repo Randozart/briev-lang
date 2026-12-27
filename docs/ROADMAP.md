@@ -1,52 +1,52 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 27 December 2026 · compiler `bcb8d8e85`**
+**Current delivery status and priorities · 27 December 2026 · integration based on `f3ff944da`**
 Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
 
 ## Current position
 
-**First priority is guarded declaration identity.** The interpreter restores shadowed bindings. Four [checker and native tests](../tests/guarded_lexical_bindings.rs) remain ignored. A local created inside a guard can affect lookup or storage outside it. Use [the failing cases](plans/2026-12-26-213628-guard-declaration-identity.md) to align checking, ownership and lowering. Native stability remains open.
+**Guarded binding regressions pass locally.** All four previously ignored [regressions](../tests/guarded_lexical_bindings.rs) are active. Elaboration, checking and both LLVM paths now share a lexical scope mechanism. Durable declaration identity across passes remains H1. The [integration record](plans/2026-12-27-132331-guarded-bindings-and-parallel-qualification.md) tracks tests, application profiles, nightly failures and remaining experiments. Native stability remains open.
 
 | Evidence through this revision | Remaining limit |
 |---|---|
 | Full gate on `bcb8d8e85` passed 5,831 tests with 28 skipped. Local and upstream main agreed at review. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
-| `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) was the only open GitHub issue at review, with no open PRs. Reconcile native IR and browser evidence before closure. Counted fallback still needs P1. |
+| `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) was the only open GitHub issue at review, with no open PRs. Native truth tables passed in both modes and Chromium accepted all four application interactions. The rebuilt bundle passed with an inverted expectation as a negative control. Counted fallback still needs P1. |
 | `6734a0874` connected lifetime analysis to final HIR identities, bounded optional proof work and deferred resource summaries until needed. [Regression tests](../tests/allocation_lifetime.rs) cover pointer choice and repeated allocations. | Inconclusive proofs retain tracking. [Lifetime and resource plan](plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md) and [authority boundaries](architecture/hir-authority.md) describe the scope. Shared ownership and task evidence remain incomplete. |
-| The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. Profile backend emission (218.1 s), ownership (83.3 s) and allocation lifetime (19.4 s) separately. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
+| The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. 73 of 77 sampled LLVM stacks included register-width harvesting. Measure repeated scans and ownership set operations before optimizing. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
 
 **Status key.** Verified means the stated criterion has evidence on the named revision. Partial means a subset has evidence. Open means completion still needs evidence. Staged means the SPEC settles the design and complete compiler support is pending. Blocked names a prerequisite. A queued assignment does not imply a running worker.
 
 ## Next batch
 
-These are proposed parallel assignments for the next integration. Keep the [previous batch](plans/2026-12-26-224951-native-stability-parallel-batch.md) for reproduction details. The IDs below refer to the acceptance tables further down.
+These assignments track the active batch and outstanding dependencies. Keep the [previous batch](plans/2026-12-26-224951-native-stability-parallel-batch.md) for reproduction details. The IDs below refer to the acceptance tables further down.
 
 | Slot | IDs | Next result and dependencies |
 |---|---|---|
-| 01 | S1, S8, V2 | Reconcile #335 against native and Wasm truth tables, the application and a deliberately invalid control. |
-| 02 | S2, H1 | Fix checker lookup and enable both ignored checker cases. Publish the binding identity for 03 and 04. |
-| 03 | S2, C1, C2 | Use 02’s identity in native storage and joins. Enable both ignored native cases. |
-| 04 | S4, H4 | Distinguish consumption of a shadow from possible consumption of its outer binding using 02. |
-| 05 | S3, H2 | Audit carried values, skipped paths, nested resets and loop exits. |
+| 01 | S1, S8, V2 | Native truth tables, rebuilt application and deliberate failures verified. Track #335 disposition. |
+| 02 | S2, H1 | Both checker cases enabled. Carry resolved declaration identity into HIR. |
+| 03 | S2, C1, C2 | Both native cases enabled. Member scopes isolated. IR checks confirmed three slots moved outside the reactor loop. |
+| 04 | S4, H4 | Move and terminating-edge controls active. Extend proof to mutually exclusive conditional uses. |
+| 05 | S3, H2 | Nested reset, shadow and early break passed for six bounds on both routes. Audit carried facts across continue edges. |
 | 06 | H3, H8 | Extend the HIR bypass inventory and identify competing effect producers. |
 | 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
-| 09 | F1, C5 | Split AssemBLOCK backend timings and verify unchanged output. |
+| 09 | F1, C5 | Count width harvesting by output stream and compare with independent parsing. |
 | 10 | H4, F1 | Attribute ownership cost by operation and check identical release decisions. |
 | 11 | F4, F5, H6 | Test typed HIR and proof reuse against changed dependencies and fresh builds. |
-| 12 | P10 | Interleave baseline and candidate runs with matching geometry and correctness checks. |
+| 12 | P10 | Six retained pairs were byte identical. Requalify differing fallback code under controlled load. |
 | 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |
 | 14 | P2, P7 | Isolate allocation and synchronization costs in linked code using 12’s controls. |
 | 15 | E1, E2 | Exercise registry resolution, missing and ambiguous providers and environment aliases. |
-| 16 | S5, V1–V6 | Reproduce ledger entries and application failures. Record unavailable targets separately. |
+| 16 | S5, V1–V6 | Large-string stack overflow repaired. Resolve eight AST opt-out failures and the reproduced CI artifact timestamp mismatch. Continue ledger and device checks. |
 
 ## I. Correctness and native stability
 
 | ID | Status | Outcome | Evidence required |
 |---|---|---|---|
-| S1 | Partial | Repair #335 at the first incorrect representation boundary | AssemBLOCK reproducer and independent Boolean truth-table cases build and run with valid Wasm and native IR |
-| S2 | Partial | Resolve guarded locals throughout elaboration, checking and lowering | Four ignored controls activated and both branches agree with the interpreter |
+| S1 | Verified · `52a8761cf` | Repair #335 at the first incorrect representation boundary | AssemBLOCK reproducer and independent Boolean truth-table cases build and run with valid Wasm and native IR |
+| S2 | Partial | Resolve guarded locals throughout elaboration, checking and lowering | All four original controls active and both branches agree with the interpreter |
 | S3 | Partial | Audit loop-carried HIR facts | Zero, one and several trips, nested loops, resets and unaffected facts pass |
 | S4 | Partial | Preserve conditional ownership | Reject possible use after consumption, accept exclusive safe use and independent shadows |
 | S5 | Open | Requalify historical findings | Each ledger entry has a revision, reproducer, disposition and hardware availability |

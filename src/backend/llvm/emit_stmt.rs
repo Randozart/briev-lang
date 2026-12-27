@@ -933,9 +933,11 @@ pub fn emit_statement(
             );
             writeln!(out, "{}{}:", indent, then_lbl).ok();
             backend.fun.terminated = false;
+            backend.fun.guard_bindings.enter();
             for stmt in body {
                 emit_statement(backend, out, stmt, indent);
             }
+            backend.fun.leave_guard();
             backend.fun.last_val_temps = saved_lvt;
             backend.fun.last_val_types = saved_lvt_types;
             // 2026-08-04 (term-termination-diagnostics): REWRITTEN from the
@@ -4689,6 +4691,55 @@ fn emit_local_fixed_vector_literal(
     })
 }
 
+fn constructable_collection(backend: &LlvmBackend, ty: &Type) -> bool {
+    match ty {
+        Type::Applied(n, _) | Type::Custom(n) => {
+            backend.is_coll_type(ty) || backend.is_op_surface_coll(n)
+        }
+        _ => false,
+    }
+}
+
+fn track_task_handle(backend: &mut LlvmBackend, name: &str, expr: Option<&Expr>) {
+    // 2026-08-26 (async Phase C): a let bound to a defn spawn (or to
+    // another task handle) carries the handle — `free` cancels it.
+    match expr.as_ref() {
+        Some(crate::ast::Expr::Spawn { type_name, .. })
+            if backend.ctx.defn_params.contains_key(type_name.as_str()) =>
+        {
+            backend.fun.task_handle_names.insert(name.to_string());
+        }
+        Some(crate::ast::Expr::Identifier(src)) if backend.fun.task_handle_names.contains(src) => {
+            backend.fun.task_handle_names.insert(name.to_string());
+        }
+        _ => {}
+    }
+}
+
+// Bare declarations have no initializer read, so they can bind immediately.
+// For initialized declarations the caller first emits the old binding's uses.
+fn prepare_guarded_let(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    binding: (&str, &[String]),
+    bare: Option<Option<&Type>>,
+) -> bool {
+    let (name, names) = binding;
+    let scoped = backend.fun.guard_declaration(name);
+    for other in names.iter().filter(|n| n.as_str() != name) {
+        backend.fun.guard_declaration(other);
+    }
+    if !scoped || names.len() > 1 || !backend.fun.reassigned_lets.contains_key(name) {
+        return false;
+    }
+    if let Some(ty) = bare {
+        backend.declare_reassigned_slot(out, indent, name, ty, None);
+        return false;
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_let_statement(
     backend: &mut LlvmBackend,
@@ -4704,20 +4755,15 @@ pub(crate) fn emit_let_statement(
         LetValue::Ast(e) => *e,
         LetValue::Hir(_, a) => Some(a),
     };
+    let private_slot = prepare_guarded_let(
+        backend,
+        out,
+        indent,
+        (name, names),
+        expr.is_none().then_some(ty),
+    );
     let is_vol = modifiers.iter().any(|m| m.name == "vol");
-    // 2026-08-26 (async Phase C): a let bound to a defn spawn (or to
-    // another task handle) carries the handle — `free` cancels it.
-    match expr.as_ref() {
-        Some(crate::ast::Expr::Spawn { type_name, .. })
-            if backend.ctx.defn_params.contains_key(type_name.as_str()) =>
-        {
-            backend.fun.task_handle_names.insert(name.to_string());
-        }
-        Some(crate::ast::Expr::Identifier(src)) if backend.fun.task_handle_names.contains(src) => {
-            backend.fun.task_handle_names.insert(name.to_string());
-        }
-        _ => {}
-    }
+    track_task_handle(backend, name, expr);
     // 2026-10-14 (tier2 phase 2): a PRE-DECLARED bare let (the
     // SSA main's reassigned-let entry allocas, BUGS.md 9303) binds
     // the slot DIRECTLY — falling through created a SECOND alloca
@@ -4726,15 +4772,7 @@ pub(crate) fn emit_let_statement(
     // A CONSTRUCTABLE collection bare-let must NOT take this path —
     // it needs the construction below (the pre-declared i64 slot is
     // not a list). Only scalar bare-lets bind the slot directly.
-    let bare_coll = expr.is_none()
-        && ty
-            .map(|t| match t {
-                crate::ast::Type::Applied(n, _) | crate::ast::Type::Custom(n) => {
-                    backend.is_coll_type(t) || backend.is_op_surface_coll(n)
-                }
-                _ => false,
-            })
-            .unwrap_or(false);
+    let bare_coll = expr.is_none() && ty.is_some_and(|t| constructable_collection(backend, t));
     if expr.is_none() && !bare_coll && backend.fun.reassigned_lets.contains_key(name) {
         if let Some(slot) = backend.fun.let_bindings.get(name).cloned() {
             // 2026-12-04 (issue #194 regression): a bare struct let must
@@ -5185,6 +5223,13 @@ pub(crate) fn emit_let_statement(
             name: val.name,
             ty: Type::void(),
         };
+    }
+    // 2026-12-27: the initializer can read the prior binding. Install
+    // storage only now so its result cannot overwrite the outer slot.
+    if private_slot {
+        backend.declare_reassigned_slot(out, indent, name, ty.or(Some(&val.ty)), None);
+        backend.fun.last_val_temps.remove(name);
+        backend.fun.last_val_types.remove(name);
     }
     // 2026-08-04 (compiler-in-Briev): a top-level let that is reassigned
     // later was PRE-BOUND to an entry-block alloca (emit_definition's

@@ -1350,6 +1350,49 @@ impl FloatLicence {
     }
 }
 
+// 2026-12-27: restore only names declared by a guard. Slot contents,
+// emitted register facts and counters still belong to the enclosing function.
+#[derive(Clone, Debug)]
+pub(super) struct GuardLocal {
+    value: Option<String>,
+    ty: Option<Type>,
+    original: Option<Type>,
+    image: Option<String>,
+    task: bool,
+    volatile: bool,
+    closure: Option<ClosureDef>,
+    dynamic: Option<crate::analysis::dyn_concrete_sets::DynCollectionInfo>,
+}
+
+impl FunctionContext {
+    pub(super) fn guard_declaration(&mut self, name: &str) -> bool {
+        self.guard_bindings.declare(name, || GuardLocal {
+            value: self.let_bindings.get(name).cloned(),
+            ty: self.let_binding_types.get(name).cloned(),
+            original: self.let_original_types.get(name).cloned(),
+            image: self.struct_literal_allocas.get(name).cloned(),
+            task: self.task_handle_names.contains(name),
+            volatile: self.volatile_locals.contains(name),
+            closure: self.closure_lets.get(name).cloned(),
+            dynamic: self.dyn_boxed_bindings.get(name).cloned(),
+        })
+    }
+
+    pub(super) fn leave_guard(&mut self) {
+        use crate::ast_helpers::{restore_binding, restore_membership};
+        for (name, old) in self.guard_bindings.leave() {
+            restore_binding(&mut self.let_bindings, &name, old.value);
+            restore_binding(&mut self.let_binding_types, &name, old.ty);
+            restore_binding(&mut self.let_original_types, &name, old.original);
+            restore_binding(&mut self.struct_literal_allocas, &name, old.image);
+            restore_binding(&mut self.closure_lets, &name, old.closure);
+            restore_binding(&mut self.dyn_boxed_bindings, &name, old.dynamic);
+            restore_membership(&mut self.task_handle_names, &name, old.task);
+            restore_membership(&mut self.volatile_locals, &name, old.volatile);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FunctionContext {
     // SSA register counters. `txn_counter` is rewound to 0 by every body boundary
@@ -1388,6 +1431,7 @@ pub struct FunctionContext {
     /// 2026-10-22: reassigned ABI parameters retain their native physical type.
     /// Entry slots dominate skipped logical branches; retire with typed locals.
     pub native_parameter_slots: HashSet<String>,
+    pub(super) guard_bindings: crate::ast_helpers::GuardBindings<GuardLocal>,
     /// 2026-08-04 (compiler-in-Briev): top-level `let name` bindings that are
     /// reassigned somewhere in the body (incl. inside when/if/foreach blocks).
     /// Pre-declared as allocas at the function ENTRY so a reassignment inside a
@@ -2179,6 +2223,7 @@ impl FunctionContext {
             let_binding_allocas: HashSet::new(),
             narrowed_slots: HashMap::new(),
             native_parameter_slots: HashSet::new(),
+            guard_bindings: Default::default(),
             reassigned_lets: HashMap::new(),
             boxed_scalar_regs: HashSet::new(),
             task_handle_regs: HashSet::new(),

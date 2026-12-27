@@ -7950,8 +7950,13 @@ impl LlvmBackend {
         // the caller's AST, so the entry-block pre-declaration cannot see them
         // — declare them here, before the body's first statement.
         let saved_reassigned_lets = self.fun.reassigned_lets.clone();
+        // 2026-12-27: an inlined member owns its lexical scopes. Letting
+        // its declarations enter a caller guard duplicates member slots
+        // and can restore member bindings into the caller at guard exit.
+        let caller_guards = std::mem::take(&mut self.fun.guard_bindings);
         self.predeclare_inline_reassigned_lets(out, &body, indent);
         crate::backend::llvm::emit_stmt::emit_statement_sequence(self, out, &body, indent);
+        self.fun.guard_bindings = caller_guards;
         self.fun.reassigned_lets = saved_reassigned_lets;
         if !self.fun.terminated {
             writeln!(out, "{indent}br label %{member_exit}").ok();

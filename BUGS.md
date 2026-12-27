@@ -1,3 +1,39 @@
+## 2026-12-27 — Nightly optimization linkage and AST opt-out failures
+
+[Run 52099573920](https://github.com/Randozart/briev-lang/actions/runs/52099573920)
+failed to link intrinsic_log at O0. The [optimization matrix](tests/opt_level_parity.rs)
+now links libm after the inputs and includes that fixture in the short set.
+Without libm, clang reported undefined log2f. With libm the three levels
+printed identical output for this program.
+
+The next fixture failure, json_encode_large, was a stack overflow in
+bytes_equal_at. The helper used one recursive call per equal byte at O0.
+Both cast libraries now compare in a loop and the short matrix includes
+the 200 KB round trip. A signal now fails the matrix even if all levels
+die identically. See the [reproduction and IR comparison](docs/plans/2026-12-27-132331-guarded-bindings-and-parallel-qualification.md).
+
+**Open.** The same nightly reported nine AST opt-out failures. With
+`BRIEV_HIR_EMIT=0`, a focused local run reproduced three missing division
+or remainder rewrites, two tuple placement differences, two allocation
+tracking differences and a missing HIR ownership timing report. Inspect
+which proof inputs reach the legacy route and distinguish code quality
+from observable differences. Keep the existing assertions. The ninth
+failure was a stale compiler refusal in the IR sweep after CI unpacked
+the compiler. An unchanged later checkout reproduced the refusal locally. Verify
+source identity on both sides of installation before relying on installation time. A successful local rebuild cannot certify that artifact.
+
+## 2026-12-27 — Guarded declarations leaked across the join
+
+A local introduced by `when` could remain visible after the guard. Shadowing
+an integer with a Boolean changed its return type. With equal types, LLVM
+could instead read a branch-only register on the skipped path. Assignment
+to a moved outer value on just one edge could also make a later read appear
+safe. Moving a local shadow could incorrectly consume its parent.
+
+The [guarded binding tests](tests/guarded_lexical_bindings.rs) now exercise
+both native emission modes, nested initializers, tuple shadows, outer writes
+and consumption at joins. See the [scope rules](docs/architecture/hir-authority.md#bindings-and-flow).
+
 ## 2026-12-27 — Lifetime proofs conflated pointer alternatives and allocation instances
 
 A match join credited one `Free#` to every possible target. A null result
@@ -65,7 +101,7 @@ now keeps the non-default precondition and leaves the implicit postcondition
 omitted. A round-trip control compares the original and reparsed predicates.
 The asymmetric contract syntax and per-side provenance are tracked separately.
 
-## 2026-12-26 — Boxed argument compared with a narrow local (#335, fixed locally)
+## 2026-12-26 — Boxed argument compared with a narrow local (#335, fixed in `52a8761cf`)
 
 A rendered Boolean parameter entered the function as i8 and was boxed
 to i64. Its logical integer carrier lowered to i32 on wasm32. Pair

@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 
 const QUICK_SET: &[&str] = &[
     "daily_use_smoke",
+    // 2026-12-27: keep a libm consumer in the short matrix. O0 exposed
+    // missing runtime linkage before the nightly could compare outputs.
+    "intrinsic_log",
+    "json_encode_large",
     "fsm_smoke",
     "iter_chain_multi",
     "json_empty_object_lookup",
@@ -110,7 +114,8 @@ fn link(ll: &Path, bin: &Path, level: &str, lto: bool) -> Result<(), String> {
             cmd.arg(flag);
         }
     }
-    cmd.arg(ll).arg(rt).arg("-o").arg(bin);
+    // Resolve lowered math calls after both inputs, including at O0.
+    cmd.arg(ll).arg(rt).arg("-lm").arg("-o").arg(bin);
     let out = run_with_timeout(cmd, 300).map_err(|e| format!("clang: {e}"))?;
     if out.status.success() {
         Ok(())
@@ -125,7 +130,9 @@ fn run(bin: &Path) -> (String, i32) {
     let out = run_with_timeout(cmd, 10).unwrap_or_else(|e| panic!("run {}: {e}", bin.display()));
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
-        out.status.code().unwrap_or(-1),
+        out.status
+            .code()
+            .unwrap_or_else(|| panic!("{} terminated by {}", bin.display(), out.status)),
     )
 }
 

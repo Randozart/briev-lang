@@ -540,13 +540,15 @@ defn byte_raw(s: String, i: Int) [true][term >= 0] -> Int {
 
 // bytes_equal_at — do n payload bytes of a and b match (from offset 0)?
 defn bytes_equal_at(a: String, b: String, n: Int) [true][term == true || term == false] -> Bool {
-    when n == 0 {
-        term true;
+    // 2026-12-27: compare from the end without relying on tail-call
+    // elimination. A recursive call per byte exhausted the stack at O0.
+    foreach offset in 0..n {
+        let i: Int = n - 1 - offset;
+        when byte_raw(a, i) != byte_raw(b, i) {
+            term false;
+        };
     };
-    when byte_raw(a, n - 1) != byte_raw(b, n - 1) {
-        term false;
-    };
-    term bytes_equal_at(a, b, n - 1);
+    term true;
 };
 
 // briev_str_eq — content equality: same byte length + same bytes.

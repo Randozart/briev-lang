@@ -54,6 +54,10 @@ In the [guard example](../../spec/SPEC.md#112-when), the first assignment update
 3. At a join, include every path that reaches the use. Preserve conditional evidence when supported. Otherwise keep only universally entailed facts and conservatively track possible consumption. Keep exits and cleanup separate.
 4. For loops, establish header versions for carried values before proving the body. Preserve zero-trip, break, continuation and return behavior. A preheader range needs a preservation proof before reuse at a later iteration.
 
+**27 December 2026 implementation boundary.** Operator elaboration, the checker and both LLVM paths now use the same [guard declaration stack](../../src/ast_helpers.rs). Each depth remembers the displaced binding on the first declaration of a spelling. Reads in an initializer still resolve to the previous declaration. An outer assignment before the shadow remains visible through its address. Guarded reassigned declarations use their own slots. An inlined member starts a separate declaration stack so its locals cannot enter a caller’s guard or duplicate the member’s predeclared slots. Exiting a guard restores lexical metadata without rewinding emitted register facts or counters.
+
+The checker discards name-based facts about the local and joins possible consumption across continuing edges. A terminating edge contributes no later use. A shadow’s own consumption does not escape its frame. This implements the guarded lookup rule before final HIR exists. Each walk still constructs its own frames. H1 remains open until all consumers share durable declaration identities across elaboration and lowering.
+
 [Guarded binding controls](../../tests/guarded_lexical_bindings.rs) cover the immediate mismatch. [Loop-header evidence](../plans/2026-12-26-164912-auxv-range-failure-triage.md) records why the observed negative-load failure required a scalar control independent of memory.
 
 ## Proof lifecycle

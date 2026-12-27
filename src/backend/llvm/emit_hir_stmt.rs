@@ -561,6 +561,7 @@ fn emit_guarded_statement(
     .ok();
     writeln!(out, "{}{}:", indent, then_lbl).ok();
     backend.fun.terminated = false;
+    backend.fun.guard_bindings.enter();
     let _ = emit_children_pair(
         backend,
         out,
@@ -572,6 +573,7 @@ fn emit_guarded_statement(
             thread_last: false,
         },
     );
+    backend.fun.leave_guard();
     backend.fun.last_val_temps = saved_lvt;
     backend.fun.last_val_types = saved_lvt_types;
     if !backend.fun.terminated {

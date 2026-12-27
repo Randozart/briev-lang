@@ -307,7 +307,9 @@ impl LlvmBackend {
         // allocas like top-level ones.
         fn collect_lets(s: &Statement, out: &mut std::collections::HashMap<String, Option<Type>>) {
             if let Statement::Let { name, ty, .. } = s {
-                out.insert(name.clone(), ty.clone());
+                // 2026-12-27: a later guarded shadow cannot change the
+                // physical width of the enclosing declaration's entry slot.
+                out.entry(name.clone()).or_insert_with(|| ty.clone());
             }
         }
         fn walk(
@@ -586,7 +588,7 @@ impl LlvmBackend {
     }
 
     /// Emit one pre-declared local slot and register it as an alloca binding.
-    fn declare_reassigned_slot(
+    pub(super) fn declare_reassigned_slot(
         &mut self,
         out: &mut String,
         indent: &str,
@@ -604,7 +606,13 @@ impl LlvmBackend {
         let slot_ty = narrow
             .map(|width| width.llvm().to_string())
             .unwrap_or(original_slot_ty);
-        writeln!(out, "{}{} = alloca {}, align 8", indent, slot, slot_ty).ok();
+        if self.fun.defer_struct_allocas {
+            self.fun
+                .pending_struct_allocas
+                .push(format!("  {slot} = alloca {slot_ty}, align 8"));
+        } else {
+            writeln!(out, "{}{} = alloca {}, align 8", indent, slot, slot_ty).ok();
+        }
         if let Some(width) = narrow {
             // PE-5 C3: the width fact travels with this exact slot register.
             self.fun
