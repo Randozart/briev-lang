@@ -2656,8 +2656,8 @@ cooperative counter reset satisfies this by construction.
 ### 9.9 Graphics evaluation and rasterisation (Staged)
 
 **Staged.** This section specifies graphics in Accelerated Briev. The current
-compiler implements native compute. Graphics evaluation, the graphics library
-and render pipeline generation remain unimplemented. This section supersedes
+compiler implements native compute and inspection of a restricted graphics
+plan. Graphics execution and render pipeline generation remain unimplemented. This section supersedes
 proposals requiring stage declarations on shader functions or nodes.
 
 #### 9.9.1 Evaluation and binding
@@ -2704,7 +2704,7 @@ paths to required outputs and uses outside a compatible graphics context are
 errors. A fragment-only result cannot feed its own vertex inputs. An ordinary
 shared draw value can be used on both sides without interpolation.
 
-The planned standard library exposes the compiler primitive through an
+The standard graphics library exposes the compiler primitive through an
 ordinary import. Resolve it by declaration identity, including through
 aliases. An unrelated function named `raster` remains ordinary. The names
 `paint`, `clip`, `tint` and the local spelling of the imported operation

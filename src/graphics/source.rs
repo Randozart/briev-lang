@@ -1,0 +1,166 @@
+//! Closed imports for the inspectable profile. Read the actual standard
+//! declarations so aliases preserve both primitive identity and shape metadata.
+use super::*;
+use crate::{lexer, parser::Parser, type_universe::TypeUniverse};
+
+fn parse(source: &str) -> Result<Vec<TopLevel>, String> {
+    Parser::new(lexer::tokenize(source)?, source)
+        .parse_program()
+        .map_err(|e| e.to_string())
+}
+
+pub(super) struct Module {
+    pub functions: BTreeMap<String, Definition>,
+    pub primitives: BTreeMap<String, String>,
+    universe: TypeUniverse,
+}
+
+impl Module {
+    pub fn load(source: &str) -> Result<Self, String> {
+        let mut module = Self {
+            functions: BTreeMap::new(),
+            primitives: BTreeMap::new(),
+            universe: TypeUniverse::new(),
+        };
+        let mut names = std::collections::BTreeSet::new();
+        for item in parse(source)? {
+            match item {
+                TopLevel::Definition(d) => {
+                    unique(&mut names, &d.name)?;
+                    module.functions.insert(d.name.clone(), d);
+                }
+                TopLevel::Import(i) => {
+                    if i.symbols.is_empty() {
+                        return Err("select specific graphics imports".into());
+                    }
+                    i.symbols.iter().try_for_each(|(local, export)| {
+                        unique(&mut names, local)?;
+                        module.bind(i.path(), local, export)
+                    })?;
+                }
+                _ => {
+                    return Err(
+                        "graphics inspection supports imports and pure defn declarations only"
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok(module)
+    }
+
+    fn bind(&mut self, path: &str, local: &str, export: &str) -> Result<(), String> {
+        let source = match path {
+            "std/graphics.bv" => include_str!("../../lib/std/graphics.bv"),
+            "std/types/tensor.bv" => include_str!("../../lib/std/types/tensor.bv"),
+            _ => return Err(format!("unsupported graphics import {path}")),
+        };
+        for item in parse(source)? {
+            match item {
+                TopLevel::TypeDef(mut td) if td.name == export => {
+                    td.name = local.into();
+                    return crate::backend::register_types::register_typedefs(
+                        &[TopLevel::TypeDef(td)],
+                        &mut self.universe,
+                        64,
+                    );
+                }
+                TopLevel::Definition(d) if d.name == export => {
+                    self.primitives.insert(local.into(), primitive(&d)?.into());
+                    return Ok(());
+                }
+                _ => continue,
+            }
+        }
+        Err(format!("no export {export} in {path}"))
+    }
+
+    pub fn shape(&self, ty: &Type) -> Result<Shape, String> {
+        match ty {
+            Type::Custom(n) if n == "Float" => Ok(Shape::Float),
+            Type::Custom(n) if n == "Int" => Ok(Shape::Int),
+            Type::Applied(name, args) => {
+                let info = self
+                    .universe
+                    .get(name)
+                    .ok_or_else(|| format!("unbound graphics type {name}"))?;
+                if args.len() != info.type_params.len() || args.first() != Some(&Type::float()) {
+                    return Err(format!(
+                        "expected a Float32 tensor with declared dimensions, got {ty}"
+                    ));
+                }
+                match self.universe.matrix_shape(ty) {
+                    Some((r @ 1..=4, 1, 1)) if args.len() == 2 => Ok(Shape::Vector(r as usize)),
+                    Some((r @ 1..=4, c @ 1..=4, 1)) => Ok(Shape::Matrix(r as usize, c as usize)),
+                    _ => Err(format!(
+                        "expected literal graphics dimensions 1..4, got {ty}"
+                    )),
+                }
+            }
+            _ => Err(format!("unsupported graphics type {ty:?}")),
+        }
+    }
+}
+
+fn unique(names: &mut std::collections::BTreeSet<String>, name: &str) -> Result<(), String> {
+    if names.insert(name.into()) {
+        Ok(())
+    } else {
+        Err(format!("duplicate declaration {name}"))
+    }
+}
+
+// Validate the closed graphics ABI independently of CPU intrinsic dispatch.
+// A wrapper must forward all operands unchanged, including their order.
+fn primitive(d: &Definition) -> Result<&str, String> {
+    let [Statement::Term(Some(Expr::Call(id, args, _)))] = d.body.as_slice() else {
+        return Err(format!("expected primitive wrapper for {}", d.name));
+    };
+    let (params, output): (&[&str], &str) = match id.as_str() {
+        "Raster#" => (&["C", "T"], "T"),
+        "Dot#" => (&["T", "T"], "Float"),
+        "Max#" => (&["T", "T"], "T"),
+        "Normalize#" | "Flat#" | "Linear#" | "Centroid#" | "Perspective#" => (&["T"], "T"),
+        _ => return Err(format!("unknown graphics primitive {id}")),
+    };
+    let expected = params
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let valid = d.type_params.iter().map(|t| t.name.as_str()).eq(expected)
+        && d.parameters
+            .iter()
+            .map(|(_, ty)| ty.clone())
+            .eq(params.iter().map(|t| Type::Custom(t.to_string())))
+        && args
+            .iter()
+            .zip(&d.parameters)
+            .all(|(arg, (n, _))| matches!(arg,Expr::Identifier(a) if a==n))
+        && args.len() == params.len()
+        && d.output_type == Some(OutputType::Single(Type::Custom(output.into())));
+    if !valid {
+        return Err(format!("incorrect graphics wrapper for {id}"));
+    }
+    Ok(id)
+}
+
+pub(super) fn check_library(source: &str) -> Result<(), String> {
+    let mut names = std::collections::BTreeSet::new();
+    for item in parse(source)? {
+        let TopLevel::Definition(d) = item else {
+            return Err("expected graphics primitive declarations".into());
+        };
+        unique(&mut names, &d.name)?;
+        primitive(&d)?;
+    }
+    Ok(())
+}
+
+pub(super) fn uses_graphics(source: &str) -> bool {
+    source.contains("std/graphics.bv")
+        && parse(source).is_ok_and(|items| {
+            items
+                .iter()
+                .any(|i| matches!(i,TopLevel::Import(i) if i.path()=="std/graphics.bv"))
+        })
+}

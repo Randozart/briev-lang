@@ -1,0 +1,244 @@
+//! Inspect a bound, straight-line draw without invoking a compute backend.
+mod math;
+mod plan;
+mod source;
+use crate::ast::*;
+use math::Shape;
+use plan::{Plan, Rate, Value};
+use source::Module;
+use std::collections::BTreeMap;
+type Scope = BTreeMap<String, Value>;
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let [mode, path, options @ ..] = args else {
+        return Err("expected explain graphics <file.abv> --entry NAME and input bindings".into());
+    };
+    if mode != "graphics" || !path.ends_with(".abv") {
+        return Err("expected explain graphics <file.abv>".into());
+    }
+    let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let report = explain(&source, options).map_err(|e| format!("{path}: {e}"))?;
+    print!("{report}");
+    Ok(())
+}
+
+fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>), String> {
+    let mut entry = None;
+    let mut rates = BTreeMap::new();
+    for pair in options.chunks(2) {
+        let [flag, value] = pair else {
+            return Err(format!("missing value for {}", pair[0]));
+        };
+        let rate = match flag.as_str() {
+            "--entry" if entry.is_none() => {
+                entry = Some(value.as_str());
+                continue;
+            }
+            "--vertex" => Rate::Vertex,
+            "--instance" => Rate::Instance,
+            "--draw" => Rate::Draw,
+            _ => return Err(format!("unknown or repeated graphics option {flag}")),
+        };
+        value.split(',').try_for_each(|name| {
+            if name.is_empty() || rates.insert(name, rate).is_some() {
+                return Err(format!("empty or duplicate binding {name}"));
+            }
+            Ok::<_, String>(())
+        })?;
+    }
+    Ok((entry.ok_or("select a draw with --entry NAME")?, rates))
+}
+
+fn explain(source: &str, options: &[String]) -> Result<String, String> {
+    let (entry, mut rates) = bindings(options)?;
+    let module = Module::load(source)?;
+    let function = module
+        .functions
+        .get(entry)
+        .ok_or_else(|| format!("unknown graphics entry {entry}"))?;
+    let mut plan = Plan::default();
+    let mut args = vec![];
+    for (name, ty) in &function.parameters {
+        let rate = rates
+            .remove(name.as_str())
+            .ok_or_else(|| format!("missing binding for {entry}.{name}"))?;
+        args.push(plan.add(module.shape(ty)?, rate, format!("input {name}"), &[])?);
+    }
+    if let Some(name) = rates.keys().next() {
+        return Err(format!("unknown binding {name}"));
+    }
+    let result = Eval {
+        module: &module,
+        plan: &mut plan,
+        stack: vec![],
+        budget: 8192,
+    }
+    .call(function, &args)?;
+    plan.report(entry, result)
+}
+
+struct Eval<'a> {
+    module: &'a Module,
+    plan: &'a mut Plan,
+    stack: Vec<String>,
+    budget: usize,
+}
+impl Eval<'_> {
+    fn call(&mut self, d: &Definition, args: &[Value]) -> Result<Value, String> {
+        if self.stack.len() >= 32 || self.stack.contains(&d.name) {
+            return Err(format!("recursive or too deep graphics call to {}", d.name));
+        }
+        if d.contract.explicit
+            || d.variadic_param.is_some()
+            || !d.type_params.is_empty()
+            || !d.modifiers.is_empty()
+            || d.derivation.is_some()
+        {
+            return Err(format!("expected plain unconstrained defn {}", d.name));
+        }
+        if d.parameters.len() != args.len() {
+            return Err(format!("wrong argument count for {}", d.name));
+        }
+        let mut scope = Scope::new();
+        for ((name, ty), v) in d.parameters.iter().zip(args) {
+            self.bind(&mut scope, name, Some(ty), *v)?;
+        }
+        self.stack.push(d.name.clone());
+        let value = self
+            .body(&d.body, &mut scope)
+            .map_err(|e| format!("{}: {e}", d.name))?;
+        self.stack.pop();
+        match &d.output_type {
+            None => Ok(value),
+            Some(OutputType::Single(ty)) if self.module.shape(ty)? == value.shape => Ok(value),
+            _ => Err(format!(
+                "{} return type disagrees with {}",
+                d.name, value.shape
+            )),
+        }
+    }
+
+    fn bind(
+        &self,
+        scope: &mut Scope,
+        name: &str,
+        ty: Option<&Type>,
+        v: Value,
+    ) -> Result<(), String> {
+        if let Some(t) = ty
+            && self.module.shape(t)? != v.shape
+        {
+            return Err(format!("{name} expects {t}, found {}", v.shape));
+        }
+        if scope.insert(name.into(), v).is_some() {
+            return Err(format!("duplicate binding {name}"));
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, body: &[Statement], scope: &mut Scope) -> Result<Value, String> {
+        let [lets @ .., Statement::Term(Some(result))] = body else {
+            return Err("expected a final term expression".into());
+        };
+        for stmt in lets {
+            let Statement::Let {
+                name,
+                names,
+                ty,
+                expr: Some(expr),
+                modifiers,
+            } = stmt
+            else {
+                return Err("only pure let bindings before term are supported".into());
+            };
+            if names.len() > 1 || !modifiers.is_empty() {
+                return Err("expected a simple let binding".into());
+            }
+            let value = self
+                .expr(expr, scope)
+                .map_err(|e| format!("let {name}: {e}"))?;
+            self.bind(scope, name, ty.as_ref(), value)?;
+        }
+        self.expr(result, scope)
+    }
+
+    fn expr(&mut self, e: &Expr, scope: &Scope) -> Result<Value, String> {
+        self.budget = self
+            .budget
+            .checked_sub(1)
+            .ok_or("graphics expression budget exceeded")?;
+        match e {
+            Expr::Identifier(n) => scope
+                .get(n)
+                .copied()
+                .ok_or_else(|| format!("unbound graphics value {n}")),
+            Expr::Float(v) if (*v as f32).is_finite() => {
+                self.plan
+                    .add(Shape::Float, Rate::Constant, format!("{v:?}"), &[])
+            }
+            Expr::Decimal(v) => self
+                .plan
+                .add(Shape::Int, Rate::Constant, v.to_string(), &[]),
+            Expr::BinaryOp(op, l, r) => {
+                let a = self.expr(l, scope)?;
+                let b = self.expr(r, scope)?;
+                let op = op.to_string();
+                let shape = a.shape.binary(&op, b.shape)?;
+                self.plan.pure(shape, op, &[a, b])
+            }
+            Expr::Call(name, args, _) if !scope.contains_key(name) => {
+                let values = args
+                    .iter()
+                    .map(|a| self.expr(a, scope))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let Some(d) = self.module.functions.get(name) {
+                    return self.call(d, &values);
+                }
+                let id = self.module.primitives.get(name).ok_or_else(|| {
+                    format!(
+                        "unknown graphics function {name}, import the intended operation explicitly"
+                    )
+                })?;
+                self.plan.primitive(id, &values)
+            }
+            _ => Err(format!("unsupported graphics expression {e}")),
+        }
+    }
+}
+
+// Without a draw, parameters have no frequency constraint yet. Check every
+// definition's shape and explicit crossings. Only a bound plan can validate
+// vertex-to-fragment transfers and require a live attachment.
+pub(crate) fn check_module(path: &str, source: &str) -> Result<bool, String> {
+    if std::path::Path::new(path).ends_with("lib/std/graphics.bv") {
+        source::check_library(source)?;
+        return Ok(true);
+    }
+    if !path.ends_with(".abv") || !source::uses_graphics(source) {
+        return Ok(false);
+    }
+    let module = Module::load(source)?;
+    for d in module.functions.values() {
+        let mut plan = Plan::default();
+        let args = d
+            .parameters
+            .iter()
+            .map(|(name, ty)| {
+                plan.add(
+                    module.shape(ty)?,
+                    Rate::Draw,
+                    format!("unbound {name}"),
+                    &[],
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Eval {
+            module: &module,
+            plan: &mut plan,
+            stack: vec![],
+            budget: 8192,
+        }
+        .call(d, &args)?;
+    }
+    Ok(true)
+}

@@ -49,6 +49,7 @@ fn main() {
             run_args.extend(args[2..].iter().cloned());
             run_build(&run_args)
         }
+        "explain" => briev_compiler::graphics::run(&args[2..]),
         "check" => run_check(&args[2..]),
         "mermaid" => run_reactor_view(&args[2..], false),
         "reactor-proof" => run_reactor_view(&args[2..], true),
@@ -151,6 +152,7 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         .unwrap_or("briev-compiler");
     writeln!(out, "Briev Compiler").ok();
     writeln!(out, "Usage:").ok();
+    writeln!(out, "  {name} explain graphics <file.abv> --entry NAME [--vertex a,b] [--instance c] [--draw d]").ok();
     writeln!(
         out,
         "  {} build <file.bv>                 Compile a Briev source file",

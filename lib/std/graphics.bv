@@ -1,0 +1,14 @@
+// Plan-only graphics primitives (SPEC §9.9). A raster call relates all
+// vertices of one primitive to its covered fragments. No scalar fallback.
+defn raster<C, T>(clip: C, payload: T) -> T {
+    term Raster#(clip, payload);
+};
+
+defn flat<T>(value: T) -> T { term Flat#(value); };
+defn linear<T>(value: T) -> T { term Linear#(value); };
+defn perspective<T>(value: T) -> T { term Perspective#(value); };
+defn centroid<T>(value: T) -> T { term Centroid#(value); };
+
+defn normalize<T>(value: T) -> T { term Normalize#(value); };
+defn dot<T>(lhs: T, rhs: T) -> Float32 { term Dot#(lhs, rhs); };
+defn max<T>(lhs: T, rhs: T) -> T { term Max#(lhs, rhs); };

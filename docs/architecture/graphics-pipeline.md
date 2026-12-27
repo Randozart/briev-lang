@@ -7,14 +7,55 @@ supersedes stage-first authoring proposals. D31 in that record governs
 admission of new syntax. See the [decision plan](../plans/2026-12-27-170102-inferred-graphics.md)
 and [current compute support](features/accelerated-briev.md).
 
+## Inspect a draw today
+
+The first frontend slice checks a closed, straight-line graphics module.
+Run these commands from the repository root with a current compiler.
+
+```sh
+target/debug/brievc check examples/gpu/graphics/lighting.abv
+target/debug/brievc explain graphics examples/gpu/graphics/paint.abv --entry paint --vertex clip,tint
+target/debug/brievc explain graphics examples/gpu/graphics/lighting.abv --entry shade --vertex position,normal --instance model --draw projection,light
+```
+
+In [paint](../../examples/gpu/graphics/paint.abv), replace
+`--vertex clip,tint` with `--vertex clip --draw tint` to see the same colour
+input change frequency. In [lighting](../../examples/gpu/graphics/lighting.abv)
+the projection times model varies per instance, the position transform per
+vertex, and normalisation and illumination per fragment. Each numbered result
+lists its operands in source order. The listing reports logical frequency.
+It makes no claim that an instance expression executes exactly once on hardware.
+
+- `check` checks shapes and primitives in each definition without a draw.
+  `explain graphics` requires each parameter of the chosen entry exactly once.
+  It checks the reachable graph with those bindings and requires one live clip
+  source. Share a clip binding across transfers. Equivalent but separately
+  computed positions are currently rejected.
+- Use selective imports from the compiler's bundled
+  [graphics module](../../lib/std/graphics.bv) and
+  [tensor declarations](../../lib/std/types/tensor.bv). Aliases work.
+  This inspection profile uses the Briev lexer, parser and tensor metadata
+  with its own closed import environment. Rebuild after changing either library.
+  Custom library roots, plugins and arbitrary module imports are outside it.
+- Use ordinary typed parameters, simple local `let` bindings, nonrecursive
+  pure helpers and a final `term`. The current limits are 32 nested calls and
+  8192 expression visits per root. Shapes include scalars, Float32 column
+  vectors and matrices with dimensions 1 through 4. Scalar and vector transfers
+  carry interpolation requests. Matrix products check inner dimensions.
+- The current draw assumes triangles and one inferred colour result.
+  Record payloads, general control flow, derivatives, target capability
+  checks, physical packing, code generation and host submission remain staged.
+  The command does not produce runnable shaders. See the
+  [CLI tests](../../tests/graphics_plan.rs) for rejection cases.
+
 ## What the programmer decides
 
 A mesh carries a colour at each vertex. A framebuffer needs a colour at
 each covered location. The programmer specifies how one becomes the other.
 The compiler generates the shader entry points and the interface between them.
 
-All examples here are proposed source or mathematical sketches. The graphics
-module, draw API and inspection command are pending.
+The first function below is inspectable. The later record and host examples
+are design sketches for the remaining stages.
 
 ```briev
 import { Vector } from "std/types/tensor.bv";
@@ -154,7 +195,7 @@ position, trace the call chain to the fragment requirement and the vertex
 consumer. No choice of interpolation can send that value backwards.
 For unsupported interpolation name the target, field and exact requirement.
 
-A proposed `brievc explain graphics dungeon.abv` report for a bound draw
+A future expanded `brievc explain graphics` report for a bound draw
 would expose decisions even on failure. For example, with the surface
 above and a profile supporting first-vertex selection, show the following.
 

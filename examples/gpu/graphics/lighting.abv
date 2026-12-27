@@ -1,0 +1,10 @@
+import { Vector, Matrix } from "std/types/tensor.bv";
+import { raster, normalize, dot, max } from "std/graphics.bv";
+
+defn shade(position: Vector<Float32, 4>, normal: Vector<Float32, 3>,
+           model: Matrix<Float32, 4, 4>, projection: Matrix<Float32, 4, 4>,
+           light: Vector<Float32, 3>) {
+    let clip = projection * model * position;
+    let surface = raster(clip, normal);
+    term max(dot(normalize(surface), light), 0.0);
+};

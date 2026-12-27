@@ -1233,6 +1233,10 @@ pub fn check_source_with_abv(
     stdlib_path: Option<String>,
     compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
 ) -> Result<(), String> {
+    if crate::graphics::check_module(file_path, source)? {
+        println!("OK (graphics types, draw bindings checked by explain graphics)");
+        return Ok(());
+    }
     let opts = BuildOptions {
         file_path: file_path.to_string(),
         stdlib_path,
@@ -1388,6 +1392,10 @@ pub fn check_source_for(
     triple_override: Option<&str>,
 ) -> Result<(), String> {
     install_contract_gate_from_config();
+    if crate::graphics::check_module(file_path, source)? {
+        println!("OK (graphics types, draw bindings checked by explain graphics)");
+        return Ok(());
+    }
     let default_opts = BuildOptions {
         file_path: file_path.to_string(),
         triple_override: triple_override.map(|t| t.to_string()),

@@ -36,6 +36,8 @@ pub mod config_tuning;
 pub mod diagnostics;
 pub mod errors;
 pub mod formatter;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod graphics;
 pub mod host;
 pub mod interpreter;
 pub mod intrinsic_signatures;
