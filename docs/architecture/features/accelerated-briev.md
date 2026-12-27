@@ -9,10 +9,30 @@
 
 ## Purpose
 
-Accelerated Briev is a dedicated file extension that always compiles to GPU
-(SPIR-V). Unlike `.bv` with `#gpu` or `--gpu-offload`, `.abv` is implicit —
-no flags or directives needed. It enforces type/intrinsic restrictions at
-compile time so every valid `.abv` file is guaranteed to produce valid SPIR-V.
+Accelerated Briev is the GPU dialect. Native compute kernels currently target
+Vulkan SPIR-V and NVIDIA PTX. Vertex and fragment stages are planned.
+
+## Matrix buffers
+
+Import the shape declaration before using it. See the [transform kernel](../../../examples/gpu/transform/transform.abv)
+and its [host](../../../examples/gpu/transform/host.bv).
+
+```briev
+import { Matrix } from "std/types/tensor.bv";
+let matrix: Matrix<Float32, 4, 4>;
+```
+
+Within a kernel, `matrix[row, col]` selects element `row * 4 + col`.
+The storage projection reads shape metadata and expands rows × columns × depth
+into a single fixed buffer. The default depth is one. The host passes a pointer
+to a flat array with the same element type and total length. Here the upload
+accepts `Ptr<Float32[16]>`, or 64 bytes. Shape is a source-level property.
+The host checks element type and count and cannot distinguish two shapes
+with equal element counts. This interface performs no implicit transpose.
+
+Run `target/release/brievc run examples/gpu/transform/host.bv --out target/transform`
+with a supported GPU. The program prints 16 after checking every component
+of four transformed vectors, including a direction and a non-unit w.
 
 ## Syntax
 
@@ -24,11 +44,11 @@ typechecker, not the parser:
   get_local_id, get_group_id, get_num_groups, barrier) are allowed.
 - **Types** — Only scalar integer/float/bool/char families (including
   `UInt8`/`Int8`/`Bit<8>` and the unsigned `Byte` spelling), `String`
-  (const-only), and fixed-size arrays `T[N]` are allowed.
+  (const-only), fixed-size arrays `T[N]` and fixed matrix buffers are allowed.
 - **Contracts** — Optional, same sugar as `.bv` (`[pre][post]`, `[[post]`,
   `[pre]]`). Missing contracts produce a warning.
-- **Implicit GPU** — No `#gpu` directive needed. All transactions are
-  compiled to SPIR-V.
+- **Implicit GPU** — No `#gpu` directive needed. The selected backend compiles eligible
+  nodes into device programs.
 
 ## Type Enforcement
 

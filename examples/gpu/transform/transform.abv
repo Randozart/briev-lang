@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Matrix } from "std/types/tensor.bv";
+
+// Four consecutive homogeneous vectors. Each work item writes one component
+// of M * p before perspective division. Each row contains four consecutive elements.
+let matrix: Matrix<Float32, 4, 4>;
+let positions: Float32[16];
+let result: Float32[16];
+let i: Int = 0;
+
+async node transform [i < 16][i == 16] {
+    let base: Int = (i / 4) * 4;
+    let row: Int = i - base;
+    let acc: Float32 = 0.0;
+    foreach col in 0..4 {
+        acc = acc + matrix[row, col] * positions[base + col];
+    };
+    result[i] = acc;
+    i = i + 1;
+    term;
+};

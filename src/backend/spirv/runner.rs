@@ -24,7 +24,7 @@ use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, Transaction, Type, Una
 use crate::backend::gpu_lowering::GpuLowering;
 use crate::backend::spirv::SpirvBuilder;
 use crate::backend::spirv::gemm;
-use crate::backend::spirv::lower::collect_state_fields;
+use crate::backend::spirv::lower::device_fields;
 use crate::type_universe::TypeUniverse;
 use std::collections::HashMap;
 
@@ -222,7 +222,7 @@ pub fn ssbo_layout(
     reuse_map: Option<&std::collections::HashMap<String, String>>,
 ) -> Result<SsboLayout, String> {
     let mut sb = SpirvBuilder::new().with_universe(universe, int_bits);
-    let mut fields = collect_state_fields(items);
+    let mut fields = device_fields(items, &mut sb)?;
     // 2026-09-02: arrays planned as images in ANY kernel are device-image
     // resident — excluded from the SSBO projection (the blob's SSBO struct
     // excluded them via set_image_plans; the field table must agree).
@@ -267,15 +267,6 @@ pub fn ssbo_layout(
                 let e = sb.scalar_storage_bytes(inner.as_ref())?;
                 let flt = sb.is_float_type(inner.as_ref())?;
                 (e, elems, true, flt)
-            }
-            // 2026-09-14 (Matrix type plan): a shape-bearing Applied type
-            // (Matrix<T,R,C>) is an array of the element type.
-            Type::Applied(_, args) if sb.matrix_shape(&f.ty).is_some() => {
-                let elem_ty = args.first().unwrap(); // shape-bearing ⇒ args present
-                let (_, rows, cols) = sb.matrix_shape(&f.ty).unwrap();
-                let e = sb.scalar_storage_bytes(elem_ty)?;
-                let flt = sb.is_float_type(elem_ty)?;
-                (e, rows * cols, true, flt)
             }
             other => {
                 let e = sb.scalar_storage_bytes(other)?;
@@ -871,9 +862,9 @@ fn emit_abv_fields(
     seed: &[String],
     schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
     builder: &mut SpirvBuilder,
-) -> Vec<AbvPort> {
+) -> Result<Vec<AbvPort>, String> {
     let (program, fields) = source;
-    let types = collect_state_fields(program)
+    let types = device_fields(program, builder)?
         .into_iter()
         .map(|field| (field.name, field.ty))
         .collect();
@@ -912,7 +903,7 @@ fn emit_abv_fields(
         }
     }
     out.push_str("  {0},\n};\n");
-    ports
+    Ok(ports)
 }
 
 fn supports_abv_host(
@@ -1273,7 +1264,7 @@ fn emit_runner_with_rejections(
         &seed_names,
         schedule,
         &mut SpirvBuilder::new().with_universe(universe, int_bits),
-    );
+    )?;
     let supported = supports_abv_host(program, kernels, schedule);
     emit_abv_entry(&mut out, supported);
     out.push_str(
@@ -1469,7 +1460,7 @@ pub(crate) fn emit_node_kernel(
             // rule 19: through the casting graph, never a name match).
             let mut sb =
                 crate::backend::spirv::SpirvBuilder::new().with_universe(universe, int_bits);
-            let sfields = crate::backend::spirv::lower::collect_state_fields(program);
+            let sfields = device_fields(program, &mut sb)?;
             let elem = |name: &str| -> Option<Type> {
                 sfields
                     .iter()

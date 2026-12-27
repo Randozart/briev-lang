@@ -3,7 +3,7 @@ use crate::ast::Statement;
 use crate::ast::{Expr, Type};
 use crate::backend::spirv::builder::SpirvBuilder;
 use crate::backend::spirv::gemm;
-use crate::backend::spirv::lower::{FnLowerer, collect_locals, collect_state_fields};
+use crate::backend::spirv::lower::{FnLowerer, collect_locals, device_fields};
 /// SPIR-V kernel emission — frontend-driven work-item kernels.
 ///
 /// 2026-08-23 (plan §2.2): kernel selection and body content come from the
@@ -284,7 +284,7 @@ pub fn emit_kernel(
 
     // ── Module globals: state SSBO + invocation-id builtins. Ids thread
     // into the body lowerer so nothing is created twice.
-    let state_fields = collect_state_fields(items);
+    let state_fields = device_fields(items, builder)?;
     // 2026-09-02 (plan fundamental-parent-membership): an f16 shape anywhere
     // in the state surface requires the Float16 + 16-bit-storage
     // capabilities BEFORE the SSBO types are lowered — the tiled f16 path

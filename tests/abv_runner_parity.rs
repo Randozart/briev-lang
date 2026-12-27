@@ -1746,3 +1746,86 @@ async node r [i == N][true] { endprogram; };
     assert!(runner.contains("kernel node 'k'"));
     assert!(runner.contains("host node 'r'"));
 }
+
+#[test]
+fn matrix_ports_preserve_rectangular_extents_and_element_type() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let device = r#"import { Matrix } from "std/types/tensor.bv";
+let source: Matrix<Float32, 2, 3>;
+let result: Matrix<Float32, 2, 3>;
+let i: Int = 0;
+async node copy_cells [i < 6][i == 6] {
+    result[i] = source[i] * 2.0;
+    i = i + 1;
+    term;
+};"#;
+    let host = r#"import gpu: "./cells.abv";
+let source: Float32[6];
+let result: Float32[6];
+let session: Int = gpu.prepare();
+when gpu.upload_source(session, &source) != 0 { endprogram 2; };
+when gpu.execute(session) != 0 { endprogram 3; };
+when gpu.read_result(session, &result) != 0 { endprogram 4; };
+endprogram gpu.close(session);"#;
+    std::fs::write(dir.join("cells.abv"), device).unwrap();
+    std::fs::write(dir.join("host.bv"), host).unwrap();
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "cells.abv", "--out", "vk"]));
+    validate_spirv_if_available(&dir.join("vk/cells.spv"));
+    successful(run_in(
+        dir,
+        &["build", "cells.abv", "--backend", "ptx", "--out", "cuda"],
+    ));
+    for wrong in [
+        host.replace("source: Float32[6]", "source: Float32[3]"),
+        host.replace("result: Float32[6]", "result: Int[6]"),
+    ] {
+        std::fs::write(dir.join("bad.bv"), wrong).unwrap();
+        import_rejected(dir, "check", "bad.bv", "Ptr<Float[6]>");
+    }
+}
+
+#[test]
+#[ignore = "requires a resident Vulkan or CUDA device"]
+fn matrix_position_transform_runs_on_device() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(
+        dir.join("transform.abv"),
+        include_str!("../examples/gpu/transform/transform.abv"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("host.bv"),
+        include_str!("../examples/gpu/transform/host.bv"),
+    )
+    .unwrap();
+    let output = successful(run_in(dir, &["run", "host.bv", "--out", "native"]));
+    assert_eq!(output.lines().last(), Some("16"));
+}
+
+#[test]
+fn matrix_extents_must_fit_the_device_projection() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    // Exercise a user-defined shape, including depth and byte-size overflow.
+    let device = r#"type Grid<T, R, C, D> { spec Rows: R; spec Cols: C; spec Depth: D; };
+let input: Grid<Float32, 2, 3, 4>;
+let result: Float32[24];
+let i: Int = 0;
+async node copy_grid [i < 24][i == 24] {
+    result[i] = input[i] * 2.0;
+    i = i + 1;
+    term;
+};"#;
+    std::fs::write(dir.join("grid.abv"), device).unwrap();
+    successful(run_in(dir, &["build", "grid.abv", "--out", "vk"]));
+    validate_spirv_if_available(&dir.join("vk/grid.spv"));
+    let runner = std::fs::read_to_string(dir.join("vk/grid_runner.c")).unwrap();
+    assert!(runner.contains("\"input\", BRIEV_ABV_F32, 24,"));
+    for dims in ["0, 3, 4", "65536, 65536, 1", "32768, 32768, 1"] {
+        std::fs::write(dir.join("grid.abv"), device.replace("2, 3, 4", dims)).unwrap();
+        import_rejected(dir, "build", "grid.abv", "invalid GPU buffer dimensions");
+    }
+}

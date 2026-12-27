@@ -2634,17 +2634,10 @@ impl<'a> FnLowerer<'a> {
                     .max(1);
                 Ok(builder.scalar_storage_bytes(inner)? * elems)
             }
-            // 2026-09-14 (Matrix type plan): a shape-bearing Applied type's
-            // storage is elem(arg[0]) × rows × cols × depth.
-            Type::Applied(_, args) => {
-                if let Some((r, c, d)) = builder.matrix_shape(ty) {
-                    let elem =
-                        builder.scalar_storage_bytes(args.first().unwrap_or(&Type::int()))?;
-                    Ok(elem * (r as u32) * (c as u32) * (d as u32))
-                } else {
-                    builder.scalar_storage_bytes(ty)
-                }
-            }
+            Type::Applied(_, _) => match device_matrix(builder, ty)? {
+                Some(array) => Self::field_storage_bytes(builder, &array),
+                None => builder.scalar_storage_bytes(ty),
+            },
             other => builder.scalar_storage_bytes(other),
         }
     }
@@ -2683,7 +2676,7 @@ impl<'a> FnLowerer<'a> {
                     ..
                 } = stmt.as_ref()
                 {
-                    if matches!(ty, crate::ast::Type::Vector(..))
+                    if matches!(ty, Type::Vector(..) | Type::Applied(..))
                         && modifiers.iter().any(|m| m.name == "seq")
                     {
                         out.insert(name.clone());
@@ -2696,7 +2689,9 @@ impl<'a> FnLowerer<'a> {
 
     fn align_array_boundary(offset: u32, ty: &Type, align: bool) -> Result<u32, String> {
         if align && Self::is_vector_type(ty)? {
-            Ok(offset.next_multiple_of(16))
+            offset
+                .checked_next_multiple_of(16)
+                .ok_or_else(|| "GPU buffer alignment exceeds 32-bit offsets".to_string())
         } else {
             Ok(offset)
         }
@@ -2718,17 +2713,22 @@ impl<'a> FnLowerer<'a> {
             // (65576 % 16 == 8) made the fused attention's fill read
             // misaligned. vec4 (f32) arrays aligned before; f16 now too.
             // Layout-pinned (`seq let`) fields stay packed/sequential.
+            // LLVM descriptors may still carry source-level shape metadata.
+            let matrix = device_matrix(builder, &f.ty)?;
+            let storage = matrix.as_ref().unwrap_or(&f.ty);
             let align_array = !pinned.contains(&f.name);
-            offset = Self::align_array_boundary(offset, &f.ty, align_array)?;
+            offset = Self::align_array_boundary(offset, storage, align_array)?;
             offsets.push(offset);
-            offset += Self::field_storage_bytes(builder, &f.ty)?;
+            offset = offset
+                .checked_add(Self::field_storage_bytes(builder, storage)?)
+                .ok_or_else(|| format!("GPU buffer offset overflow at '{}'", f.name))?;
             // 2026-12-18 (#281): byte arrays may end off a word or 8-byte
             // boundary. Align the next field to the same 16-byte array
             // boundary used above so standard-layout scalars stay naturally
             // aligned and Vulkan copy spans remain word-sized. Padding is
             // device-projection only (host %State stays packed); layout-
             // pinned `seq` arrays keep their exact sequential offsets.
-            offset = Self::align_array_boundary(offset, &f.ty, align_array)?;
+            offset = Self::align_array_boundary(offset, storage, align_array)?;
         }
         // Phase 3 — buffer reuse: remap aliased fields to their target's
         // offset. The target was computed earlier (name-sorted order), so
@@ -3617,6 +3617,41 @@ impl<'a> FnLowerer<'a> {
 /// Free-function twin used by kernel.rs (avoids importing the impl path).
 pub fn field_name_of(e: &Expr) -> Option<&str> {
     FnLowerer::field_name_of(e)
+}
+
+/// Multi-index desugaring already computed the linear index. Use the same
+/// one-dimensional storage for the kernel, runner and typed host transfers.
+fn device_matrix(builder: &mut SpirvBuilder, ty: &Type) -> Result<Option<Type>, String> {
+    let (Type::Applied(_, args), Some((rows, cols, depth))) = (ty, builder.matrix_shape(ty)) else {
+        return Ok(None);
+    };
+    let element = args
+        .first()
+        .ok_or_else(|| format!("missing element type for {ty}"))?;
+    let width = builder.scalar_storage_bytes(element)?;
+    let count = rows
+        .checked_mul(cols)
+        .and_then(|n| n.checked_mul(depth))
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0 && n.checked_mul(width).is_some())
+        .ok_or_else(|| format!("invalid GPU buffer dimensions {rows} × {cols} × {depth} for {ty}"))?;
+    Ok(Some(Type::Vector(
+        Box::new(element.clone()),
+        vec![crate::ast::Dimension::Anonymous(count as usize)],
+    )))
+}
+
+pub(crate) fn device_fields(
+    items: &[crate::ast::TopLevel],
+    builder: &mut SpirvBuilder,
+) -> Result<Vec<StateField>, String> {
+    let mut fields = collect_state_fields(items);
+    for field in &mut fields {
+        if let Some(array) = device_matrix(builder, &field.ty)? {
+            field.ty = array;
+        }
+    }
+    Ok(fields)
 }
 
 // Re-export for kernel.rs collection pass.

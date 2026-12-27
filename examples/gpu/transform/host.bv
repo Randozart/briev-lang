@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import gpu: "./transform.abv";
+
+// Last column translates points. The bottom row also tests projective w.
+let matrix: Float32[16] = [
+    1.0, 0.5, -0.25, 1.0,
+    0.25, 2.0, 0.0, -0.5,
+    -1.0, 0.0, 0.5, 0.25,
+    0.0, 0.0, 0.5, 1.0
+];
+let positions: Float32[16] = [
+    0.5, 1.0, -0.25, 1.0,
+    1.0, -0.5, 0.0, 0.0,
+    0.0, 0.25, 0.5, 2.0,
+    -0.5, 0.0, 1.0, 1.0
+];
+// All products and partial sums are exact binary fractions in this fixture.
+let expected: Float32[16] = [
+    2.0625, 1.625, -0.375, 0.875,
+    0.75, -0.75, -1.0, 0.0,
+    2.0, -0.5, 0.75, 2.25,
+    0.25, -0.625, 1.25, 1.5
+];
+let result: Float32[16];
+let session: Int = gpu.prepare();
+when session <= 0 { endprogram 1; };
+when gpu.upload_matrix(session, &matrix) != 0 { endprogram 2; };
+when gpu.upload_positions(session, &positions) != 0 { endprogram 3; };
+when gpu.execute(session) != 0 { endprogram 4; };
+when gpu.read_result(session, &result) != 0 { endprogram 5; };
+when gpu.close(session) != 0 { endprogram 6; };
+foreach k in 0..16 {
+    when result[k] != expected[k] { endprogram 7; };
+};
+endprogram Print#(16);

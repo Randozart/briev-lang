@@ -1,3 +1,12 @@
+## 2026-12-27 — Matrix state in accelerated modules
+
+A 4×4 Float32 matrix produced scalar SPIR-V storage with indexed access,
+an invalid OpAccessChain, a four-element runner descriptor and no host
+upload method. The device layout now projects shape metadata to the same
+fixed array for kernel storage and runner ports. Regression cases in
+[ABV runner parity](tests/abv_runner_parity.rs) check a rectangular buffer
+and the [position transform](examples/gpu/transform/transform.abv).
+
 ## 2026-12-27 — Nightly optimization linkage and AST opt-out failures
 
 [Run 52099573920](https://github.com/Randozart/briev-lang/actions/runs/52099573920)
