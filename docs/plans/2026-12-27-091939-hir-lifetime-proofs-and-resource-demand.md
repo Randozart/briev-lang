@@ -181,3 +181,26 @@ These are implementation comparisons inspected during research. No external comp
 ## Results and change history
 
 - 2026-12-27T09:19:39+01:00 — Plan created from the two investigations. The tables above are baseline evidence. Implementation, controlled comparisons and integrated qualification remain pending. Preserve this record and link subsequent dated decisions and results.
+
+### 2026-12-27 implementation and verification
+
+The first two integration regressions failed on the old lifetime logic,
+with both allocations of a pointer choice and the repeated site using
+plain allocation. The initial corrected build passed those regressions
+and the existing recursive list control. The implementation then
+connected lifetime analysis to the post-release-insertion fact layer
+and added tests for missing identity, conditional origins and transfer
+exhaustion. The transfer limit is 32,768 expression or statement visits
+per callable per round. It is a conservative ceiling for optional
+analysis and can be revisited with precision and work measurements.
+
+Agnes 3.0 Flash supplied a resource-gate proposal and positive test cases.
+Integration kept gate inputs separate and uses a single lazy map per
+gate. GLM 4.7 Flash reviewed the repeated-site approach after a narrower
+retry. The branch and loop transfers were checked against the local HIR.
+
+Final commands include the quick gate, complementary conformance
+selection, build, changed-directory Praetor checks, focused lifetime and
+gate tests, native allocation probes and the fresh AssemBLOCK Chromium
+qualification. Store logs and outputs under the private run directory
+named by the completion report.

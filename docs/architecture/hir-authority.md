@@ -137,3 +137,37 @@ fixture per row and demonstrate the corresponding negative control.
 Next measure reached branches and refusal reasons. Keep user-visible
 syntax provenance distinct from places where an AST projection must
 rediscover types, regions or effects.
+
+### Demand for interprocedural resource summaries
+
+The concurrency gate requests the complete effect map on the first pair
+whose sampled preconditions may overlap. The thread gate requests its
+own map after pin validation and effective placement find reactive work
+on distinct workers. Effective worker zero includes unpinned and
+explicit-any nodes. Each map belongs to its own phase inputs, including
+the arena set after allocation placement. The thread gate still checks
+live guard reads and ordered sampling independently.
+
+The AssemBLOCK profile on 2026-12-26 measured both full region walks
+with zero consumer pairs. To compare with eager analysis, call the
+supplied-map entry points on identical phase inputs and compare all
+diagnostics and placements. The regression tests pair an unused
+supplier that panics with positive supplier counts for real pairs.
+
+### Allocation lifetime certificates
+
+The allocation lifetime pass runs after release insertion and creation of
+the revision-bound fact layer. It consumes declaration identities for
+reads and writes and resolved callable IDs for summaries. It derives
+path-specific pointer origins and release obligations from the body
+transfers. An allocation expression identifies a site. Each execution
+can create an object with its own obligation.
+
+At a join, every potentially live or escaped object remains represented.
+A pointer can discharge an allocation only when the incoming paths owing
+that object agree that the pointer denotes it. Null refinement and field
+coverage require an exact origin. Re-executing a site with an outstanding
+instance invalidates record elision for that site. Unsupported operations
+and transfer exhaustion prevent publication of affected optional facts.
+The region runtime continues to track those allocations. Required
+ownership and resource checks run independently.

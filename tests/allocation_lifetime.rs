@@ -103,3 +103,56 @@ fn linked_list_nodes_use_one_malloc_and_still_release() {
     let release = function_body(&ir, "release_nodes");
     assert!(release.contains("@__briev_region_free"), "{release}");
 }
+
+#[test]
+fn matching_a_pointer_keeps_records_for_unselected_allocations() {
+    let ir = compile_ir(
+        "defn choose(flag: Bool) -> Void {
+            let a: Ptr = Malloc#(4096);
+            let b: Ptr = Malloc#(4096);
+            let selected: Ptr = match flag { true => a, _ => b, };
+            Free#(selected);
+            term;
+         };
+         node start [beginprogram][true] {
+            choose(get_env_int!(\"BOUND\") == 0); endprogram;
+         };",
+    );
+    let body = function_body(&ir, "choose");
+    assert_eq!(
+        body.matches("call ptr @__briev_region_malloc(").count(),
+        2,
+        "{body}"
+    );
+    assert_eq!(
+        body.matches("call void @__briev_region_free(").count(),
+        1,
+        "{body}"
+    );
+}
+
+#[test]
+fn freeing_the_last_loop_instance_keeps_the_allocation_record() {
+    let ir = compile_ir(
+        "defn work(n: Int) -> Void {
+            let selected: Ptr = 0 as Ptr;
+            foreach i in 0..n { selected = Malloc#(4096); };
+            Free#(selected);
+            term;
+         };
+         node start [beginprogram][true] {
+            work(get_env_int!(\"BOUND\")); endprogram;
+         };",
+    );
+    let body = function_body(&ir, "work");
+    assert_eq!(
+        body.matches("call ptr @__briev_region_malloc(").count(),
+        1,
+        "{body}"
+    );
+    assert_eq!(
+        body.matches("call void @__briev_region_free(").count(),
+        1,
+        "{body}"
+    );
+}

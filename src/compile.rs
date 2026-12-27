@@ -1809,9 +1809,9 @@ fn analyze_allocation_and_threads(
 ) -> Result<AllocationThreadFacts, String> {
     let (alloc_strategies, needs_arena) =
         briev_compiler::analysis::allocation::analyze_allocations(items);
-    let resources =
-        briev_compiler::analysis::resource_effects::analyze_resource_effects(items, &needs_arena);
-    let gate = briev_compiler::analysis::thread_plan::run_thread_gate(items, &resources);
+    let gate = briev_compiler::analysis::thread_plan::run_thread_gate_with(items, || {
+        briev_compiler::analysis::resource_effects::analyze_resource_effects(items, &needs_arena)
+    });
     if !gate.errors.is_empty() {
         if opts.explain_thread {
             eprintln!("thread: worker gate rejected the program");

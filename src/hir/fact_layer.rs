@@ -1693,6 +1693,12 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             return;
         };
         if let Some(key) = self.state.lookup(name) {
+            if let Some(version) = self.current_version(&key) {
+                self.layer
+                    .value_versions
+                    .expression_uses
+                    .insert(lhs.id, version);
+            }
             match &key {
                 HirValueKey::Global { .. } => {
                     self.state.effect.writes.insert(MemoryAccess::Global {
@@ -1718,6 +1724,13 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             return;
         }
         if let Some(declaration) = self.semantics.globals.get(name).copied() {
+            self.layer.value_versions.expression_uses.insert(
+                lhs.id,
+                ValueVersion {
+                    value: HirValueKey::Global { declaration },
+                    generation: 0,
+                },
+            );
             self.state
                 .effect
                 .writes

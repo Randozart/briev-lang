@@ -10,9 +10,11 @@
 
 use super::expr::{HirExpr, HirExprKind, HirLiteral};
 use super::expr_walk::{walk_expr_pub, walk_stmts};
-use super::ids::NodeId;
+use super::fact_layer::{CallTarget, HirFactLayer};
+use super::ids::{DefId, NodeId};
+use super::ownership::HirValueKey;
 use super::program::{HirCallable, HirProgram};
-use super::stmt::{HirStmt, HirStmtKind, StorageKind};
+use super::stmt::{HirStmt, HirStmtKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Allocation sites proven explicitly reclaimed on every path.
@@ -56,12 +58,74 @@ impl Val {
     }
 }
 
+/// A pointer can cover an obligation conditionally on that object still
+/// being live. Only an exact origin also licenses null refinement or use
+/// of a callee's field summary.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Origins {
+    possible: BTreeSet<Val>,
+    covered: BTreeSet<Val>,
+    exact: Option<Val>,
+}
+
+impl Origins {
+    fn exact(token: Val) -> Self {
+        Self {
+            possible: BTreeSet::from([token.clone()]),
+            covered: BTreeSet::from([token.clone()]),
+            exact: Some(token),
+        }
+    }
+
+    fn join<'a>(inputs: impl Iterator<Item = (&'a State, Option<&'a Self>)> + Clone) -> Self {
+        let exact = inputs
+            .clone()
+            .next()
+            .and_then(|(_, origins)| origins?.exact.as_ref());
+        let exact = exact
+            .filter(|token| {
+                inputs
+                    .clone()
+                    .all(|(_, origins)| origins.and_then(|o| o.exact.as_ref()) == Some(*token))
+            })
+            .cloned();
+        let possible = inputs
+            .clone()
+            .filter_map(|(_, origins)| origins)
+            .flat_map(|origins| origins.possible.iter().cloned())
+            .collect::<BTreeSet<_>>();
+        let covered = possible
+            .iter()
+            .filter(|token| {
+                inputs.clone().all(|(state, origins)| {
+                    !state.live.contains(*token)
+                        || origins.is_some_and(|origins| origins.covered.contains(*token))
+                })
+            })
+            .cloned()
+            .collect();
+        Self {
+            possible,
+            covered,
+            exact,
+        }
+    }
+
+    fn forget_instance(&mut self, token: &Val) {
+        self.possible.remove(token);
+        self.covered.remove(token);
+        if self.exact.as_ref() == Some(token) {
+            self.exact = None;
+        }
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 struct State {
-    env: BTreeMap<String, BTreeSet<Val>>,
+    env: BTreeMap<HirValueKey, Origins>,
     live: BTreeSet<Val>,
     nulled: BTreeSet<Val>,
-    heap: BTreeMap<Val, BTreeMap<String, BTreeSet<Val>>>,
+    heap: BTreeMap<Val, BTreeMap<String, Origins>>,
     direct_covered: BTreeMap<Val, BTreeSet<String>>,
     recursive_covered: BTreeMap<Val, BTreeSet<String>>,
     escaped: BTreeSet<Val>,
@@ -84,7 +148,7 @@ impl ParamSummary {
     }
 }
 
-type SummaryMap = BTreeMap<String, Vec<ParamSummary>>;
+type SummaryMap = BTreeMap<DefId, Vec<ParamSummary>>;
 
 struct Outcome {
     params: usize,
@@ -94,8 +158,14 @@ struct Outcome {
     direct: Vec<BTreeSet<String>>,
     recursive: Vec<BTreeSet<String>>,
     failed: BTreeSet<Val>,
+    visited_sites: BTreeSet<u32>,
     inconclusive: bool,
 }
+
+// A structured join keeps a single continuing state. Bound transfer work
+// separately for nested loops and recursive field projections. Exhaustion
+// removes this callable's optional summary and keeps its records.
+const MAX_TRANSFERS_PER_CALLABLE: usize = 32_768;
 
 impl Outcome {
     fn new(params: usize, all_fields: BTreeSet<String>) -> Self {
@@ -107,6 +177,7 @@ impl Outcome {
             all_fields,
             any_terminal: false,
             failed: BTreeSet::new(),
+            visited_sites: BTreeSet::new(),
             inconclusive: false,
         }
     }
@@ -138,7 +209,7 @@ impl Outcome {
     fn summaries(&self) -> Vec<ParamSummary> {
         (0..self.params)
             .map(|index| ParamSummary {
-                self_reclaimed: self.self_ok[index],
+                self_reclaimed: self.any_terminal && self.self_ok[index],
                 direct_fields: self.direct[index].clone(),
                 recursive_fields: self.recursive[index].clone(),
             })
@@ -163,9 +234,9 @@ fn coverage(
     map.get(token).cloned().unwrap_or_default()
 }
 
-fn join_states(states: Vec<State>, all_fields: &BTreeSet<String>) -> State {
-    if states.is_empty() {
-        return State::default();
+fn join_states(mut states: Vec<State>, all_fields: &BTreeSet<String>) -> State {
+    if states.len() < 2 {
+        return states.pop().unwrap_or_default();
     }
     let mut joined = State {
         nulled: states[0].nulled.clone(),
@@ -177,33 +248,47 @@ fn join_states(states: Vec<State>, all_fields: &BTreeSet<String>) -> State {
     for state in &states {
         merge_state(&mut joined, state);
     }
+    for name in states
+        .iter()
+        .flat_map(|state| state.env.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let origins = Origins::join(states.iter().map(|state| (state, state.env.get(name))));
+        joined.env.insert(name.clone(), origins);
+    }
+    join_heap(&states, &mut joined);
     joined.direct_covered = join_coverage(&states, all_fields, false);
     joined.recursive_covered = join_coverage(&states, all_fields, true);
     joined
 }
 
 fn merge_state(joined: &mut State, state: &State) {
-    for (name, tokens) in &state.env {
-        joined
-            .env
-            .entry(name.clone())
-            .or_default()
-            .extend(tokens.iter().cloned());
-    }
     joined.live.extend(state.live.iter().cloned());
     joined.escaped.extend(state.escaped.iter().cloned());
-    for (token, fields) in &state.heap {
-        merge_heap(joined, token, fields);
-    }
 }
 
-fn merge_heap(joined: &mut State, token: &Val, fields: &BTreeMap<String, BTreeSet<Val>>) {
-    let target = joined.heap.entry(token.clone()).or_default();
-    for (field, contents) in fields {
-        target
-            .entry(field.clone())
+fn join_heap(states: &[State], joined: &mut State) {
+    let places: BTreeSet<_> = states
+        .iter()
+        .flat_map(|state| {
+            state
+                .heap
+                .iter()
+                .flat_map(|(owner, fields)| fields.keys().map(move |field| (owner, field)))
+        })
+        .collect();
+    for (owner, field) in places {
+        let origins = Origins::join(states.iter().map(|state| {
+            (
+                state,
+                state.heap.get(owner).and_then(|fields| fields.get(field)),
+            )
+        }));
+        joined
+            .heap
+            .entry(owner.clone())
             .or_default()
-            .extend(contents.iter().cloned());
+            .insert(field.clone(), origins);
     }
 }
 
@@ -256,35 +341,47 @@ fn common_coverage(
 struct Analyzer<'a> {
     summaries: &'a SummaryMap,
     all_fields: &'a BTreeSet<String>,
-    globals: &'a BTreeSet<String>,
+    facts: &'a HirFactLayer,
     outcome: Outcome,
+    transfers_left: usize,
 }
 
 impl<'a> Analyzer<'a> {
     fn new(
         summaries: &'a SummaryMap,
         all_fields: &'a BTreeSet<String>,
-        globals: &'a BTreeSet<String>,
+        facts: &'a HirFactLayer,
         params: usize,
     ) -> Self {
         Self {
             summaries,
             all_fields,
-            globals,
+            facts,
             outcome: Outcome::new(params, all_fields.clone()),
+            transfers_left: MAX_TRANSFERS_PER_CALLABLE,
         }
     }
 
-    fn analyze_callable(
-        &mut self,
-        callable: &HirCallable,
-    ) -> (Vec<ParamSummary>, BTreeSet<Val>, bool) {
+    fn admit_transfer(&mut self) -> bool {
+        if self.transfers_left == 0 {
+            self.outcome.inconclusive = true;
+            return false;
+        }
+        self.transfers_left -= 1;
+        true
+    }
+
+    fn analyze_callable(&mut self, callable: &HirCallable) {
         let mut state = State::default();
-        for (index, param) in callable.params.iter().enumerate() {
+        for index in 0..callable.params.len() {
             let token = Val::Param(index);
-            state
-                .env
-                .insert(param.name.clone(), BTreeSet::from([token.clone()]));
+            state.env.insert(
+                HirValueKey::Param {
+                    callable: callable.id,
+                    index: index as u32,
+                },
+                Origins::exact(token.clone()),
+            );
             state.live.insert(token);
         }
         let mut breaks = Vec::new();
@@ -301,11 +398,6 @@ impl<'a> Analyzer<'a> {
             // trap/endprogram. Absent one, the proof is incomplete.
             self.outcome.inconclusive = true;
         }
-        (
-            self.outcome.summaries(),
-            self.outcome.failed.clone(),
-            self.outcome.inconclusive,
-        )
     }
 
     fn stmts(
@@ -316,7 +408,7 @@ impl<'a> Analyzer<'a> {
     ) -> Vec<State> {
         let mut current = states;
         for statement in statements {
-            if current.is_empty() {
+            if current.is_empty() || self.outcome.inconclusive {
                 break;
             }
             current = self.statement(current, statement, breaks);
@@ -343,6 +435,9 @@ impl<'a> Analyzer<'a> {
         statement: &HirStmt,
         breaks: &mut Vec<State>,
     ) -> Vec<State> {
+        if !self.admit_transfer() {
+            return Vec::new();
+        }
         if let Some(out) = self.step_binding_statement(state.clone(), statement, breaks) {
             return out;
         }
@@ -366,8 +461,17 @@ impl<'a> Analyzer<'a> {
         breaks: &mut Vec<State>,
     ) -> Option<Vec<State>> {
         match &statement.kind {
-            HirStmtKind::Let { name, expr, .. } => {
-                Some(self.step_let(state, name, expr.as_ref(), breaks))
+            HirStmtKind::Let { names, expr, .. } => {
+                let binding = HirValueKey::Let {
+                    statement: statement.id,
+                    binding: 0,
+                };
+                Some(self.step_let(
+                    state,
+                    (names.len() <= 1).then_some(binding),
+                    expr.as_ref(),
+                    breaks,
+                ))
             }
             HirStmtKind::Assign(target, value) => Some(
                 self.assign(state, target, value, breaks)
@@ -377,12 +481,18 @@ impl<'a> Analyzer<'a> {
             HirStmtKind::ArrowAssign { target, value, .. } => {
                 Some(self.step_arrow_assign(state, target.as_ref(), value, breaks))
             }
-            HirStmtKind::LetInsert { name, expr, .. } => {
+            HirStmtKind::LetInsert { expr, .. } => {
                 let result = self.expr(&mut state, expr, breaks);
                 if !result.continues {
                     return Some(Vec::new());
                 }
-                state.env.insert(name.clone(), result.tokens);
+                state.env.insert(
+                    HirValueKey::Let {
+                        statement: statement.id,
+                        binding: 0,
+                    },
+                    result.tokens,
+                );
                 Some(vec![state])
             }
             HirStmtKind::TrgBinding { instance, .. } => {
@@ -401,19 +511,22 @@ impl<'a> Analyzer<'a> {
     fn step_let(
         &mut self,
         mut state: State,
-        name: &str,
+        binding: Option<HirValueKey>,
         expr: Option<&HirExpr>,
         breaks: &mut Vec<State>,
     ) -> Vec<State> {
         let Some(expr) = expr else {
-            state.env.insert(name.to_string(), BTreeSet::new());
             return vec![state];
         };
         let result = self.expr(&mut state, expr, breaks);
         if !result.continues {
             return Vec::new();
         }
-        state.env.insert(name.to_string(), result.tokens);
+        if let Some(binding) = binding {
+            state.env.insert(binding, result.tokens);
+        } else {
+            self.escape_all(&mut state, &result.tokens.possible);
+        }
         vec![state]
     }
 
@@ -429,7 +542,7 @@ impl<'a> Analyzer<'a> {
             return Vec::new();
         }
         let Some(target) = target else {
-            self.escape_all(&mut state, &rhs.tokens);
+            self.escape_all(&mut state, &rhs.tokens.possible);
             return vec![state];
         };
         let Some(lvalue) = self.lvalue(&mut state, target, breaks) else {
@@ -467,10 +580,14 @@ impl<'a> Analyzer<'a> {
             HirStmtKind::Guarded(condition, body) => {
                 Some(self.step_guarded(state, condition, body, breaks))
             }
-            HirStmtKind::Block(body)
-            | HirStmtKind::SyncBlock(body)
-            | HirStmtKind::Mutex(body)
-            | HirStmtKind::Defer(body) => Some(self.stmts(vec![state], body, breaks)),
+            HirStmtKind::Block(body) | HirStmtKind::SyncBlock(body) | HirStmtKind::Mutex(body) => {
+                Some(self.stmts(vec![state], body, breaks))
+            }
+            HirStmtKind::Defer(_) => {
+                // Cleanup runs at exit and can observe later bindings.
+                self.outcome.inconclusive = true;
+                Some(vec![state])
+            }
             HirStmtKind::Foreach { list, body, .. } => {
                 let mut state = state;
                 let result = self.expr(&mut state, list, breaks);
@@ -503,7 +620,7 @@ impl<'a> Analyzer<'a> {
         };
         let mut out = self.stmts(vec![then_state], body, breaks);
         out.push(else_state);
-        out
+        self.join(out).into_iter().collect()
     }
 
     fn step_match_statement(
@@ -554,8 +671,9 @@ impl<'a> Analyzer<'a> {
                 self.eval_optional(&mut state, value.as_ref(), breaks);
                 Some(Vec::new())
             }
-            HirStmtKind::TempTransfer { expr, releases, .. } => {
-                Some(self.step_temp_transfer(state, expr, releases, breaks))
+            HirStmtKind::TempTransfer { expr, .. } => {
+                self.eval_optional(&mut state, Some(expr), breaks);
+                Some(Vec::new())
             }
             _ => None,
         }
@@ -572,26 +690,9 @@ impl<'a> Analyzer<'a> {
             if !result.continues {
                 return;
             }
+            self.escape_all(state, &result.tokens.possible);
         }
         self.outcome.terminal(state);
-    }
-
-    fn step_temp_transfer(
-        &mut self,
-        mut state: State,
-        expr: &HirExpr,
-        releases: &[(StorageKind, String)],
-        breaks: &mut Vec<State>,
-    ) -> Vec<State> {
-        let result = self.expr(&mut state, expr, breaks);
-        if !result.continues {
-            return Vec::new();
-        }
-        for (_, name) in releases {
-            self.reclaim_named(&mut state, name);
-        }
-        self.outcome.terminal(&state);
-        Vec::new()
     }
 
     fn step_effect_statement(
@@ -612,10 +713,13 @@ impl<'a> Analyzer<'a> {
                     Vec::new()
                 })
             }
-            HirStmtKind::FreeHint(name) => Some(self.step_free_hint(state, name)),
-            HirStmtKind::KeepHint(name) => Some(self.step_keep_hint(state, name)),
-            HirStmtKind::ReleaseOwned { storage, name } => {
-                Some(self.step_release_owned(state, *storage, name))
+            // These statements have no identifier expression in the fact
+            // layer. None licenses eliding a raw allocation record.
+            HirStmtKind::FreeHint(_) | HirStmtKind::ReleaseOwned { .. } => Some(vec![state]),
+            HirStmtKind::KeepHint(_) => {
+                let live = state.live.clone();
+                self.escape_all(&mut state, &live);
+                Some(vec![state])
             }
             HirStmtKind::MetadataAssignment(..)
             | HirStmtKind::InlineDefn(_)
@@ -628,65 +732,23 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn step_free_hint(&mut self, mut state: State, name: &str) -> Vec<State> {
-        self.reclaim_named(&mut state, name);
-        vec![state]
-    }
-
-    fn step_keep_hint(&mut self, mut state: State, name: &str) -> Vec<State> {
-        let tokens = state.env.get(name).cloned().unwrap_or_default();
-        for token in tokens {
-            self.escape_reachable(&mut state, &token);
-        }
-        vec![state]
-    }
-
-    fn step_release_owned(
-        &mut self,
-        mut state: State,
-        storage: StorageKind,
-        name: &str,
-    ) -> Vec<State> {
-        let tokens = state.env.get(name).cloned().unwrap_or_default();
-        for token in tokens {
-            match storage {
-                StorageKind::Str => self.reclaim(&mut state, &token),
-                StorageKind::Coll => self.escape_reachable(&mut state, &token),
-            }
-        }
-        vec![state]
-    }
-
-    fn reclaim_named(&self, state: &mut State, name: &str) {
-        let tokens = state.env.get(name).cloned().unwrap_or_default();
-        for token in tokens {
-            self.reclaim(state, &token);
-        }
-    }
-
     fn foreach(&mut self, state: State, body: &[HirStmt]) -> Vec<State> {
         let entry = state;
-        let mut current = vec![entry.clone()];
-        let mut converged = false;
+        let mut current = entry.clone();
+        let mut exits = Vec::new();
         for _ in 0..64 {
-            let mut iter_breaks = Vec::new();
-            let body_out = self.stmts(current.clone(), body, &mut iter_breaks);
-            let mut joined_inputs = Vec::with_capacity(1 + body_out.len() + iter_breaks.len());
-            joined_inputs.push(entry.clone());
-            joined_inputs.extend(body_out);
-            joined_inputs.extend(iter_breaks);
-            let joined = self.join(joined_inputs).unwrap_or_else(State::default);
-            if current.len() == 1 && current[0] == joined {
-                converged = true;
-                current = vec![joined];
-                break;
+            let body_out = self.stmts(vec![current.clone()], body, &mut exits);
+            let mut backedges = vec![entry.clone()];
+            backedges.extend(body_out);
+            let joined = join_states(backedges, self.all_fields);
+            if current == joined {
+                exits.push(joined);
+                return self.join(exits).into_iter().collect();
             }
-            current = vec![joined];
+            current = joined;
         }
-        if !converged {
-            self.outcome.inconclusive = true;
-        }
-        current
+        self.outcome.inconclusive = true;
+        vec![current]
     }
 
     fn assign(
@@ -704,48 +766,34 @@ impl<'a> Analyzer<'a> {
         Some(self.assign_rhs(state, lvalue, rhs.tokens))
     }
 
-    fn assign_rhs(&mut self, mut state: State, lvalue: LValue, tokens: BTreeSet<Val>) -> State {
+    fn assign_rhs(&mut self, mut state: State, lvalue: LValue, tokens: Origins) -> State {
         match lvalue {
             LValue::Local(name) => {
                 state.env.insert(name, tokens);
-                state
             }
-            LValue::External => {
-                self.escape_all(&mut state, &tokens);
-                state
-            }
+            LValue::External => self.escape_all(&mut state, &tokens.possible),
             LValue::Memory { bases, field } => {
-                let Some(field) = field else {
-                    self.escape_all(&mut state, &tokens);
-                    return state;
-                };
-                if bases.is_empty() || bases.iter().any(|base| !matches!(base, Val::Alloc(_))) {
-                    self.escape_all(&mut state, &tokens);
-                    for base in bases {
-                        if let Val::Alloc(_) = base {
-                            state
-                                .heap
-                                .entry(base)
-                                .or_default()
-                                .entry(field.clone())
-                                .or_default()
-                                .extend(tokens.iter().cloned());
-                        }
-                    }
-                    return state;
-                }
-                for base in bases {
-                    state
-                        .heap
-                        .entry(base)
-                        .or_default()
-                        .entry(field.clone())
-                        .or_default()
-                        .extend(tokens.iter().cloned());
-                }
-                state
+                self.store_field(&mut state, bases, field, tokens);
             }
         }
+        state
+    }
+
+    fn store_field(
+        &self,
+        state: &mut State,
+        bases: Origins,
+        field: Option<String>,
+        tokens: Origins,
+    ) {
+        if let (Some(base @ Val::Alloc(_)), Some(field)) = (bases.exact, field) {
+            if !state.escaped.contains(&base) {
+                state.heap.entry(base).or_default().insert(field, tokens);
+                return;
+            }
+        }
+        self.escape_all(state, &tokens.possible);
+        self.escape_all(state, &bases.possible);
     }
 
     fn lvalue(
@@ -755,10 +803,13 @@ impl<'a> Analyzer<'a> {
         breaks: &mut Vec<State>,
     ) -> Option<LValue> {
         match &expr.kind {
-            HirExprKind::Identifier(name) => Some(if state.env.contains_key(name) {
-                LValue::Local(name.clone())
-            } else {
-                LValue::External
+            HirExprKind::Identifier(_) => Some(match self.binding(expr.id) {
+                Some(HirValueKey::Global { .. }) => LValue::External,
+                Some(key) => LValue::Local(key.clone()),
+                None => {
+                    self.outcome.inconclusive = true;
+                    LValue::External
+                }
             }),
             HirExprKind::Index(base, index) => {
                 let base_result = self.expr(state, base, breaks);
@@ -795,6 +846,58 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    fn binding(&self, id: NodeId) -> Option<&HirValueKey> {
+        self.facts
+            .value_versions
+            .expression_uses
+            .get(&id)
+            .map(|version| &version.value)
+    }
+
+    fn origins(&self, state: &State, id: NodeId) -> Origins {
+        self.binding(id)
+            .and_then(|key| state.env.get(key))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn transparent_origin(&self, state: &State, expr: &HirExpr) -> Option<Val> {
+        match &expr.kind {
+            HirExprKind::Identifier(_) => self.origins(state, expr.id).exact,
+            HirExprKind::Cast { inner, to, via } if cast_preserves_origin(to, via.as_deref()) => {
+                self.transparent_origin(state, inner)
+            }
+            HirExprKind::Consume(inner) => self.transparent_origin(state, inner),
+            _ => None,
+        }
+    }
+
+    fn null_test_tokens(
+        &self,
+        state: &State,
+        condition: &HirExpr,
+    ) -> (BTreeSet<Val>, BTreeSet<Val>) {
+        let HirExprKind::Binary { op, left, right } = &condition.kind else {
+            return (BTreeSet::new(), BTreeSet::new());
+        };
+        let (is_eq, operand) = match op {
+            crate::ast::BinaryOpKind::Eq if is_zero(right) => (true, left.as_ref()),
+            crate::ast::BinaryOpKind::Eq if is_zero(left) => (true, right.as_ref()),
+            crate::ast::BinaryOpKind::Neq if is_zero(right) => (false, left.as_ref()),
+            crate::ast::BinaryOpKind::Neq if is_zero(left) => (false, right.as_ref()),
+            _ => return (BTreeSet::new(), BTreeSet::new()),
+        };
+        let tokens = self
+            .transparent_origin(state, operand)
+            .into_iter()
+            .collect();
+        if is_eq {
+            (tokens, BTreeSet::new())
+        } else {
+            (BTreeSet::new(), tokens)
+        }
+    }
+
     fn branch(
         &mut self,
         mut state: State,
@@ -805,7 +908,7 @@ impl<'a> Analyzer<'a> {
         if !tested.continues {
             return None;
         }
-        let (then_null, else_null) = null_test_tokens(&state, condition);
+        let (then_null, else_null) = self.null_test_tokens(&state, condition);
         let mut then_state = state.clone();
         let mut else_state = state;
         for token in then_null {
@@ -821,6 +924,14 @@ impl<'a> Analyzer<'a> {
         state.live.remove(token);
         state.nulled.insert(token.clone());
         state.live.retain(|value| !is_field_of(value, token));
+    }
+
+    fn reclaim_origins(&self, state: &mut State, origins: &Origins) {
+        for token in &origins.covered {
+            if matches!(token, Val::Alloc(_)) || origins.exact.as_ref() == Some(token) {
+                self.reclaim(state, token);
+            }
+        }
     }
 
     fn reclaim(&self, state: &mut State, token: &Val) {
@@ -863,6 +974,9 @@ impl<'a> Analyzer<'a> {
     }
 
     fn expr(&mut self, state: &mut State, expr: &HirExpr, breaks: &mut Vec<State>) -> ExprResult {
+        if !self.admit_transfer() {
+            return ExprResult::diverge();
+        }
         use HirExprKind as K;
         match &expr.kind {
             K::Literal(_)
@@ -901,9 +1015,8 @@ impl<'a> Analyzer<'a> {
     fn expr_leaf(&mut self, state: &mut State, expr: &HirExpr) -> ExprResult {
         use HirExprKind as K;
         match &expr.kind {
-            K::Identifier(name) => {
-                ExprResult::continues(state.env.get(name).cloned().unwrap_or_default())
-            }
+            K::Identifier(_) => ExprResult::continues(self.origins(state, expr.id)),
+
             K::Literal(_)
             | K::Wildcard
             | K::UnitLiteral { .. }
@@ -928,7 +1041,24 @@ impl<'a> Analyzer<'a> {
     ) -> ExprResult {
         use HirExprKind as K;
         match &expr.kind {
-            K::Cast { inner, .. } | K::Consume(inner) => self.expr(state, inner, breaks),
+            K::Cast { inner, to, via } => {
+                let value = self.expr(state, inner, breaks);
+                if cast_preserves_origin(to, via.as_deref()) {
+                    value
+                } else {
+                    self.escape_all(state, &value.tokens.possible);
+                    ExprResult {
+                        tokens: Origins::default(),
+                        ..value
+                    }
+                }
+            }
+            K::Consume(inner) => self.expr(state, inner, breaks),
+            K::Binary {
+                op: crate::ast::BinaryOpKind::And | crate::ast::BinaryOpKind::Or,
+                left,
+                right,
+            } => self.eval_short_circuit(state, left, right, breaks),
             K::Binary { left, right, .. } | K::Within(left, right) => {
                 self.eval_pair(state, left, right, breaks)
             }
@@ -938,8 +1068,18 @@ impl<'a> Analyzer<'a> {
             }
             | K::IsType { inner, .. }
             | K::Deref(inner)
-            | K::AddrOf(inner)
             | K::Await(inner) => self.eval_discard(state, inner, breaks),
+            K::AddrOf(inner) => {
+                let value = self.expr(state, inner, breaks);
+                self.escape_all(state, &value.tokens.possible);
+                if let Some(key) = self.binding(inner.id) {
+                    state.env.remove(key);
+                }
+                ExprResult {
+                    tokens: Origins::default(),
+                    ..value
+                }
+            }
             K::Index(base, index) => self.eval_index(state, base, index, breaks),
             _ => self.unhandled_expr(),
         }
@@ -956,6 +1096,23 @@ impl<'a> Analyzer<'a> {
         } else {
             ExprResult::diverge()
         }
+    }
+
+    fn eval_short_circuit(
+        &mut self,
+        state: &mut State,
+        left: &HirExpr,
+        right: &HirExpr,
+        breaks: &mut Vec<State>,
+    ) -> ExprResult {
+        if !self.expr(state, left, breaks).continues {
+            return ExprResult::diverge();
+        }
+        let mut taken = state.clone();
+        if self.expr(&mut taken, right, breaks).continues {
+            *state = join_states(vec![state.clone(), taken], self.all_fields);
+        }
+        ExprResult::continue_empty()
     }
 
     fn eval_pair(
@@ -1038,7 +1195,7 @@ impl<'a> Analyzer<'a> {
         if !result.continues {
             return ExprResult::diverge();
         }
-        self.escape_all(state, &result.tokens);
+        self.escape_all(state, &result.tokens.possible);
         ExprResult::continue_empty()
     }
 
@@ -1136,7 +1293,7 @@ impl<'a> Analyzer<'a> {
             if !result.continues {
                 return None;
             }
-            tokens.extend(result.tokens);
+            tokens.extend(result.tokens.possible);
         }
         Some(tokens)
     }
@@ -1154,34 +1311,29 @@ impl<'a> Analyzer<'a> {
         if !scr.continues {
             return ExprResult::diverge();
         }
-        let (mut states, tokens, covered) = self.match_expr_arms(state, arms, &scr.tokens, breaks);
+        let (mut branches, covered) = self.match_expr_arms(state, arms, &scr.tokens, breaks);
         if !covered {
-            states.push(state.clone());
+            branches.push((state.clone(), ExprResult::continue_empty()));
         }
-        let Some(joined) = self.join(states) else {
-            return ExprResult::diverge();
-        };
-        *state = joined;
-        ExprResult::continues(tokens)
+        self.join_expression(state, branches)
     }
 
     fn match_expr_arms(
         &mut self,
         state: &State,
         arms: &[super::expr::HirMatchArm],
-        scrutinee_tokens: &BTreeSet<Val>,
+        scrutinee_tokens: &Origins,
         breaks: &mut Vec<State>,
-    ) -> (Vec<State>, BTreeSet<Val>, bool) {
-        let mut states = Vec::new();
-        let mut tokens = BTreeSet::new();
+    ) -> (Vec<(State, ExprResult)>, bool) {
+        let mut branches = Vec::new();
         let mut covered = false;
         for arm in arms {
-            covered |= pattern_is_catch_all(&arm.pattern);
+            covered |= arm.guard.is_none() && pattern_is_catch_all(&arm.pattern);
             let mut arm_state = state.clone();
-            if let Some(guard) = &arm.guard {
-                if !self.expr(&mut arm_state, guard, breaks).continues {
-                    continue;
-                }
+            if arm.guard.is_some() {
+                // A failed guard can carry effects into subsequent arms.
+                self.outcome.inconclusive = true;
+                return (Vec::new(), false);
             }
             bind_patterns(
                 &mut arm_state,
@@ -1190,11 +1342,10 @@ impl<'a> Analyzer<'a> {
             );
             let result = self.expr(&mut arm_state, &arm.body, breaks);
             if result.continues {
-                tokens.extend(result.tokens);
-                states.push(arm_state);
+                branches.push((arm_state, result));
             }
         }
-        (states, tokens, covered)
+        (branches, covered)
     }
 
     fn if_expr(
@@ -1215,7 +1366,7 @@ impl<'a> Analyzer<'a> {
         if !guarded.continues {
             return ExprResult::diverge();
         }
-        let (then_null, else_null) = null_test_tokens(state, condition);
+        let (then_null, else_null) = self.null_test_tokens(state, condition);
         let mut then_state = state.clone();
         let mut else_state = state.clone();
         for token in then_null {
@@ -1229,22 +1380,24 @@ impl<'a> Analyzer<'a> {
             Some(branch) => self.expr(&mut else_state, branch.as_ref(), breaks),
             None => ExprResult::continue_empty(),
         };
-        self.finish_if(
+        self.join_expression(
             state,
             vec![(then_state, then_result), (else_state, else_result)],
         )
     }
 
-    fn finish_if(&self, state: &mut State, branches: Vec<(State, ExprResult)>) -> ExprResult {
-        let mut states = Vec::new();
-        let mut tokens = BTreeSet::new();
-        for (branch_state, result) in branches {
-            if result.continues {
-                tokens.extend(result.tokens);
-                states.push(branch_state);
-            }
-        }
-        let Some(joined) = self.join(states) else {
+    fn join_expression(
+        &self,
+        state: &mut State,
+        mut branches: Vec<(State, ExprResult)>,
+    ) -> ExprResult {
+        branches.retain(|(_, result)| result.continues);
+        let tokens = Origins::join(
+            branches
+                .iter()
+                .map(|(state, result)| (state, Some(&result.tokens))),
+        );
+        let Some(joined) = self.join(branches.into_iter().map(|(state, _)| state).collect()) else {
             return ExprResult::diverge();
         };
         *state = joined;
@@ -1279,20 +1432,14 @@ impl<'a> Analyzer<'a> {
         expr: &HirExpr,
         breaks: &mut Vec<State>,
     ) -> ExprResult {
-        let mut result_states = Vec::new();
-        let mut tokens = BTreeSet::new();
-        for mut prefix_state in prefix_states {
-            let result = self.expr(&mut prefix_state, expr, breaks);
-            if result.continues {
-                tokens.extend(result.tokens);
-                result_states.push(prefix_state);
-            }
-        }
-        let Some(joined) = self.join(result_states) else {
-            return ExprResult::diverge();
-        };
-        *state = joined;
-        ExprResult::continues(tokens)
+        let branches = prefix_states
+            .into_iter()
+            .map(|mut branch| {
+                let result = self.expr(&mut branch, expr, breaks);
+                (branch, result)
+            })
+            .collect();
+        self.join_expression(state, branches)
     }
 
     fn block_stmt_tail(
@@ -1323,8 +1470,10 @@ impl<'a> Analyzer<'a> {
         if callee == "Malloc#" || callee == "Alloc#" {
             return self.call_allocation(state, expr.id, args.len());
         }
-        if let Some(summary) = self.summaries.get(callee) {
-            return self.call_summary(state, summary, &arg_tokens);
+        if let Some(CallTarget::Callable(id)) = self.facts.calls.get(&expr.id) {
+            if let Some(summary) = self.summaries.get(id) {
+                return self.call_summary(state, summary, &arg_tokens);
+            }
         }
         if callee.ends_with('#') {
             return self.call_intrinsic(state, callee, &arg_tokens);
@@ -1338,7 +1487,7 @@ impl<'a> Analyzer<'a> {
         state: &mut State,
         args: &[HirExpr],
         breaks: &mut Vec<State>,
-    ) -> Option<Vec<BTreeSet<Val>>> {
+    ) -> Option<Vec<Origins>> {
         let mut arg_tokens = Vec::with_capacity(args.len());
         for arg in args {
             let result = self.expr(state, arg, breaks);
@@ -1350,11 +1499,9 @@ impl<'a> Analyzer<'a> {
         Some(arg_tokens)
     }
 
-    fn call_free(&self, state: &mut State, arg_tokens: &[BTreeSet<Val>]) -> ExprResult {
+    fn call_free(&self, state: &mut State, arg_tokens: &[Origins]) -> ExprResult {
         if let Some(first) = arg_tokens.first() {
-            for token in first {
-                self.reclaim(state, token);
-            }
+            self.reclaim_origins(state, first);
         }
         ExprResult::continue_empty()
     }
@@ -1364,36 +1511,50 @@ impl<'a> Analyzer<'a> {
             self.outcome.inconclusive = true;
             return ExprResult::continue_empty();
         }
+        self.outcome.visited_sites.insert(site.0);
         let token = Val::Alloc(site.0);
-        state.live.insert(token.clone());
-        ExprResult::continues(BTreeSet::from([token]))
+        // The site can execute again with an earlier instance still live.
+        // Only a per-instance proof could discharge both.
+        if !state.live.insert(token.clone()) {
+            self.outcome.failed.insert(token.clone());
+        }
+        for origins in state.env.values_mut().chain(
+            state
+                .heap
+                .values_mut()
+                .flat_map(|fields| fields.values_mut()),
+        ) {
+            origins.forget_instance(&token);
+        }
+        state.nulled.remove(&token);
+        state.heap.remove(&token);
+        state.direct_covered.remove(&token);
+        state.recursive_covered.remove(&token);
+        ExprResult::continues(Origins::exact(token))
     }
 
     fn call_summary(
         &mut self,
         state: &mut State,
         summary: &[ParamSummary],
-        arg_tokens: &[BTreeSet<Val>],
+        arg_tokens: &[Origins],
     ) -> ExprResult {
         for (index, tokens) in arg_tokens.iter().enumerate() {
             match summary.get(index) {
                 Some(param) if param.self_reclaimed => {
                     self.apply_summary_tokens(state, tokens, param)
                 }
-                _ => self.escape_all(state, tokens),
+                _ => self.escape_all(state, &tokens.possible),
             }
         }
         ExprResult::continue_empty()
     }
 
-    fn apply_summary_tokens(
-        &self,
-        state: &mut State,
-        tokens: &BTreeSet<Val>,
-        param: &ParamSummary,
-    ) {
-        for token in tokens {
+    fn apply_summary_tokens(&self, state: &mut State, origins: &Origins, param: &ParamSummary) {
+        if let Some(token) = &origins.exact {
             self.apply_summary(state, token, param);
+        } else {
+            self.reclaim_origins(state, origins);
         }
     }
 
@@ -1401,12 +1562,13 @@ impl<'a> Analyzer<'a> {
         &self,
         state: &mut State,
         callee: &str,
-        arg_tokens: &[BTreeSet<Val>],
+        arg_tokens: &[Origins],
     ) -> ExprResult {
         if matches!(
             callee,
             "Store#"
                 | "Copy#"
+                | "Fill#"
                 | "Keep#"
                 | "SysCall#"
                 | "AtomicStore#"
@@ -1418,9 +1580,9 @@ impl<'a> Analyzer<'a> {
         ExprResult::continue_empty()
     }
 
-    fn escape_token_sets(&self, state: &mut State, arg_tokens: &[BTreeSet<Val>]) {
+    fn escape_token_sets(&self, state: &mut State, arg_tokens: &[Origins]) {
         for tokens in arg_tokens {
-            self.escape_all(state, tokens);
+            self.escape_all(state, &tokens.possible);
         }
     }
 
@@ -1492,7 +1654,7 @@ impl<'a> Analyzer<'a> {
             .heap
             .get(owner)
             .and_then(|fields| fields.get(field))
-            .map(|children| children.iter().cloned().collect())
+            .map(|children| children.exact.iter().cloned().collect())
             .unwrap_or_default();
         for child in children {
             self.reclaim(context.state, &child);
@@ -1504,10 +1666,10 @@ impl<'a> Analyzer<'a> {
 }
 
 enum LValue {
-    Local(String),
+    Local(HirValueKey),
     External,
     Memory {
-        bases: BTreeSet<Val>,
+        bases: Origins,
         field: Option<String>,
     },
 }
@@ -1519,19 +1681,19 @@ struct FieldCoverage<'a> {
 }
 
 struct ExprResult {
-    tokens: BTreeSet<Val>,
+    tokens: Origins,
     continues: bool,
 }
 
 impl ExprResult {
     fn continue_empty() -> Self {
         Self {
-            tokens: BTreeSet::new(),
+            tokens: Origins::default(),
             continues: true,
         }
     }
 
-    fn continues(tokens: BTreeSet<Val>) -> Self {
+    fn continues(tokens: Origins) -> Self {
         Self {
             tokens,
             continues: true,
@@ -1540,28 +1702,53 @@ impl ExprResult {
 
     fn diverge() -> Self {
         Self {
-            tokens: BTreeSet::new(),
+            tokens: Origins::default(),
             continues: false,
         }
     }
 }
 
-fn push_heap_children(pending: &mut Vec<Val>, fields: &BTreeMap<String, BTreeSet<Val>>) {
+fn push_heap_children(pending: &mut Vec<Val>, fields: &BTreeMap<String, Origins>) {
     for children in fields.values() {
-        pending.extend(children.iter().cloned());
+        pending.extend(children.possible.iter().cloned());
     }
 }
 
-fn load_index_tokens(state: &State, bases: BTreeSet<Val>, index: i64) -> BTreeSet<Val> {
-    let field = format!("index:{index}");
-    let mut loaded = BTreeSet::new();
-    for base in bases {
-        if let Some(children) = state.heap.get(&base).and_then(|fields| fields.get(&field)) {
-            loaded.extend(children.iter().cloned());
-        }
-        loaded.insert(Val::field(base, field.clone()));
+fn load_index_tokens(state: &State, bases: Origins, index: i64) -> Origins {
+    let Some(base) = bases.exact else {
+        return Origins::default();
+    };
+    if state.escaped.contains(&base) {
+        return Origins::default();
     }
-    loaded
+    let field = format!("index:{index}");
+    match base {
+        Val::Alloc(_) => state
+            .heap
+            .get(&base)
+            .and_then(|fields| fields.get(&field))
+            .cloned()
+            .unwrap_or_default(),
+        _ => Origins::exact(Val::field(base, field)),
+    }
+}
+
+fn cast_preserves_origin(
+    to: &crate::ast::Type,
+    via: Option<&[crate::casting::graph::CastStep]>,
+) -> bool {
+    use crate::casting::graph::LaneKind;
+    if matches!(to, crate::ast::Type::Bits(1..=63)) {
+        return false;
+    }
+    via.is_none_or(|steps| {
+        steps.iter().all(|step| {
+            matches!(
+                step.lane,
+                LaneKind::Bitcast | LaneKind::PtrToInt | LaneKind::IntToPtr | LaneKind::ZExt
+            )
+        })
+    })
 }
 
 fn literal_int(expr: &HirExpr) -> Option<i64> {
@@ -1574,35 +1761,6 @@ fn literal_int(expr: &HirExpr) -> Option<i64> {
 
 fn is_zero(expr: &HirExpr) -> bool {
     literal_int(expr) == Some(0)
-}
-
-fn transparent_aliases(state: &State, expr: &HirExpr) -> BTreeSet<Val> {
-    match &expr.kind {
-        HirExprKind::Identifier(name) => state.env.get(name).cloned().unwrap_or_default(),
-        HirExprKind::Cast { inner, .. } | HirExprKind::Consume(inner) => {
-            transparent_aliases(state, inner)
-        }
-        _ => BTreeSet::new(),
-    }
-}
-
-fn null_test_tokens(state: &State, condition: &HirExpr) -> (BTreeSet<Val>, BTreeSet<Val>) {
-    let HirExprKind::Binary { op, left, right } = &condition.kind else {
-        return (BTreeSet::new(), BTreeSet::new());
-    };
-    let (is_eq, operand) = match op {
-        crate::ast::BinaryOpKind::Eq if is_zero(right) => (true, left.as_ref()),
-        crate::ast::BinaryOpKind::Eq if is_zero(left) => (true, right.as_ref()),
-        crate::ast::BinaryOpKind::Neq if is_zero(right) => (false, left.as_ref()),
-        crate::ast::BinaryOpKind::Neq if is_zero(left) => (false, right.as_ref()),
-        _ => return (BTreeSet::new(), BTreeSet::new()),
-    };
-    let tokens = transparent_aliases(state, operand);
-    if is_eq {
-        (tokens, BTreeSet::new())
-    } else {
-        (BTreeSet::new(), tokens)
-    }
 }
 
 fn is_field_of(value: &Val, token: &Val) -> bool {
@@ -1623,16 +1781,18 @@ fn pattern_is_catch_all(pattern: &super::pattern::HirPattern) -> bool {
     }
 }
 
-fn bind_patterns(
-    state: &mut State,
-    patterns: &[super::pattern::HirPattern],
-    tokens: &BTreeSet<Val>,
-) {
+fn bind_patterns(state: &mut State, patterns: &[super::pattern::HirPattern], tokens: &Origins) {
     use super::pattern::HirPatternKind;
     for pattern in patterns {
         match &pattern.kind {
-            HirPatternKind::Binding(name) | HirPatternKind::TypedBinding(name, _) => {
-                state.env.insert(name.clone(), tokens.clone());
+            HirPatternKind::Binding(_) | HirPatternKind::TypedBinding(_, _) => {
+                state.env.insert(
+                    HirValueKey::PatternBinding {
+                        pattern: pattern.id,
+                        binding: 0,
+                    },
+                    tokens.clone(),
+                );
             }
             HirPatternKind::Multi(patterns) => bind_patterns(state, patterns, tokens),
             _ => {}
@@ -1690,21 +1850,8 @@ fn collect_expr_ids(expr: &HirExpr, ids: &mut BTreeSet<u32>) {
     });
 }
 
-fn unique_callables(program: &HirProgram) -> BTreeMap<String, &HirCallable> {
-    let mut counts = BTreeMap::new();
-    for callable in &program.callables {
-        *counts.entry(callable.name.clone()).or_insert(0usize) += 1;
-    }
-    program
-        .callables
-        .iter()
-        .filter(|callable| counts.get(&callable.name) == Some(&1))
-        .map(|callable| (callable.name.clone(), callable))
-        .collect()
-}
-
 /// Derive the explicit-free plan for every allocation site in the final HIR.
-pub fn analyze(program: &HirProgram) -> AllocationLifetimePlan {
+pub(crate) fn analyze(program: &HirProgram, facts: &HirFactLayer) -> AllocationLifetimePlan {
     let diag = std::env::var_os("BRIEV_DIAG_ALLOC_LIFETIME").is_some();
     let (all_fields, all_sites, lambda_ids) = collect_program_facts(program);
     if diag {
@@ -1718,19 +1865,17 @@ pub fn analyze(program: &HirProgram) -> AllocationLifetimePlan {
     if all_sites.is_empty() {
         return AllocationLifetimePlan::default();
     }
-    let globals = collect_globals(program);
-    let unique = unique_callables(program);
-    let Some(summaries) = compute_summaries(&unique, &all_fields, &globals, diag) else {
+    let Some(summaries) = compute_summaries(&program.callables, &all_fields, facts, diag) else {
         return AllocationLifetimePlan::default();
     };
     let scope = AnalysisScope {
         summaries: &summaries,
         all_fields: &all_fields,
-        globals: &globals,
+        facts,
         lambda_ids: &lambda_ids,
         diag,
     };
-    let plan = collect_explicit_free_sites(program, &scope).unwrap_or_default();
+    let plan = collect_explicit_free_sites(program, &scope);
     if diag {
         eprintln!(
             "[alloc-lifetime] proven {} / {} sites",
@@ -1741,30 +1886,21 @@ pub fn analyze(program: &HirProgram) -> AllocationLifetimePlan {
     plan
 }
 
-fn collect_globals(program: &HirProgram) -> BTreeSet<String> {
-    program
-        .globals
-        .iter()
-        .flat_map(|global| std::iter::once(global.name.clone()).chain(global.names.iter().cloned()))
-        .chain(program.constants.iter().cloned())
-        .collect()
-}
-
 fn compute_summaries(
-    unique: &BTreeMap<String, &HirCallable>,
+    callables: &[HirCallable],
     all_fields: &BTreeSet<String>,
-    globals: &BTreeSet<String>,
+    facts: &HirFactLayer,
     diag: bool,
 ) -> Option<SummaryMap> {
-    let mut summaries: SummaryMap = unique
+    let mut summaries: SummaryMap = callables
         .iter()
-        .map(|(name, callable)| {
+        .map(|callable| {
             let params = vec![ParamSummary::top(all_fields); callable.params.len()];
-            (name.clone(), params)
+            (callable.id, params)
         })
         .collect();
     for _ in 0..64 {
-        let next = summary_round(unique, &summaries, all_fields, globals, diag)?;
+        let next = summary_round(callables, &summaries, all_fields, facts, diag);
         if next == summaries {
             return Some(summaries);
         }
@@ -1777,31 +1913,34 @@ fn compute_summaries(
 }
 
 fn summary_round(
-    unique: &BTreeMap<String, &HirCallable>,
+    callables: &[HirCallable],
     previous: &SummaryMap,
     all_fields: &BTreeSet<String>,
-    globals: &BTreeSet<String>,
+    facts: &HirFactLayer,
     diag: bool,
-) -> Option<SummaryMap> {
+) -> SummaryMap {
     let mut next = SummaryMap::new();
-    for (name, callable) in unique {
-        let mut analyzer = Analyzer::new(previous, all_fields, globals, callable.params.len());
-        let (summary, _, inconclusive) = analyzer.analyze_callable(callable);
-        if inconclusive {
+    for callable in callables {
+        let mut analyzer = Analyzer::new(previous, all_fields, facts, callable.params.len());
+        analyzer.analyze_callable(callable);
+        if analyzer.outcome.inconclusive {
             if diag {
-                eprintln!("[alloc-lifetime] summary inconclusive for {name}");
+                eprintln!(
+                    "[alloc-lifetime] summary inconclusive for {}",
+                    callable.name
+                );
             }
-            return None;
+            continue;
         }
-        next.insert(name.clone(), summary);
+        next.insert(callable.id, analyzer.outcome.summaries());
     }
-    Some(next)
+    next
 }
 
 struct AnalysisScope<'a> {
     summaries: &'a SummaryMap,
     all_fields: &'a BTreeSet<String>,
-    globals: &'a BTreeSet<String>,
+    facts: &'a HirFactLayer,
     lambda_ids: &'a BTreeSet<u32>,
     diag: bool,
 }
@@ -1809,15 +1948,16 @@ struct AnalysisScope<'a> {
 fn collect_explicit_free_sites(
     program: &HirProgram,
     scope: &AnalysisScope<'_>,
-) -> Option<AllocationLifetimePlan> {
+) -> AllocationLifetimePlan {
     let mut explicit_free_sites = BTreeSet::new();
     for callable in &program.callables {
-        let sites = callable_explicit_free_sites(callable, scope)?;
-        explicit_free_sites.extend(sites);
+        if let Some(sites) = callable_explicit_free_sites(callable, scope) {
+            explicit_free_sites.extend(sites);
+        }
     }
-    Some(AllocationLifetimePlan {
+    AllocationLifetimePlan {
         explicit_free_sites,
-    })
+    }
 }
 
 fn callable_explicit_free_sites(
@@ -1827,11 +1967,11 @@ fn callable_explicit_free_sites(
     let mut analyzer = Analyzer::new(
         scope.summaries,
         scope.all_fields,
-        scope.globals,
+        scope.facts,
         callable.params.len(),
     );
-    let (_, failed, inconclusive) = analyzer.analyze_callable(callable);
-    if inconclusive {
+    analyzer.analyze_callable(callable);
+    if analyzer.outcome.inconclusive {
         if scope.diag {
             eprintln!(
                 "[alloc-lifetime] final analysis inconclusive for {}",
@@ -1842,28 +1982,28 @@ fn callable_explicit_free_sites(
     }
     Some(collect_proven_sites(
         &callable.body.statements,
-        &failed,
-        scope.lambda_ids,
-        scope.diag,
+        &analyzer.outcome,
+        scope,
         &callable.name,
     ))
 }
 
 fn collect_proven_sites(
     statements: &[HirStmt],
-    failed: &BTreeSet<Val>,
-    lambda_ids: &BTreeSet<u32>,
-    diag: bool,
+    outcome: &Outcome,
+    scope: &AnalysisScope<'_>,
     callable: &str,
 ) -> BTreeSet<u32> {
     let mut sites = BTreeSet::new();
     walk_stmts(statements, &mut |expr| {
-        if lambda_ids.contains(&expr.id.0) {
+        if scope.lambda_ids.contains(&expr.id.0) {
             return;
         }
-        if let Some(site) = proven_site(expr, failed) {
+        if let Some(site) =
+            proven_site(expr, &outcome.failed).filter(|site| outcome.visited_sites.contains(site))
+        {
             sites.insert(site);
-            if diag {
+            if scope.diag {
                 eprintln!("[alloc-lifetime] proven site {site} in {callable}");
             }
         }
@@ -1893,7 +2033,8 @@ mod tests {
 
     fn plan(src: &str) -> AllocationLifetimePlan {
         let program = lower_program(&parse(src));
-        analyze(&program)
+        let facts = super::super::build_fact_layer(&program, Default::default());
+        analyze(&program, &facts)
     }
 
     fn sites(src: &str) -> Vec<u32> {
@@ -1964,6 +2105,106 @@ mod tests {
                    term;\n\
                    };\n";
         assert!(plan(src).explicit_free_sites.is_empty());
+    }
+
+    #[test]
+    fn null_alternative_does_not_discharge_a_live_object() {
+        let src = "defn run(flag: Bool) -> Void {
+            let a: Ptr = Malloc#(16);
+            let selected: Ptr = match flag { true => a, _ => 0 as Ptr, };
+            when selected == 0 as Ptr { term; };
+            Free#(selected);
+            term;
+        };";
+        assert_eq!(sites(src).len(), 1);
+        assert!(plan(src).sites().is_empty());
+    }
+
+    #[test]
+    fn independent_optional_allocations_keep_their_proofs() {
+        let count = 64;
+        let params = (0..count)
+            .map(|i| format!("v{i}: Bool"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut src = format!("defn run({params}) -> Void {{");
+        for i in 0..count {
+            src.push_str(&format!(
+                "let p{i}: Ptr = 0 as Ptr; when v{i} {{ p{i} = Malloc#(16); }};"
+            ));
+        }
+        for i in 0..count {
+            src.push_str(&format!("Free#(p{i});"));
+        }
+        src.push_str("term; };");
+        assert_eq!(plan(&src).len(), count);
+    }
+
+    #[test]
+    fn loop_can_discharge_each_instance_before_reentry() {
+        let src = "defn run(n: Int) -> Void {
+            foreach i in 0..n { let p: Ptr = Malloc#(16); Free#(p); };
+            term;
+        };";
+        assert_eq!(plan(src).len(), 1);
+    }
+
+    #[test]
+    fn shadowed_binding_does_not_replace_the_outer_origin() {
+        let src = "defn run() -> Void {
+            let p: Ptr = Malloc#(16);
+            { let p: Ptr = 0 as Ptr; Free#(p); };
+            Free#(p);
+            term;
+        };";
+        assert_eq!(plan(src).len(), 1);
+    }
+
+    #[test]
+    fn missing_assignment_identity_cannot_leave_a_stale_free_proof() {
+        let src = "defn run() -> Void {
+            let p: Ptr = Malloc#(16);
+            p = 0 as Ptr;
+            Free#(p);
+            term;
+        };";
+        let program = lower_program(&parse(src));
+        let mut facts = super::super::build_fact_layer(&program, Default::default());
+        let target = program.callables[0]
+            .body
+            .statements
+            .iter()
+            .find_map(|stmt| {
+                if let HirStmtKind::Assign(target, _) = &stmt.kind {
+                    Some(target.id)
+                } else {
+                    None
+                }
+            })
+            .expect("assignment");
+        assert!(
+            facts
+                .value_versions
+                .expression_uses
+                .remove(&target)
+                .is_some()
+        );
+        assert_eq!(sites(src).len(), 1);
+        assert!(analyze(&program, &facts).sites().is_empty());
+    }
+
+    #[test]
+    fn exhausted_callable_does_not_supply_an_optimistic_summary() {
+        let src = "defn release(p: Ptr) -> Void { Free#(p); term; };";
+        let program = lower_program(&parse(src));
+        let facts = super::super::build_fact_layer(&program, Default::default());
+        let summaries = SummaryMap::new();
+        let fields = BTreeSet::new();
+        let mut analyzer = Analyzer::new(&summaries, &fields, &facts, 1);
+        analyzer.transfers_left = 1;
+        analyzer.analyze_callable(&program.callables[0]);
+        assert!(analyzer.outcome.inconclusive);
+        assert!(!analyzer.outcome.summaries()[0].self_reclaimed);
     }
 
     #[test]

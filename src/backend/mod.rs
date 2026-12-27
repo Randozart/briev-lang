@@ -924,10 +924,13 @@ fn analyze_program_with_prepared_hir(
         crate::hir::owned_storage::insert_releases(&mut hir, &escapes)
     };
     timings.finish("releases");
-    let allocation_lifetimes = crate::hir::allocation_lifetime::analyze(&hir);
     let hir_fact_layer =
         crate::hir::build_fact_layer_with_universe(&hir, fact_context, type_universe);
     timings.finish("facts");
+    // Lifetime decisions use the bindings and direct call targets of this
+    // exact post-release-insertion HIR revision.
+    let allocation_lifetimes = crate::hir::allocation_lifetime::analyze(&hir, &hir_fact_layer);
+    timings.finish("allocation-lifetime");
     let range_guard_elisions = crate::hir::build_range_guard_elision_plan(&hir, &hir_fact_layer);
     timings.finish("range-guards");
     let loop_descriptors =

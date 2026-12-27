@@ -1,3 +1,23 @@
+## 2026-12-27 — Lifetime proofs conflated pointer alternatives and allocation instances
+
+A match join credited one `Free#` to every possible target. A null result
+could also retire a different live object. In a separate case, a loop that
+overwrote a pointer and freed its last value was credited with releasing
+every allocation made by that expression. At 100 calls and eight trips,
+the optimized native reproducer allocated 800 blocks and freed 100.
+
+Lifetime analysis now uses the final HIR's binding and call identities,
+distinguishes candidate origins from guaranteed discharge, and retains
+cleanup when re-entry can create another outstanding instance. Continuing
+guards join their obligations at the branch boundary. Unresolved optional
+claims keep their cleanup records. The regression controls cover direct
+frees, an allocation per iteration, independent optional allocations and
+recursive linked-list release.
+
+The same AssemBLOCK profile found two eager affine-region walks whose
+gates had no competing pair. The gates now request full resource effects
+only when a pair can consume them. See the [implementation plan](docs/plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md).
+
 ## 2026-12-26 — Repeated array-region analysis expanded identical calls
 
 A root traversal walked the same callee repeatedly for equal affine

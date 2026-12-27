@@ -23,6 +23,8 @@ use crate::analysis::resource_effects::{ResourceEffects, ResourceMap, analyze_re
 use crate::ast::{BinaryOpKind, Expr, TopLevel};
 use crate::backend::{collect_assigned_identifiers, collect_read_identifiers};
 use crate::proof_engine::check_satisfiable;
+use std::borrow::Borrow;
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashSet};
 
 /// A reactive transaction and its classification context.
@@ -38,24 +40,38 @@ struct ReactiveTxn<'a> {
 /// Run the gate over all reactive txns. Returns a list of error messages
 /// (one per unclassified eligible pair), empty when the program is legal.
 pub fn run_concurrency_gate(items: &[TopLevel]) -> Vec<String> {
-    let resources = analyze_resource_effects(items, &HashSet::new());
-    run_concurrency_gate_with_resources(items, &resources)
+    check_pairs(items, || analyze_resource_effects(items, &HashSet::new()))
 }
 
 /// Same pairwise gate using an already-computed interprocedural effect map.
-/// Keeping this entry point avoids recomputing summaries in the compile path.
+/// The caller can supply a map already computed from the same items.
 pub fn run_concurrency_gate_with_resources(
     items: &[TopLevel],
     resources: &ResourceMap,
 ) -> Vec<String> {
+    check_pairs(items, || resources)
+}
+
+fn check_pairs<R: Borrow<ResourceMap>>(
+    items: &[TopLevel],
+    build_resources: impl FnOnce() -> R,
+) -> Vec<String> {
     let txns = collect_reactive(items);
+    if txns.len() < 2 {
+        return Vec::new();
+    }
+    // 2026-12-27: AssemBLOCK paid for a full region walk without a pair
+    // that could use it. Construct the map once, at the first viable pair.
+    let resources = LazyCell::new(build_resources);
     let guard_inputs = super::thread_plan::guard_inputs(items, true);
     let mut errors = Vec::new();
     for i in 0..txns.len() {
         for j in (i + 1)..txns.len() {
             let a = &txns[i];
             let b = &txns[j];
-            if let Some(msg) = check_pair(a, b, &guard_inputs, resources) {
+            if let Some(msg) =
+                check_pair(a, b, &guard_inputs, || LazyCell::force(&resources).borrow())
+            {
                 errors.push(msg);
             }
         }
@@ -112,16 +128,17 @@ fn has_bootstrap_modifier(t: &crate::ast::Transaction) -> bool {
 
 /// Check one unordered pair. Returns Some(error) if the pair is eligible to
 /// fire together but unclassified.
-fn check_pair(
+fn check_pair<'a>(
     a: &ReactiveTxn<'_>,
     b: &ReactiveTxn<'_>,
     guard_inputs: &BTreeSet<String>,
-    resources: &ResourceMap,
+    effects: impl FnOnce() -> &'a ResourceMap,
 ) -> Option<String> {
     if sampled_relations_exclude(a.pre, b.pre, guard_inputs) || !check_satisfiable(a.pre, b.pre) {
         // Mutually exclusive preconditions → can never both fire.
         return None;
     }
+    let resources = effects();
     let a_effects = resources.of(a.name);
     let b_effects = resources.of(b.name);
     if xor_overlap(a, b, &a_effects, &b_effects) {
@@ -323,6 +340,35 @@ mod tests {
         assert!(
             errors.is_empty(),
             "mutually exclusive commands must be legal; got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn resources_are_requested_once_and_only_for_eligible_pairs() {
+        let excluded = [
+            txn("build", r#"entry_cmd() == "build""#, &["term;"]),
+            txn("run", r#"entry_cmd() == "run""#, &["term;"]),
+        ];
+        for items in [&excluded[..0], &excluded[..1], &excluded[..]] {
+            let errors = check_pairs::<ResourceMap>(items, || panic!("unused resource map"));
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        let items = [
+            txn("first", "true", &["term;"]),
+            txn("second", "true", &["term;"]),
+            txn("third", "true", &["term;"]),
+        ];
+        let resources = analyze_resource_effects(&items, &HashSet::new());
+        let mut builds = 0;
+        let errors = check_pairs(&items, || {
+            builds += 1;
+            &resources
+        });
+        assert_eq!(builds, 1);
+        assert_eq!(errors.len(), 3);
+        assert_eq!(
+            errors,
+            run_concurrency_gate_with_resources(&items, &resources)
         );
     }
 

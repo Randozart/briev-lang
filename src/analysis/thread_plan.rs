@@ -107,6 +107,15 @@ struct WorkerNode<'a> {
 /// node that prints via a helper would look independent of another printing
 /// node, because `stdout_fill` lives inside the stdlib print lane.
 pub fn run_thread_gate(items: &[TopLevel], resources: &ResourceMap) -> ThreadGate {
+    run_thread_gate_with(items, || resources)
+}
+
+/// Build effects after placement establishes a cross-worker pair. The supplier
+/// must summarize the same items and include transitive effects and arena use.
+pub fn run_thread_gate_with<R: std::borrow::Borrow<ResourceMap>>(
+    items: &[TopLevel],
+    build_resources: impl FnOnce() -> R,
+) -> ThreadGate {
     let mut gate = ThreadGate::default();
     let mut pinned = Vec::new();
     let mut any_declared: Vec<String> = Vec::new();
@@ -129,7 +138,14 @@ pub fn run_thread_gate(items: &[TopLevel], resources: &ResourceMap) -> ThreadGat
                 pin: gate.plan.effective_worker_of(&txn.name),
             })
             .collect();
-        check_dispatch(&mut gate, &nodes, items, resources);
+        // The worker count is the largest pin plus one. AssemBLOCK and
+        // sparse placements can leave the dispatch check with no pairs.
+        if nodes
+            .first()
+            .is_some_and(|first| nodes.iter().any(|node| node.pin != first.pin))
+        {
+            check_dispatch(&mut gate, &nodes, items, build_resources().borrow());
+        }
     }
     gate
 }
@@ -864,6 +880,46 @@ mod tests {
         assert_eq!(gate.plan.worker_count, 0);
         assert!(gate.errors.is_empty());
         assert!(gate.warnings.is_empty());
+    }
+
+    #[test]
+    fn sparse_and_same_worker_placements_need_no_resource_map() {
+        let first = "async on thread 1 node a [true][true] { term; };";
+        let second = "async on thread 1 node b [true][true] { term; };";
+        for source in [first.to_string(), format!("{first} {second}")] {
+            let items = parse(&source);
+            let gate =
+                run_thread_gate_with::<ResourceMap>(&items, || panic!("unused resource map"));
+            assert_eq!(gate.plan.worker_count, 2);
+            assert_eq!(gate.plan.effective_worker_of("a"), 1);
+            assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+        }
+    }
+
+    #[test]
+    fn distinct_effective_workers_request_resources_and_keep_overlap_diagnostics() {
+        let items = parse(
+            "let acc: Int[16];
+             async node a [acc[0] == 0][acc[0] == 1] {
+                 foreach i in 0..8 { acc[i] = 1; }; term; };
+             async on thread 1 node b [acc[4] == 0][acc[4] == 2] {
+                 foreach i in 4..12 { acc[i] = 2; }; term; };",
+        );
+        let resources = crate::analysis::resource_effects::analyze_resource_effects(
+            &items,
+            &std::collections::HashSet::new(),
+        );
+        let mut builds = 0;
+        let gate = run_thread_gate_with(&items, || {
+            builds += 1;
+            &resources
+        });
+        assert_eq!(builds, 1);
+        assert_eq!(gate.plan.effective_worker_of("a"), 0);
+        assert_eq!(gate.plan.effective_worker_of("b"), 1);
+        assert_eq!(gate.errors.len(), 1);
+        assert!(gate.errors[0].contains("acc[4..8)"), "{:?}", gate.errors);
+        assert_eq!(gate.errors, run_thread_gate(&items, &resources).errors);
     }
 
     #[test]
