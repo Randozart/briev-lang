@@ -2982,7 +2982,7 @@ fn collect_local_effects(
     locals
 }
 
-// 2026-12-28: prove a closed, straight-line chain of local borrows.
+// 2026-12-28: prove a closed chain of local borrows.
 // A copied address is distinct from the scalar loaded through it. Reject
 // unmodelled consumers rather than guessing which of them retain a copy.
 // Extend this transfer only with a proof for every outgoing edge.
@@ -2994,6 +2994,9 @@ struct LocalBorrows {
 
 #[derive(Clone, Copy)]
 enum LocalSource {
+    Input,
+    Flag,
+    Opaque,
     Scalar(NodeId),
     Address(NodeId),
 }
@@ -3021,7 +3024,10 @@ impl LocalBorrows {
     fn scalar(&mut self, expr: &HirExpr, site: NodeId) -> bool {
         match &expr.kind {
             HirExprKind::Literal(HirLiteral::Int(_)) => true,
-            HirExprKind::Identifier(_) => matches!(self.source(expr), Some(LocalSource::Scalar(_))),
+            HirExprKind::Identifier(_) => matches!(
+                self.source(expr),
+                Some(LocalSource::Scalar(_) | LocalSource::Input)
+            ),
             HirExprKind::Deref(pointer) => {
                 let Some(LocalSource::Address(root)) = self.source(pointer) else {
                     return false;
@@ -3038,7 +3044,12 @@ impl LocalBorrows {
         }
     }
 
-    fn initializer(&mut self, expr: &HirExpr, site: NodeId) -> Option<LocalSource> {
+    fn initializer(
+        &mut self,
+        expr: &HirExpr,
+        binding: NodeId,
+        site: NodeId,
+    ) -> Option<LocalSource> {
         let root = if let HirExprKind::AddrOf(place) = &expr.kind {
             let LocalSource::Scalar(root) = self.source(place)? else {
                 return None;
@@ -3047,13 +3058,15 @@ impl LocalBorrows {
         } else if let Some(LocalSource::Address(root)) = self.source(expr) {
             root
         } else {
-            return self.scalar(expr, site).then_some(LocalSource::Scalar(site));
+            return self
+                .scalar(expr, site)
+                .then_some(LocalSource::Scalar(binding));
         };
         self.last.insert(root, site);
         Some(LocalSource::Address(root))
     }
 
-    fn step(&mut self, stmt: &HirStmt) -> Option<()> {
+    fn step(&mut self, stmt: &HirStmt, site: NodeId) -> Option<()> {
         match &stmt.kind {
             HirStmtKind::Let {
                 name,
@@ -3062,34 +3075,167 @@ impl LocalBorrows {
                 modifiers,
                 ty,
             } if names.len() <= 1 && modifiers.is_empty() => {
-                let source = self.initializer(expr, stmt.id)?;
+                let source = self.initializer(expr, stmt.id, site)?;
                 if !source.compatible(ty.as_ref()) {
                     return None;
                 }
                 let name = names.first().unwrap_or(name);
-                if self.values.insert(name.clone(), source).is_some() {
-                    return None;
-                }
+                self.bind(name, source)?;
             }
             HirStmtKind::Assign(lhs, rhs)
                 if matches!(self.source(lhs), Some(LocalSource::Scalar(_))) =>
             {
-                self.scalar(rhs, stmt.id).then_some(())?;
+                self.scalar(rhs, site).then_some(())?;
             }
             HirStmtKind::Term(Some(expr)) | HirStmtKind::Tail(expr) => {
-                self.scalar(expr, stmt.id).then_some(())?;
+                self.scalar(expr, site).then_some(())?;
             }
             _ => return None,
         }
         Some(())
     }
 
+    // 2026-12-28: only the HIR value pass knows parameter types. Keep
+    // structured transfers out of the early escape check until it has them.
+    fn structured(callable: &HirCallable) -> Option<Self> {
+        use crate::ast::Type;
+        let mut proof = Self::default();
+        for param in &callable.params {
+            let input = match &param.ty {
+                ty if *ty == Type::int() => LocalSource::Input,
+                ty if *ty == Type::bool_() => LocalSource::Flag,
+                _ => LocalSource::Opaque,
+            };
+            proof.bind(&param.name, input)?;
+        }
+        for stmt in &callable.body.statements {
+            proof.transfer(stmt, stmt.id)?;
+        }
+        Some(proof)
+    }
+
+    fn bind(&mut self, name: &str, source: LocalSource) -> Option<()> {
+        self.values
+            .insert(name.to_owned(), source)
+            .is_none()
+            .then_some(())
+    }
+
+    // Only the lexical environment is scoped. Uses on any path advance
+    // the same root to the enclosing statement, including zero-trip joins.
+    fn scoped(&mut self, body: &[HirStmt], item: Option<&str>, site: NodeId) -> Option<()> {
+        let outer = self.values.clone();
+        if let Some(name) = item {
+            self.bind(name, LocalSource::Input)?;
+        }
+        for stmt in body {
+            self.transfer(stmt, site)?;
+        }
+        self.values = outer;
+        Some(())
+    }
+
+    fn test_value(&mut self, expr: &HirExpr, site: NodeId) -> bool {
+        match &expr.kind {
+            HirExprKind::Literal(HirLiteral::Bool(_)) => true,
+            HirExprKind::Identifier(_) if matches!(self.source(expr), Some(LocalSource::Flag)) => {
+                true
+            }
+            HirExprKind::Binary {
+                op:
+                    BinaryOpKind::Eq
+                    | BinaryOpKind::Lt
+                    | BinaryOpKind::Le
+                    | BinaryOpKind::Gt
+                    | BinaryOpKind::Ge,
+                left,
+                right,
+            } => self.scalar(left, site) && self.scalar(right, site),
+            _ => self.scalar(expr, site),
+        }
+    }
+
+    fn match_arm(&mut self, arm: &super::expr::HirMatchArm, site: NodeId) -> Option<()> {
+        simple_borrow_pattern(&arm.pattern).then_some(())?;
+        if let Some(guard) = &arm.guard {
+            self.test_value(guard, site).then_some(())?;
+        }
+        let HirExprKind::Block(body) = &arm.body.kind else {
+            return None;
+        };
+        self.scoped(body, None, site)
+    }
+
+    fn transfer(&mut self, stmt: &HirStmt, site: NodeId) -> Option<()> {
+        match &stmt.kind {
+            HirStmtKind::Guarded(condition, body) => {
+                self.test_value(condition, site).then_some(())?;
+                self.scoped(body, None, site)
+            }
+            HirStmtKind::Expression(HirExpr {
+                kind: HirExprKind::Match { scrutinee, arms },
+                ..
+            }) => {
+                self.test_value(scrutinee, site).then_some(())?;
+                for arm in arms {
+                    self.match_arm(arm, site)?;
+                }
+                Some(())
+            }
+            HirStmtKind::Foreach {
+                item,
+                list,
+                body,
+                modifiers,
+            } if modifiers.is_empty() => {
+                let HirExprKind::Range { start, end, .. } = &list.kind else {
+                    return None;
+                };
+                (self.scalar(start, site) && self.scalar(end, site)).then_some(())?;
+                // No pointer can be rebound or carried out of the body.
+                // Thus every iteration has the same incoming alias map.
+                self.scoped(body, Some(item), site)
+            }
+            _ => self.step(stmt, site),
+        }
+    }
+
     fn prove(body: &[HirStmt]) -> Option<Self> {
         let mut proof = Self::default();
         for stmt in body {
-            proof.step(stmt)?;
+            proof.step(stmt, stmt.id)?;
         }
         Some(proof)
+    }
+}
+
+fn simple_borrow_pattern(pattern: &HirPattern) -> bool {
+    matches!(
+        &pattern.kind,
+        HirPatternKind::Wildcard
+            | HirPatternKind::Literal(HirExpr {
+                kind: HirExprKind::Literal(HirLiteral::Int(_) | HirLiteral::Bool(_)),
+                ..
+            })
+    )
+}
+
+fn contains_local_borrow(stmt: &HirStmt) -> bool {
+    match &stmt.kind {
+        HirStmtKind::Let {
+            expr: Some(expr), ..
+        } => matches!(expr.kind, HirExprKind::AddrOf(_)),
+        HirStmtKind::Guarded(_, body) | HirStmtKind::Foreach { body, .. } => {
+            body.iter().any(contains_local_borrow)
+        }
+        HirStmtKind::Expression(HirExpr {
+            kind: HirExprKind::Match { arms, .. },
+            ..
+        }) => arms.iter().any(|arm| {
+            matches!(&arm.body.kind,
+            HirExprKind::Block(body) if body.iter().any(contains_local_borrow))
+        }),
+        _ => false,
     }
 }
 
@@ -3112,22 +3258,10 @@ fn borrow_retirements(callable: &HirCallable) -> BTreeMap<NodeId, BTreeSet<HirVa
     {
         return ends;
     }
-    let body = &callable.body.statements;
-    if !body.iter().any(|stmt| {
-        matches!(
-            &stmt.kind,
-            HirStmtKind::Let {
-                expr: Some(HirExpr {
-                    kind: HirExprKind::AddrOf(_),
-                    ..
-                }),
-                ..
-            }
-        )
-    }) {
+    if !callable.body.statements.iter().any(contains_local_borrow) {
         return ends;
     }
-    let Some(proof) = LocalBorrows::prove(body) else {
+    let Some(proof) = LocalBorrows::structured(callable) else {
         return ends;
     };
     for (statement, last) in proof.last {
@@ -4616,6 +4750,120 @@ mod tests {
             if expected {
                 assert_eq!(prove_range(&view, &x).interval, Interval::point(9));
             }
+        }
+    }
+
+    #[test]
+    fn structured_borrows_retire_only_after_the_last_enclosing_statement() {
+        for (body, recover) in [
+            ("when flag { let seen: Int = *q; } x = 9;", true),
+            (
+                "when flag { let seen: Int = *q; } x = 9; let later = *p;",
+                false,
+            ),
+            (
+                "match flag { true => { let seen = *q; }, false => { let seen = *p; } }; x = 9;",
+                true,
+            ),
+            (
+                "match flag { true => { retain(q); }, false => { let seen = *p; } }; x = 9;",
+                false,
+            ),
+            ("foreach i in 0..0 { let seen = *q; } x = 9;", true),
+            (
+                "foreach i in 0..3 { when flag { let r = q; let seen = *r + i; } } x = 9;",
+                true,
+            ),
+            ("foreach i in 0..3 { let seen = *q; x = 9; }", false),
+            ("foreach i in 0..3 { x = 9; let seen = *q; }", false),
+            (
+                "foreach i in 0..3 { let seen = *q; } x = 9; when flag { let later = *p; }",
+                false,
+            ),
+            ("when flag { q = p; } x = 9;", false),
+            ("when flag { let r = p; } x = 9; let seen = *r;", false),
+            ("when flag { let q = 3; } x = 9;", false),
+            ("foreach i in 0..3 { retain(q); } x = 9;", false),
+        ] {
+            let program = lower(&format!(
+                "defn run(flag: Bool) -> Int {{
+                    let x: Int = 1; let p: Ptr<const Int> = &x;
+                    let q: Ptr<const Int> = p; {body} term x;
+                }}"
+            ));
+            let view = FactView::new(&program);
+            let x = let_key(&program, "run", 0, 0);
+            assert_eq!(view.range_at_current(&x).is_proven(), recover, "{body}");
+            if recover {
+                assert_eq!(prove_range(&view, &x).interval, Interval::point(9));
+            }
+        }
+    }
+
+    #[test]
+    fn loop_backedge_keeps_inner_writes_exposed_until_exit() {
+        let program = lower(
+            "defn run(n: Int) -> Int {
+                let x: Int = 1; let p = &x;
+                foreach i in 0..n { let seen = *p; x = 7; }
+                x = 9; term x;
+            }",
+        );
+        let view = FactView::new(&program);
+        let x = let_key(&program, "run", 0, 0);
+        let exit = view.current_version(&x).unwrap();
+        assert!(exit.generation >= 4);
+        for generation in 1..exit.generation {
+            let version = ValueVersion {
+                value: x.clone(),
+                generation,
+            };
+            assert!(
+                matches!(view.range(&version), FactStatus::Defeated(_)),
+                "{version}"
+            );
+        }
+        assert_eq!(prove_range(&view, &x).interval, Interval::point(9));
+    }
+
+    #[test]
+    fn borrows_created_in_scopes_and_used_in_headers_obey_the_join() {
+        for (body, recover) in [
+            ("when n > 0 { let p = &x; let seen = *p; } x = 9;", true),
+            (
+                "foreach i in 0..n { let p = &x; let seen = *p; } x = 9;",
+                true,
+            ),
+            (
+                "match n { 0 => { let p = &x; }, _ => { x = 2; } }; x = 9;",
+                true,
+            ),
+            (
+                "let p = &x; x = 9; match n { 0 when *p == 1 => { x = 3; }, _ => {} };",
+                false,
+            ),
+            (
+                "let p = &x; match n { 0 when *p == 1 => { x = 3; }, _ => {} }; x = 9;",
+                true,
+            ),
+            (
+                "let p = &x; match n { y => { let seen = *p; } }; x = 9;",
+                false,
+            ),
+            ("let p = &x; x = 9; when *p == 1 { let y = n; }", false),
+            (
+                "let p = &x; x = 9; foreach i in 0..(*p) { let y = i; }",
+                false,
+            ),
+            ("let p = &x; foreach p in 0..n { let y = p; } x = 9;", false),
+            ("let p = &x; foreach i in 0..n { break; } x = 9;", false),
+        ] {
+            let program = lower(&format!(
+                "defn run(n: Int) -> Int {{ let x: Int = 1; {body} term x; }}"
+            ));
+            let view = FactView::new(&program);
+            let x = let_key(&program, "run", 0, 0);
+            assert_eq!(view.range_at_current(&x).is_proven(), recover, "{body}");
         }
     }
 
