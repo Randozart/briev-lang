@@ -488,3 +488,27 @@ fn webgl_rejects_compute_nodes_without_publishing_shaders() {
     assert!(error.contains("pure defn"));
     assert!(!dir.path().join("fixture.vert.glsl").exists());
 }
+
+#[test]
+fn spatial_operations_keep_shape_and_arity_through_webgl() {
+    let source = include_str!("../examples/geometry/surface.abv");
+    let options = "--entry surface --vertex clip,a --draw b";
+    let dir = tempfile::tempdir().expect("directory");
+    let [_, fragment, _] = build(dir.path(), source, options).expect("spatial operations");
+    for name in ["cross", "normalize", "reflect", "length", "mix", "clamp"] {
+        assert!(fragment.contains(&format!("= {name}(")), "{fragment}");
+    }
+    for (before, after, error) in [
+        ("Float32, 3", "Float32, 2", "arguments to cross"),
+        (
+            "reflect(v, n)",
+            "reflect(v, length(n))",
+            "arguments to reflect",
+        ),
+        ("length(v)", "length(1.0)", "arguments to length"),
+        ("length(v)", "v", "arguments to mix"),
+        ("0.0, 1.0", "0.0, v", "arguments to clamp"),
+    ] {
+        rejects(&source.replace(before, after), options, error);
+    }
+}

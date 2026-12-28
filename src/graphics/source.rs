@@ -128,13 +128,17 @@ fn primitive(d: &Definition) -> Result<&str, String> {
     let (params, output): (&[&str], &str) = match id.as_str() {
         "Raster#" => (&["C", "T"], "T"),
         "Dot#" => (&["T", "T"], "Float"),
-        "Max#" => (&["T", "T"], "T"),
+        "Length#" => (&["T"], "Float"),
+        "Mix#" => (&["T", "T", "Float"], "T"),
+        "Clamp#" => (&["T", "Float", "Float"], "T"),
+        "Cross#" | "Reflect#" | "Max#" => (&["T", "T"], "T"),
         "Normalize#" | "Flat#" | "Linear#" | "Centroid#" | "Perspective#" => (&["T"], "T"),
         _ => return Err(format!("unknown graphics primitive {id}")),
     };
     let expected = params
         .iter()
         .copied()
+        .filter(|name| *name != "Float")
         .collect::<std::collections::BTreeSet<_>>();
     let valid = d.type_params.iter().map(|t| t.name.as_str()).eq(expected)
         && d.parameters

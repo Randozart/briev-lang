@@ -1,0 +1,5 @@
+import { spatial_checks } from "./spatial.bv";
+
+node run [beginprogram][true] {
+    endprogram spatial_checks();
+};

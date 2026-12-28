@@ -12,3 +12,11 @@ defn centroid<T>(value: T) -> T { term Centroid#(value); };
 defn normalize<T>(value: T) -> T { term Normalize#(value); };
 defn dot<T>(lhs: T, rhs: T) -> Float32 { term Dot#(lhs, rhs); };
 defn max<T>(lhs: T, rhs: T) -> T { term Max#(lhs, rhs); };
+
+// Geometric functions use finite inputs. Supply a unit normal to reflect.
+// The blend weight may extrapolate. Clamp bounds are ordered scalars.
+defn length<T>(value: T) -> Float32 { term Length#(value); };
+defn cross<T>(lhs: T, rhs: T) -> T { term Cross#(lhs, rhs); };
+defn reflect<T>(incident: T, normal: T) -> T { term Reflect#(incident, normal); };
+defn mix<T>(a: T, b: T, weight: Float32) -> T { term Mix#(a, b, weight); };
+defn clamp<T>(value: T, low: Float32, high: Float32) -> T { term Clamp#(value, low, high); };

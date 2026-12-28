@@ -3,6 +3,11 @@ use crate::ast::BinaryOpKind;
 pub(super) enum Function {
     Normalize,
     Dot,
+    Length,
+    Cross,
+    Reflect,
+    Mix,
+    Clamp,
     Max,
 }
 impl Function {
@@ -10,6 +15,11 @@ impl Function {
         match self {
             Self::Normalize => "normalize",
             Self::Dot => "dot",
+            Self::Length => "length",
+            Self::Cross => "cross",
+            Self::Reflect => "reflect",
+            Self::Mix => "mix",
+            Self::Clamp => "clamp",
             Self::Max => "max",
         }
     }
@@ -58,6 +68,11 @@ impl Shape {
         match (function, args) {
             (Function::Normalize, [v @ Vector(_)]) => Ok(*v),
             (Function::Dot, [Vector(n), Vector(m)]) if n == m => Ok(Float),
+            (Function::Length, [Vector(_)]) => Ok(Float),
+            (Function::Cross, [Vector(3), Vector(3)]) => Ok(Vector(3)),
+            (Function::Reflect, [v @ Vector(n), Vector(m)]) if n == m => Ok(*v),
+            (Function::Mix, [a @ (Float | Vector(_)), b, Float]) if a == b => Ok(*a),
+            (Function::Clamp, [v @ (Float | Vector(_)), Float, Float]) => Ok(*v),
             (Function::Max, [a, b]) if a == b && !matches!(a, Matrix(..)) => Ok(*a),
             _ => Err(format!("incompatible arguments to {name}: {args:?}")),
         }

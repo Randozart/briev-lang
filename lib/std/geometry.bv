@@ -1,0 +1,72 @@
+// Spatial values for host code. Float is binary32. Matrix columns are images
+// of the basis vectors, so applying a product evaluates its right side first.
+struct Vec3 { x: Float; y: Float; z: Float; };
+struct Mat3 { x: Vec3; y: Vec3; z: Vec3; };
+
+defn vec3(x: Float, y: Float, z: Float) -> Vec3 {
+    term Vec3 { x: x, y: y, z: z };
+};
+
+defn add(a: Vec3, b: Vec3) -> Vec3 {
+    term vec3(a.x + b.x, a.y + b.y, a.z + b.z);
+};
+
+defn sub(a: Vec3, b: Vec3) -> Vec3 {
+    term vec3(a.x - b.x, a.y - b.y, a.z - b.z);
+};
+
+defn scale(v: Vec3, k: Float) -> Vec3 {
+    term vec3(v.x * k, v.y * k, v.z * k);
+};
+
+defn mul(a: Vec3, b: Vec3) -> Vec3 {
+    term vec3(a.x * b.x, a.y * b.y, a.z * b.z);
+};
+
+defn dot(a: Vec3, b: Vec3) -> Float {
+    term a.x * b.x + a.y * b.y + a.z * b.z;
+};
+
+defn cross(a: Vec3, b: Vec3) -> Vec3 {
+    term vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+};
+
+defn length(v: Vec3) -> Float {
+    term Sqrt#(dot(v, v));
+};
+
+// A zero-length host direction remains zero. Never rely on GLSL normalize(0).
+defn normalize(v: Vec3) -> Vec3 {
+    let n: Float = length(v);
+    when n == 0.0 { term vec3(0.0, 0.0, 0.0); };
+    term scale(v, 1.0 / n);
+};
+
+// Supply a unit normal. Preserve the magnitude of the incident vector.
+defn reflect(incident: Vec3, normal: Vec3) -> Vec3 {
+    term sub(incident, scale(normal, 2.0 * dot(incident, normal)));
+};
+
+// Values outside [0,1] extrapolate.
+defn mix(a: Vec3, b: Vec3, weight: Float) -> Vec3 {
+    term add(scale(a, 1.0 - weight), scale(b, weight));
+};
+
+defn clamp_scalar(value: Float, low: Float, high: Float) -> Float {
+    when value < low { term low; };
+    when value > high { term high; };
+    term value;
+};
+
+defn clamp(v: Vec3, low: Float, high: Float) [low <= high][true] -> Vec3 {
+    term vec3(clamp_scalar(v.x, low, high), clamp_scalar(v.y, low, high),
+              clamp_scalar(v.z, low, high));
+};
+
+defn transform(m: Mat3, v: Vec3) -> Vec3 {
+    term add(add(scale(m.x, v.x), scale(m.y, v.y)), scale(m.z, v.z));
+};
+
+defn compose(a: Mat3, b: Mat3) -> Mat3 {
+    term Mat3 { x: transform(a, b.x), y: transform(a, b.y), z: transform(a, b.z) };
+};
