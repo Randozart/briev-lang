@@ -348,6 +348,33 @@ on the sample point is outside this guarantee.
 
 ## Diagnostics and inspection
 
+The graphics checker distinguishes an unbound definition check from a
+logical draw and a WebGL2 draw. A successful logical plan can still fail
+when a target lacks a required interpolation rule. The [CLI tests](../../tests/graphics_plan.rs)
+exercise both early evaluation errors and late checks on live transfers.
+
+For example, replacing the arithmetic in `wrapped` in the
+[lighting helper](../../examples/geometry/lighting.bv) with a direct call
+to `Sqrt#` gives this WebGL2 diagnostic (paths abbreviated).
+
+```text
+webgl2 draw shade: intrinsic Sqrt# has no graphics binding. Use a supported graphics wrapper. For draw-wide values, compute on the host and bind the result.
+  call path: shade -> illumination (lighting.bv) -> wrapped
+```
+
+Read the last frame first. A renamed import shows both the alias and the
+exported name. A missing function may need a selective import in the
+calling file. A missing graphics intrinsic needs a supported implementation.
+The cosine in this example varies per fragment, so replacing it with a draw
+constant would change the lighting. Keep the fragment-dependent arithmetic
+in the shader. For host contracts, preserve the check before binding any
+draw-wide result.
+
+The evaluator shares an immutable call path among steps in each frame.
+WebGL2 validates the live steps after evaluation and can still name the
+helper that produced a rejected transfer. This metadata stays in the compiler.
+Import resolution errors can occur before any call path exists.
+
 A missing transfer deserves a different diagnostic from an impossible
 one. Proposed diagnostic wording for a vertex normal used directly by
 fragment lighting follows. The code is illustrative.

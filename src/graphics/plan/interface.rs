@@ -11,6 +11,13 @@ pub(crate) enum Profile {
 }
 
 impl Profile {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Logical => "logical graphics",
+            Self::WebGl2 => "webgl2",
+        }
+    }
+
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "logical" => Ok(Self::Logical),
@@ -130,7 +137,10 @@ impl<'a> Interface<'a> {
         for &id in live {
             let s = &plan.steps[id];
             if profile == Profile::WebGl2 {
-                validate_webgl(s)?;
+                validate_webgl(s).map_err(|reason| match &s.origin {
+                    Some(trace) => format!("{reason}\n  call path: {trace} -> {}", s.kind),
+                    None => format!("{}: {reason}", s.kind),
+                })?;
             }
             match &s.kind {
                 Kind::Input(_) if s.value.rate == Rate::Draw => out.uniforms.push((id, uses[id])),
@@ -204,13 +214,13 @@ fn validate_webgl(step: &Step) -> Result<(), String> {
         match t.mode {
             Mode::Linear => {
                 return Err(format!(
-                    "webgl2 %{} {} requires screen-linear interpolation, no equivalent lowering available",
+                    "webgl2 %{} {} requires screen-linear interpolation, no equivalent lowering available. Choose perspective only if its interpolation is acceptable.",
                     id, t.path
                 ));
             }
             Mode::Flat => {
                 return Err(format!(
-                    "webgl2 %{} {} requires first logical vertex, provoking vertex remap unavailable",
+                    "webgl2 %{} {} requires first logical vertex, provoking vertex remap unavailable. If the value is constant across the draw, bind it as a draw input instead.",
                     id, t.path
                 ));
             }
@@ -219,11 +229,11 @@ fn validate_webgl(step: &Step) -> Result<(), String> {
     }
     match step.value.shape {
         Shape::Matrix(1, _) | Shape::Matrix(_, 1) | Shape::Vector(1) => Err(format!(
-            "webgl2 %{id} cannot represent {} directly",
+            "webgl2 %{id} cannot represent {} directly. Use a scalar or dimensions from 2 through 4.",
             step.value.shape
         )),
         Shape::Int => Err(format!(
-            "webgl2 %{id} requires a proven integer width, Int projection unavailable"
+            "webgl2 %{id} requires a proven integer width, Int projection unavailable. Keep integer operations on the host."
         )),
         _ => Ok(()),
     }

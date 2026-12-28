@@ -607,3 +607,74 @@ fn imported_code_cannot_capture_caller_names_or_discard_contracts() {
         assert!(!dir.path().join("fixture.vert.glsl").exists());
     }
 }
+
+#[test]
+fn nested_intrinsic_failure_names_target_alias_and_real_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let shader = SHARED
+        .replace("{ illumination }", "{ gain: illumination }")
+        .replace("term illumination(", "term gain(");
+    let path = dir.path().join("draw.abv");
+    std::fs::write(&path, &shader).unwrap();
+    let helper = include_str!("../examples/geometry/lighting.bv")
+        .replace("(cosine + 1.0) * 0.5", "Sqrt#(cosine)");
+    std::fs::write(dir.path().join("lighting.bv"), helper).unwrap();
+    for (mode, profile) in [
+        ("check", "graphics check (unbound)"),
+        ("explain", "logical graphics draw shade"),
+        ("build", "webgl2 draw shade"),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_brievc"));
+        cmd.arg(mode);
+        match mode {
+            "build" => {
+                cmd.args(["--target", "webgl2", "--out"]).arg(dir.path());
+            }
+            "explain" => {
+                cmd.arg("graphics");
+            }
+            _ => {}
+        }
+        cmd.arg(&path);
+        if mode != "check" {
+            cmd.args(SHARED_ARGS.split_whitespace());
+        }
+        let out = cmd.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{err}");
+        for part in [
+            profile,
+            "intrinsic Sqrt#",
+            "host",
+            "call path: shade -> gain (illumination in ",
+            "lighting.bv) -> wrapped",
+        ] {
+            assert!(err.contains(part), "missing {part} in {err}");
+        }
+        assert!(!err.contains("import the intended operation"));
+    }
+    assert!(!dir.path().join("draw.vert.glsl").exists());
+}
+
+#[test]
+fn late_webgl_error_traces_the_live_transfer_only() {
+    let source = PAINT.replace("{ raster }", "{ raster, linear }").replace(
+        "term raster(clip, tint);",
+        "let unused = raster(clip, linear(tint)); term transfer(clip, tint);",
+    );
+    let source = format!(
+        "{source}\ndefn transfer(c: Vector<Float32,4>, v: Vector<Float32,4>) {{ term raster(c, linear(v)); }};"
+    );
+    inspect(&source, BASIC).expect("logical interpolation is valid");
+    let args = format!("{BASIC} --target webgl2");
+    let error = inspect(&source, &args).unwrap_err();
+    for part in [
+        "webgl2 draw paint",
+        "screen-linear",
+        "call path: paint -> transfer -> raster linear",
+        "perspective",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    inspect(&source.replace("linear(v)", "v"), &args).expect("dead transfer ignored");
+}

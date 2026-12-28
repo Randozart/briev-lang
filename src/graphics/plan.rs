@@ -3,7 +3,7 @@ use super::{Shape, math::Function};
 use crate::ast::BinaryOpKind;
 pub(super) use interface::Profile;
 use interface::{Interface, Mode, Transfer};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Rate {
@@ -55,6 +55,7 @@ struct Draw<'a> {
 }
 
 struct Step {
+    origin: Option<Rc<str>>,
     value: Value,
     inputs: Vec<usize>,
     kind: Kind,
@@ -63,9 +64,17 @@ struct Step {
 #[derive(Default)]
 pub(super) struct Plan {
     steps: Vec<Step>,
+    pub origin: Option<Rc<str>>,
 }
 
 impl Plan {
+    pub fn diagnostic(&self, reason: String) -> String {
+        match &self.origin {
+            Some(trace) => format!("{reason}\n  call path: {trace}"),
+            None => reason,
+        }
+    }
+
     pub fn add(
         &mut self,
         shape: Shape,
@@ -83,6 +92,7 @@ impl Plan {
             request: Request::default(),
         };
         self.steps.push(Step {
+            origin: self.origin.clone(),
             value,
             kind: op,
             inputs: args.iter().map(|a| a.id).collect(),
@@ -199,7 +209,9 @@ impl Plan {
     }
 
     pub fn emit(&self, entry: &str, result: Value) -> Result<super::build::Bundle, String> {
-        let (live, clip, interface) = self.resolve(result, Profile::WebGl2)?;
+        let (live, clip, interface) = self
+            .resolve(result, Profile::WebGl2)
+            .map_err(|e| format!("webgl2 draw {entry}: {e}"))?;
         interface.emit(
             self,
             &live,
@@ -212,7 +224,9 @@ impl Plan {
     }
 
     pub fn report(&self, entry: &str, result: Value, profile: Profile) -> Result<String, String> {
-        let (live, clip, interface) = self.resolve(result, profile)?;
+        let (live, clip, interface) = self
+            .resolve(result, profile)
+            .map_err(|e| format!("{} draw {entry}: {e}", profile.label()))?;
         let mut report = format!("graphics {entry} (triangle, logical plan)\n");
         for id in live {
             let s = &self.steps[id];
