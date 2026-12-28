@@ -1,3 +1,12 @@
+## 2026-12-28 — x86-64 BAD division destroyed unread operands
+
+The old quotient and remainder rows loaded the dividend into rax and
+sign-extended it into rdx before reading a divisor in either register.
+For a literal divisor the row instead overwrote rcx before reading the
+dividend there. The native matrix reproduced 140 failures in 508 cases.
+The [fixed-input plan](docs/plans/2026-12-28-120744-bad-merge-and-division.md)
+records the overlap policy and hardware trap checks.
+
 ## 2026-12-28 — Indirect memory and reactor identity gaps
 
 The [fact layer tests](src/hir/fact_layer.rs) reproduced a missing pointee

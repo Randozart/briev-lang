@@ -22,9 +22,9 @@ This ledger documents **strict default lowering** (`brievc bad` with no optimize
 ## Strict default selection policy
 
 - rule target block: matching family row, else explicit default row, else compile error
-- rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present
+- rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present except @protect-right rows which select on operand 3
 - rule illegal immediate: materialize each immediate through scratch_int then scratch_int2, skipping operands and registers live on any successor, and emit the reg form; no free scratch is a compile error
-- rule input order: independent by default; @commute permits swapping equal-order inputs for overlap; @ordered rejects right overlap
+- rule input order: independent by default; @protect-right=A,B preserves input 3 in a live-safe scratch when it aliases rA or rB before its last read; @commute permits swapping equal-order inputs for overlap; @ordered rejects right overlap
 - rule availability: absent target row is a compile error; no implicit fallback or target remap
 - rule allocator: portable r0-r15 and f0-f15 rows only; exclude return registers r0/f0, reserved ABI parameters and op clobbers; reserve up to two spill scratches per class; exhaustion spills to a frame or is a compile error
 - strict default: declared rewrites are not applied; emitted target assembly is the selected config recipe
@@ -312,7 +312,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `csrr` | `riscv64` | independent | `csrr $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `csrs` | `riscv64` | independent | `csrs $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `csrw` | `riscv64` | independent | `csrw $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `div` | `x86_64` | independent | `movq $2, %rax; cqto; idivq $3; movq %rax, $1` | distinct immediate form | `movq $3, %rcx; movq $2, %rax; cqto; idivq %rcx; movq %rax, $1` | register 4 instructions, immediate 5 instructions |
+| `div` | `x86_64` | @protect-right=0,2 | `movq $2, %rax; cqto; idivq $3; movq %rax, $1` | distinct immediate form for operand 3 only | `movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rax, $1` | register 4 instructions, immediate 5 instructions plus a copy if input 3 is r0 or r2 |
 | `div` | `aarch64` | independent | `sdiv $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `div` | `riscv64` | independent | `div $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `div` | `thumb` | independent | `sdiv $1, $2, $3` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
@@ -476,7 +476,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `loadoff` | `riscv64` | independent | `ld $1, $3($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `loadoff` | `thumb` | independent | `ldr $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `loadoff` | `ptx` | independent | `ld.global.u64 $1, [$2+$3]` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mod` | `x86_64` | independent | `movq $2, %rax; cqto; idivq $3; movq %rdx, $1` | distinct immediate form | `movq $3, %rcx; movq $2, %rax; cqto; idivq %rcx; movq %rdx, $1` | register 4 instructions, immediate 5 instructions |
+| `mod` | `x86_64` | @protect-right=0,2 | `movq $2, %rax; cqto; idivq $3; movq %rdx, $1` | distinct immediate form for operand 3 only | `movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rdx, $1` | register 4 instructions, immediate 5 instructions plus a copy if input 3 is r0 or r2 |
 | `mod` | `aarch64` | independent | `sdiv x9, $2, $3; msub $1, x9, $3, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
 | `mod` | `riscv64` | independent | `rem $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mod` | `thumb` | independent | `sdiv $1, $2, $3; muls $1, $1, $3; subs $1, $2, $1` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |

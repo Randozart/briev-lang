@@ -34,6 +34,8 @@ pub enum InputOrder {
     Independent,
     Commute,
     Ordered,
+    /// The right input must survive writes to these fixed registers.
+    ProtectRight(u8, u8),
 }
 
 /// The concrete form selected for one lowered instruction. This is the
@@ -309,6 +311,18 @@ fn parse_isa_row(
             let (order, forms) = match forms.split_once(' ') {
                 Some(("@commute", tail)) => (InputOrder::Commute, tail),
                 Some(("@ordered", tail)) => (InputOrder::Ordered, tail),
+                Some((tag, tail)) if tag.starts_with("@protect-right=") => {
+                    let (a, b) = tag["@protect-right=".len()..]
+                        .split_once(',')
+                        .expect("@protect-right requires two portable integer register indices");
+                    (
+                        InputOrder::ProtectRight(
+                            a.parse().expect("register index"),
+                            b.parse().expect("register index"),
+                        ),
+                        tail,
+                    )
+                }
                 _ => (InputOrder::Independent, forms),
             };
             let (reg_form, imm) = match forms.rsplit_once('|') {

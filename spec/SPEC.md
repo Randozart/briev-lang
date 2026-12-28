@@ -5887,14 +5887,20 @@ The compiler's **Portability Ledger** (`brievc bad --portability`, generated at
 lowering. For each core operation it records the semantic contract and flags,
 per-target reg/imm templates, roles and clobbers, availability gaps, portable
 register bindings, and the current allocator policy. Selection is deterministic:
-with no immediate operand the reg form is used; with any immediate, a distinct
+by default, with no immediate operand the reg form is used. With any immediate, a distinct
 imm form is used when the row defines one, otherwise the shared reg form when it
 accepts immediates, otherwise each immediate is materialized through
 `scratch_int`/`scratch_int2` and the reg form is emitted. The materializer
 skips operand overlaps and temporaries whose values may be read along
 either successor before a full overwrite. It rejects exhaustion without
 adding a spill. This guarantee applies to shared immediate materialization.
-Fixed clobbers and the caller-save convention still apply. A missing target row,
+For `@protect-right=A,B` rows only operand 3 selects the immediate form.
+When that input aliases rA or rB, the compiler first copies it to a safe
+temporary. A full destination written after the last input read may serve
+as that temporary if it holds no input. This protects x86-64 `div` and
+`mod` divisors in r0 or r2. The immediate form reads the dividend before
+overwriting r1. Fixed clobbers and the caller-save convention still apply.
+A missing target row,
 register binding, feature or operand constraint is a compile error: `.bad`
 never silently falls back or remaps. Declared rewrites (such as low-product
 `mul` by a positive power of two) are recorded as inactive canonicalisation

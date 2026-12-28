@@ -1700,6 +1700,56 @@ mod appgrade_tests {
     }
 
     #[test]
+    fn fixed_inputs_protect_divisors_before_implicit_writes() {
+        for (op, name, physical) in [
+            ("div", "r0", "%rax"),
+            ("div", "rdx", "%rdx"),
+            ("div", "den", "%rdx"),
+            ("mod", "r0", "%rax"),
+            ("mod", "rdx", "%rdx"),
+            ("mod", "den", "%rdx"),
+        ] {
+            let src = format!("alias den = r2\nf:\n    {op} r4, r1, {name}\n    ret\n");
+            let asm = lower_ok(&src, "x86_64");
+            let expected = format!("movq {physical}, %r11\nmovq %rcx, %rax\ncqto\nidivq %r11");
+            assert!(asm.contains(&expected), "{src}: {asm}");
+        }
+        for op in ["div", "mod"] {
+            let src = format!("f:\n    {op} r4, r1, 5\n    ret\n");
+            let asm = lower_ok(&src, "x86_64");
+            assert!(
+                asm.contains("movq %rcx, %rax\nmovq $5, %rcx\ncqto\nidivq %rcx"),
+                "{asm}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_inputs_respect_liveness_and_leave_safe_registers_alone() {
+        let src = "f:\n    div r4, r1, r2\n    mov r0, r9\n    ret\n";
+        let asm = lower_ok(src, "x86_64");
+        assert!(asm.contains("movq %rdx, %r10"), "{asm}");
+        let safe = lower_ok("f:\n    div r4, r0, r1\n    ret\n", "x86_64");
+        assert!(safe.starts_with("f:\ncqto\nidivq %rcx"), "{safe}");
+        let reuse = lower_ok(
+            "f:\n    mod r8, r9, r2\n    mov r0, r8\n    ret\n",
+            "x86_64",
+        );
+        assert!(
+            reuse.contains("movq %rdx, %r10\nmovq %r11, %rax"),
+            "{reuse}"
+        );
+        let literal = lower_ok("f:\n    div r4, 17, r1\n    ret\n", "x86_64");
+        assert!(
+            literal.contains("movq $17, %rax\ncqto\nidivq %rcx"),
+            "{literal}"
+        );
+        let blocked = src.replace("mov r0, r9", "add r0, r9, r8");
+        let err = generate(&blocked, "x86_64").unwrap_err();
+        assert!(err.contains("no free materialization"), "{err}");
+    }
+
+    #[test]
     fn math_ops_mod_mulhi_slt() {
         // x86 has a distinct immediate template. RV64 and AArch64 use
         // the shared materializer for a constant divisor.
@@ -1708,7 +1758,7 @@ mod appgrade_tests {
         let x86 = lower_ok(src, "x86_64");
         let joined = x86.replace('\n', "; ");
         assert!(
-            joined.contains("cqto; idivq %rdx; movq %rdx, %rax"),
+            joined.contains("movq %rdx, %r10; movq %rcx, %rax; cqto; idivq %r10; movq %rdx, %rax"),
             "{}",
             x86
         );

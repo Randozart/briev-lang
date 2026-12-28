@@ -700,10 +700,14 @@ fn lowering_info(lowering: &BadIsaLowering, target: Option<&TargetInfo>) -> Lowe
         ImmHandling::Form(template) => Some(instruction_count(template)),
         ImmHandling::Illegal => None,
     };
-    let expansion = expansion_summary(lowering, register_instructions, immediate_instructions);
+    let mut expansion = expansion_summary(lowering, register_instructions, immediate_instructions);
+    if let InputOrder::ProtectRight(a, b) = lowering.order {
+        let _ = write!(expansion, " plus a copy if input 3 is r{a} or r{b}");
+        immediate_policy = "distinct immediate form for operand 3 only".into();
+    }
     LoweringInfo {
         target: lowering.target.clone(),
-        input_order: input_order_label(lowering.order).to_string(),
+        input_order: input_order_label(lowering.order),
         register_form: lowering.reg_form.clone(),
         immediate_policy,
         immediate_form,
@@ -843,11 +847,12 @@ fn target_sort_key(family: &str) -> (u8, String) {
     (rank, family.to_string())
 }
 
-fn input_order_label(order: InputOrder) -> &'static str {
+fn input_order_label(order: InputOrder) -> String {
     match order {
-        InputOrder::Independent => "independent",
-        InputOrder::Commute => "@commute",
-        InputOrder::Ordered => "@ordered",
+        InputOrder::Independent => "independent".into(),
+        InputOrder::Commute => "@commute".into(),
+        InputOrder::Ordered => "@ordered".into(),
+        InputOrder::ProtectRight(a, b) => format!("@protect-right={a},{b}"),
     }
 }
 

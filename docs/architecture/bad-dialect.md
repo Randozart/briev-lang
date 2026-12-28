@@ -210,6 +210,16 @@ the right input first. Three-address targets can use that overlap directly.
 These rules apply locally to core instructions. They do not analyze
 flags across instructions or rewrite raw assembly.
 
+For x86-64 `div` and `mod`, `@protect-right=0,2` marks the accumulator
+and sign-extension registers. In `mod r4, r1, r2`, copying the divisor
+out of r2 must precede `cqto`. The compiler tries r9 then r8, respecting
+operand overlap and both successor paths. A late destination may hold
+the copy when it is also a configured temporary and holds no input.
+Exhaustion is an error. For `div r4, r1, 5`, the dividend moves to r0
+before the constant overwrites r1. The declared clobbers still apply.
+Signed division uses hardware truncation toward zero and retains x86
+divide errors for zero divisors and minimum signed integer divided by −1.
+
 Floating point (double precision, `f0`-`f15`): `fmov fadd fsub fmul
 fdiv fneg fabs fcmp fload fstore fjz fjnz fjlt fjle fjgt fjge itof
 ftoi` — the fj family mirrors the integer j-family. Float literals
@@ -285,7 +295,8 @@ scratch/ABI scalars, and the current allocator policy.
 Key contract rules:
 
 - **Strict and deterministic.** With no immediate operand, the reg form is
-  emitted. With any immediate operand, the distinct imm form is used when the
+  emitted. For `@protect-right` rows only operand 3 selects the immediate
+  form. Otherwise any immediate selects the distinct imm form when the
   row defines one; otherwise the shared reg form when it accepts immediates;
   otherwise each immediate is materialized through `scratch_int` /
   `scratch_int2` and the reg form is emitted. A float immediate in a template
