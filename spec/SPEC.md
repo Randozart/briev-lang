@@ -5887,6 +5887,116 @@ encode and relax machine assembly but are not general optimizing compilers; PTX
 final SASS is `ptxas`-defined. No external optimizing adapter such as
 `--optimizer=llvm` is exposed until a verified `.bad` → IR lowering exists.
 
+#### Portable operation contract (proposed)
+
+This section defines the intended language. The [delivery plan](../docs/plans/2026-12-28-102317-bad-portable-branches.md)
+tracks implementation. Use the [current ledger](../docs/architecture/bad-portability-ledger.md)
+for availability. In particular, today's three-operand `jz` and `jnz` mean
+equality and inequality. The new spellings and options below are design
+requirements until qualified.
+
+**Observable behavior.** Each operation must specify operand roles and
+classes, legal widths, signed interpretation, overflow, faults, reads,
+writes, preserved state, flags, memory effects and control successors.
+For each target publish the required capabilities, deterministic default,
+alternatives, constraints, temporaries and clobbers. Classify a selected
+form as Native (one machine operation), Expanded (a sequence), Specialised
+(a feature or operand rule, with its underlying expansion) or Unsupported.
+An unsupported form must identify the operand or missing capability, target,
+source location and a legal remedy. Never substitute weaker semantics.
+
+**Branches.** Evaluate inputs before any writes. A true predicate transfers
+to the label, otherwise execution falls through. These operations require
+no prior flag producer. A label occupies only the final operand position.
+
+| Proposed spelling | Predicate |
+| --- | --- |
+| `jz a, L`, `jnz a, L` | a equals zero, or differs from zero |
+| `jeq a, b, L`, `jne a, b, L` | equal, or unequal at operand width |
+| `jlt jle jgt jge` with a, b, L | signed less, at most, greater, at least |
+| `jlo jls jhi jhs` with a, b, L | unsigned below, at most, above, at least |
+| `jset a, k, L`, `jclear a, k, L` | bit k set or clear, bit zero least significant, 0 ≤ k < width |
+
+General comparisons accept a register or integer immediate on the right.
+Reject an invalid bit index without wrapping. During migration diagnose
+`jz r0, 7, L` with “use `jeq r0, 7, L`” and `jnz r0, 0, L` with
+“use `jnz r0, L`”. Migrate friendly zero aliases and equality aliases
+with their expansions. Retire the old arities without a compatibility mode.
+Keep flag-based `cmp` separate and capability checked.
+
+**Values.** Three-operand `seq sne slt sltu sle sleu sgt sgtu sge sgeu`
+write exactly zero or one to the first operand. Ordered comparisons with
+suffix u are unsigned. `select dst, cond, yes, no` copies yes for any
+nonzero condition and no otherwise. Read all inputs before replacing dst,
+including when they overlap. Candidates include x86 test/cmov, AArch64
+cmp/csel, RV64 Zicond sequences or a baseline expansion, PTX setp/selp
+and WebAssembly select. These are candidates subject to width, side
+effects, features and cost. WebAssembly support remains prospective.
+
+**Registers.** Portable numbered bindings must be predictable from the
+target profile. Report additional registers available to symbolic allocation
+separately. Account for physical aliases including subregisters, implicit
+operands, ABI reservations, fixed clobbers and live values on every successor.
+Under `--scratch=auto` use a proven free temporary, under `reserved` use only
+the explicitly reserved set, and under `none` require a scratch-free form.
+Try legal alternatives before failing with a register-specific explanation.
+Spills require permission and a valid stack contract, especially in
+freestanding code. No expansion may destroy an unread input or silently
+change preserved state. Apply the same rules to built-ins and overrides.
+
+**Encoding and policy.** Validate each operand against its position,
+range, alignment and immediate encoding. Consider direct, shifted, split,
+materialised and literal-pool forms where legal. Respect relocation,
+memory and scratch restrictions. Explain a rejected constant at source.
+Keep strict predictable lowering as the initial default (`-O0`). Choose
+efficient legal encodings within that contract. Enable proven local
+simplifications at `-O1`. Reserve `-O2` for broader analysis and `-Os`
+and `-Oz` for increasing size priority. Publish default changes explicitly.
+An optional `--optimizer=llvm` requires a semantics-preserving IR translation.
+
+At matching width consider low-product multiplication by powers of two
+as a left shift, unsigned division as logical right shift and unsigned
+remainder as masking. Signed division rounds toward zero, so arithmetic
+right shift alone fails for negative odd dividends. Consider zero and one
+identities, add zero, self moves, zero shifts, increment, negation, complement
+and fused addressing only when flags, extension, traps, memory and aliases
+agree. Zero tests may use x86 test plus branch, AArch64 CBZ/CBNZ or RV64
+beq/bne against zero. Bit tests may use TBZ/TBNZ on AArch64. Require
+counterexamples for each rule's excluded cases.
+
+**Inspection and overrides.** Extend the ledger with program-specific
+`brievc bad program.bad --explain`, optional `--format json`,
+`--compare-targets`, `--registers` and `--features`. Trace each source
+span to selected rules, reasons, physical bindings, rejected alternatives,
+temporaries, clobbers and output. Distinguish pseudo-instructions, estimates
+and verified machine sequences. Do not promise cycles. Feature-qualified
+`targ` arms (candidate names `x86_64.avx2`, `x86_64.avx512`,
+`aarch64.neon`, `riscv64.v`) must match enabled capabilities before a
+generic fallback. Diagnose ambiguity and warn on demonstrably redundant arms.
+
+**Coverage.** Track capability families independently of target availability.
+
+- Integer carry and borrow, wide and saturating arithmetic, min/max,
+  absolute difference, multiply-accumulate, counts, rotates, reversal,
+  extraction and insertion.
+- Indexed and scaled memory, pre/post updates, alignment, volatile access,
+  prefetch, ordered atomics and fences.
+- Indirect transfers, jump tables, tail calls, conditional returns, traps
+  and breaks. Gate privileged operations by target and execution environment.
+- SIMD widths, lane types, arithmetic, shuffles, saturation and reductions.
+- Reusable std/bad modules for bits, math, memory, search, sort, queues,
+  graphics, spatial operations, fixed point, boot, debug and SIMD. Keep
+  application algorithms in libraries and exercise them in real consumers.
+
+**Qualification.** Compare reference semantics with assembled execution.
+Cover widths, extremes, immediate boundaries, alias matrices, preservation,
+flags, memory and both branch edges. Record native x86, emulated AArch64,
+RV64 and Thumb, device PTX and eventual WebAssembly runtime evidence
+separately. Missing device evidence stays unverified. For each operation
+publish syntax, effect, example, pitfalls, mappings, cost evidence and
+diagnostics in the reference. Derive Learn Briev, field manual and
+AssemBLOCK explanations from the same contracts.
+
 #### Target blocks
 
 A target block selects instructions at compile time inside a label or a
