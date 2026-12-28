@@ -171,7 +171,7 @@ tracking. Blank lines are inert. `//` comments (respecting string literals).
 
 `mov add sub mul div mod mulhi mulhiu and or xor shl shr sar not neg
 slt sltu zextb sextb zexth sexth load store ldb ldub ldh lduh stb sth loadoff storeoff cmp
-jmp jz jnz jeq jne jlt jle jgt jge jlo jls jhi jhs call ret push pop push2
+jmp jz jnz jset jclear jeq jne jlt jle jgt jge jlo jls jhi jhs call ret push pop push2
 pop2 nop syscall halt addr`
 
 ### Unpack a sample without naming a target
@@ -339,6 +339,16 @@ Both forms evaluate their own condition. A false condition falls through.
 The former three-operand JZ and JNZ spellings are errors. Friendly aliases
 follow the same split between JumpIfZero and JumpIfEqual, and between
 JumpIfNotZero and JumpIfNotEqual.
+
+Use `jset r0, 7, .ready` to take the branch when bit 7 is one.
+`jclear r0, 7, .waiting` takes it when that bit is zero. The index is a
+constant, counted from the right starting at zero. Bit 7 selects mask
+128. Thumb accepts 0–31, the other targets 0–63. Out-of-range indices
+fail at compile time. AArch64 uses TBNZ/TBZ, x86 uses BT and carry,
+Thumb tests a one-bit mask, and PTX extracts a single bit. RV64 shifts
+left by 63 minus the index and tests the sign in a temporary. Keep one
+scratch available on RV64. Friendly aliases are JumpIfBitSet and
+JumpIfBitClear.
 
 Offset access is a first-class op: `loadoff`/`storeoff d, base, imm`.
 Sub-width fields ride `ldb/ldub/ldh/lduh/stb/sth` via `.w8/.w16/.w32`

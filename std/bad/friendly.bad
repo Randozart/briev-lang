@@ -27,6 +27,8 @@ alias Addr = addr
 alias Arg = arg
 
 alias Jump = jmp
+alias JumpIfBitSet = jset
+alias JumpIfBitClear = jclear
 alias JumpIfEqual = jeq
 alias JumpIfNotEqual = jne
 alias JumpIfZero = jz

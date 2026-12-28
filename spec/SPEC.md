@@ -5987,7 +5987,12 @@ This section defines the intended language. The [delivery plan](../docs/plans/20
 tracks implementation. Use the [current ledger](../docs/architecture/bad-portability-ledger.md)
 for availability. Integer equality uses three operands in `jeq` and
 `jne`. Register tests against zero use two operands in `jz` and `jnz`.
-These forms are implemented. Indexed bit tests remain proposed.
+These forms and indexed bit tests are implemented. `jset` and `jclear`
+require an integer register, constant index and label. The ledger slots
+`bit32` and `bit64` accept 0–31 and 0–63 respectively. Index zero selects
+the least significant bit. Neither operation changes the tested register.
+On RV64 the selected bit shifts into the sign position in one live-safe
+temporary. PTX uses reserved %bit64 and %p1. Branch reach is target-specific.
 
 **Observable behavior.** Each operation must specify operand roles and
 classes, legal widths, signed interpretation, overflow, faults, reads,

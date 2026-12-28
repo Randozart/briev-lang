@@ -493,7 +493,7 @@ mod tests {
 
     // ── bad<ptx> kernel units (2026-10-01, bad-ptx-family plan M3) ──
 
-    fn kernel(body: &str) -> BadKernel {
+    pub(super) fn kernel(body: &str) -> BadKernel {
         generate_bad_kernel(BadKernelReq {
             body,
             param: "state",
@@ -1601,6 +1601,21 @@ mod appgrade_tests {
         let riscv = lower_ok(src, "riscv64");
         assert!(riscv.contains("blt a0, a1, loop"), "{}", riscv);
         assert!(riscv.contains("bgeu a0, a1, loop"), "{}", riscv);
+    }
+
+    #[test]
+    fn indexed_branch_respects_source_and_both_successors() {
+        let src = ".const TOP 63\nf:\n    jset r10, TOP, .yes\n    ret\n.yes:\n    ret\n";
+        let rv = lower_ok(src, "riscv64");
+        assert!(rv.contains("slli t3, t2, (63-63)"), "{rv}");
+        let busy = "f:\n    jclear r0, 7, .yes\n    mov r0, r10\n    ret\n.yes:\n    mov r0, r11\n    ret\n";
+        assert!(
+            generate(busy, "riscv64")
+                .unwrap_err()
+                .contains("no free materialization")
+        );
+        let ptx = super::tests::kernel("start:\n    jset r0, 63, start\n    jclear r1, 0, start\n");
+        assert!(ptx.ptx_text.contains("bfe.u64 %bit64, %rd0, 63, 1"));
     }
 
     #[test]

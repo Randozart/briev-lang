@@ -223,6 +223,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `int` | system | 1 | `x86_64` | u1 | none | x86 BIOS software interrupt with immediate vector; other targets have no row and fail loudly. | target-defined |
 | `invlpg` | system | 1 | `x86_64` | u1 | none | x86_64-only invalidate the TLB entry for the memory operand address. | target-defined |
 | `itof` | conversion | 2 | `x86_64`, `aarch64`, `riscv64` | d1, u2 | none | Convert a signed target-word integer to IEEE-754 double in an FP register. | none |
+| `jclear` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, branch, sym | none | Branch when the selected bit is clear. The constant index starts at zero at the least significant bit. Otherwise fall through. Input unchanged. | no portable flag result |
 | `jeq` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written. | none |
 | `jge` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is greater than or equal to rhs. | none |
 | `jgt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is greater than rhs. | none |
@@ -235,6 +236,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `jmp` | control | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | jump, sym | none | Unconditional control transfer to a named label or symbol; writes no register. | none |
 | `jne` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written. | none |
 | `jnz` | control | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, branch, sym | none | Branch to the label if the register differs from zero, otherwise fall through. | no portable flag result |
+| `jset` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, branch, sym | none | Branch when the selected bit is set. The constant index starts at zero at the least significant bit. Otherwise fall through. Input unchanged. | no portable flag result |
 | `jz` | control | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, branch, sym | none | Branch to the label if the register equals zero, otherwise fall through. | no portable flag result |
 | `ldb` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one byte at address and sign-extend it to target word width into destination. | none |
 | `ldh` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one target-order 16-bit halfword and sign-extend it to target word width. | none |
@@ -398,6 +400,11 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `itof` | `x86_64` | `fp g/int` | independent | `cvtsi2sdq $2, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `itof` | `aarch64` | `fp g/int` | independent | `scvtf $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `itof` | `riscv64` | `fp g/int` | independent | `fcvt.d.l $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jclear` | `x86_64` | `g bit64 symbol` | independent | `btq $2, $1; jnc $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jclear` | `aarch64` | `g bit64 symbol` | independent | `tbz $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jclear` | `riscv64` | `g bit64 symbol` | independent | `slli $tmp, $1, (63-$2!); bgez $tmp, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jclear` | `thumb` | `g bit32 symbol` | independent | `tst.w $1, #(1 << $2!); beq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jclear` | `ptx` | `g bit64 symbol` | independent | `bfe.u64 %bit64, $1, $2, 1; setp.eq.u64 %p1, %bit64, 0; @%p1 bra $3` | shared register/immediate form | same as register form | 3 instructions for both forms |
 | `jeq` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jeq` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jeq` | `riscv64` | `g/int g/int symbol` | independent | `beq $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
@@ -458,6 +465,11 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `jnz` | `riscv64` | `g symbol` | independent | `bne $1, zero, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `jnz` | `thumb` | `g symbol` | independent | `cmp $1, #0; bne $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jnz` | `ptx` | `g symbol` | independent | `setp.ne.s64 %p1, $1, 0; @%p1 bra $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jset` | `x86_64` | `g bit64 symbol` | independent | `btq $2, $1; jc $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jset` | `aarch64` | `g bit64 symbol` | independent | `tbnz $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jset` | `riscv64` | `g bit64 symbol` | independent | `slli $tmp, $1, (63-$2!); bltz $tmp, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jset` | `thumb` | `g bit32 symbol` | independent | `tst.w $1, #(1 << $2!); bne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jset` | `ptx` | `g bit64 symbol` | independent | `bfe.u64 %bit64, $1, $2, 1; setp.ne.u64 %p1, %bit64, 0; @%p1 bra $3` | shared register/immediate form | same as register form | 3 instructions for both forms |
 | `jz` | `x86_64` | `g symbol` | independent | `testq $1, $1; je $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jz` | `aarch64` | `g symbol` | independent | `cbz $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `jz` | `riscv64` | `g symbol` | independent | `beq $1, zero, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
@@ -719,5 +731,7 @@ The compiler **does not** apply these rewrites in strict mode. They are recorded
 ## Target caveats and discrepancies
 
 - **div** — PTX div.u64 disagrees with the signed x86_64/AArch64/RV64 rows; record a target-specific exception or fix the PTX row separately
+- **jclear** — RV64 needs one live-safe scratch. PTX uses reserved %bit64 and %p1. Native branch displacement limits apply.
+- **jset** — RV64 needs one live-safe scratch. PTX uses reserved %bit64 and %p1. Native branch displacement limits apply.
 - **mod** — no PTX row exists; AArch64 uses sdiv plus msub, Thumb uses sdiv plus mls. The quotient must preserve both inputs
 

@@ -487,6 +487,8 @@ fn portable_branch(instr: &BadInstr) -> bool {
     matches!(
         instr.mnemonic.as_str(),
         "jmp"
+            | "jset"
+            | "jclear"
             | "jeq"
             | "jne"
             | "jz"

@@ -47,6 +47,8 @@ impl Lowerer<'_> {
                     "s12" => "expected -2048 through 2047",
                     "neg12" => "expected -2047 through 2048 before negation",
                     "s32" => "expected -2147483648 through 2147483647",
+                    "bit64" => "expected a constant bit index from 0 through 63",
+                    "bit32" => "expected a constant bit index from 0 through 31",
                     "shift64" => "expected a count from 0 through 63",
                     "cr" => "expected control register number 0, 2, 3, 4 or 8",
                     "add12" => "expected magnitude 0 through 4095, optionally shifted left by 12",
@@ -117,7 +119,8 @@ fn fits(encoding: &str, n: i64) -> bool {
         "half" => (-32768..=65535).contains(&n),
         "word32" => i32::try_from(n).is_ok() || u32::try_from(n).is_ok(),
         "cr" => matches!(n, 0 | 2 | 3 | 4 | 8),
-        "shift64" => (0..64).contains(&n),
+        "bit32" => (0..32).contains(&n),
+        "bit64" | "shift64" => (0..64).contains(&n),
         "left32" => (0..32).contains(&n),
         "right32" => (1..=32).contains(&n),
         "offset32" => (-255..=4095).contains(&n),
@@ -166,7 +169,8 @@ mod tests {
         );
         let asm = generate(&src, target).unwrap();
         if toolchain_available(target.split('-').next().unwrap()) {
-            let path = test_dir(&format!("encoding_{}", good.len())).join(format!("{target}.o"));
+            let path = test_dir(&format!("encoding_{}_{}", good.len(), bad.len()))
+                .join(format!("{target}.o"));
             assemble(&asm, target, &path).unwrap_or_else(|e| panic!("{asm}\n{e}"));
         }
     }
@@ -235,6 +239,28 @@ mod tests {
                 "sth 65536, r1",
                 "shl r0, r1, 64",
             ],
+        );
+    }
+
+    #[test]
+    fn bit_branch_bounds_and_operand_classes() {
+        for target in ["x86_64", "aarch64", "riscv64"] {
+            boundaries(
+                target,
+                &["jset r0, 0, entry", "jclear r0, 63, entry"],
+                &[
+                    "jset r0, 64, entry",
+                    "jclear r0, -1, entry",
+                    "jset r0, r1, entry",
+                    "jclear f0, 0, entry",
+                    "jset r0, 1, .missing",
+                ],
+            );
+        }
+        boundaries(
+            "thumbv7m-none-eabi",
+            &["jset r1, 31, entry", "jclear r1, 0, entry"],
+            &["jset r0, 32, entry", "jclear r1, -1, entry"],
         );
     }
 
