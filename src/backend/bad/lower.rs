@@ -90,6 +90,7 @@ pub struct Lowerer<'a> {
     float_pool: std::cell::RefCell<FloatPool>,
     graph: Option<liveness::Graph>,
     scratch_live: Vec<u8>,
+    allowed_scratch: u8,
     out: String,
     errors: Vec<String>,
     trace: bool,
@@ -155,6 +156,7 @@ impl<'a> Lowerer<'a> {
             float_pool: std::cell::RefCell::new(FloatPool::default()),
             graph: None,
             scratch_live: Vec::new(),
+            allowed_scratch: 3,
             out: String::new(),
             errors: Vec::new(),
             trace: false,
@@ -1197,6 +1199,145 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Reservations narrow the target pool. They never override input or CFG liveness.
+    pub(super) fn restrict_scratch(
+        &mut self,
+        mode: &str,
+        reserve: Option<&str>,
+    ) -> Result<(), String> {
+        self.allowed_scratch = match (mode, reserve) {
+            ("auto", None) => 3,
+            ("none", None) => 0,
+            ("reserved", Some(names)) => self.reserved_mask(names)?,
+            ("reserved", None) => {
+                return Err("--scratch=reserved requires --reserve=rN[,rM]".into());
+            }
+            ("auto" | "none", Some(_)) => {
+                return Err("--reserve requires --scratch=reserved".into());
+            }
+            _ => {
+                return Err(format!(
+                    "invalid --scratch={mode}, expected auto, reserved or none"
+                ));
+            }
+        };
+        Ok(())
+    }
+
+    fn reserved_mask(&self, names: &str) -> Result<u8, String> {
+        let pool = self.scratches();
+        let mut mask = 0;
+        for name in names.split(',') {
+            let Some(i) = pool.iter().position(|&r| r == Some(name)) else {
+                return Err(format!(
+                    "invalid scratch reservation `{name}` for {} (configured: {})",
+                    self.family,
+                    pool.into_iter().flatten().collect::<Vec<_>>().join(", ")
+                ));
+            };
+            if mask & (1 << i) != 0 {
+                return Err(format!("duplicate scratch reservation `{name}`"));
+            }
+            mask |= 1 << i;
+        }
+        Ok(mask)
+    }
+
+    /// The quotient lives until the final multiply-subtract reads both sources.
+    fn quotient_can_use_output(
+        &self,
+        instr: &BadInstr,
+        env: &HashMap<String, Bound>,
+    ) -> Result<bool, String> {
+        let token = |n| {
+            self.operand_text(
+                instr,
+                Ref {
+                    n,
+                    width: None,
+                    bare: false,
+                    named: false,
+                },
+                env,
+                false,
+            )
+        };
+        let dst = token(1)?;
+        Ok(dst != token(2)? && dst != token(3)?)
+    }
+
+    /// One recipe-local register can be referenced multiple times.
+    fn template_scratch(
+        &self,
+        template: &str,
+        instr: &BadInstr,
+        env: &HashMap<String, Bound>,
+    ) -> Result<Option<&'static str>, String> {
+        if template.contains("$tmp") {
+            return Ok(Some("$tmp"));
+        }
+        if template.contains("$quot") && !self.quotient_can_use_output(instr, env)? {
+            return Ok(Some("$quot"));
+        }
+        Ok(None)
+    }
+
+    fn bind_template(
+        &self,
+        template: &str,
+        slot: Option<&str>,
+        scratch: Option<&String>,
+    ) -> Result<Option<String>, String> {
+        let Some(slot) = slot else {
+            return Ok(template
+                .contains("$quot")
+                .then(|| template.replace("$quot", "$1")));
+        };
+        let name = scratch.ok_or("missing template temporary")?;
+        let physical = self
+            .regs
+            .resolve(name, &self.family)
+            .ok_or("missing scratch binding")?;
+        if self.trace {
+            eprintln!("trace: template scratch {slot} = {name} ({physical})");
+        }
+        Ok(Some(template.replace(slot, physical)))
+    }
+
+    /// Allocate all temporaries for one expanded instruction together, so
+    /// template internals cannot alias an already materialized operand.
+    fn temporaries(
+        &mut self,
+        instr: &BadInstr,
+        env: &HashMap<String, Bound>,
+        count: usize,
+    ) -> Result<Vec<String>, String> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let live = self
+            .scratch_live
+            .pop()
+            .ok_or("missing scratch liveness for expanded operation")?;
+        let available = self.scratch_candidates(instr, env, live);
+        if available.len() < count {
+            let pool = self
+                .scratches()
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "`{}` (line {}) has no free materialization scratch on `{}` ({pool} live, occupied or unavailable under scratch policy, need {count}, available {}) - free a scratch, change --scratch or load the value into a register yourself",
+                instr.mnemonic,
+                instr.span.line,
+                self.family,
+                available.len()
+            ));
+        }
+        Ok(available)
+    }
+
     /// Prefer a free register over reusing an input. A staged count
     /// shift can run in place on a dead full-width left source because
     /// its first move becomes a self move. Never overwrite the count.
@@ -1239,7 +1380,8 @@ impl<'a> Lowerer<'a> {
             .enumerate()
             .filter_map(|(i, name)| {
                 let name = name?;
-                (blocked & !reusable & (1 << i) == 0
+                (self.allowed_scratch & (1 << i) != 0
+                    && blocked & !reusable & (1 << i) == 0
                     && !env.contains_key(name)
                     && !self.param_env.contains_key(name)
                     && !self.aliases.contains_key(name)
@@ -1263,18 +1405,10 @@ impl<'a> Lowerer<'a> {
         instr: &mut BadInstr,
         env: &HashMap<String, Bound>,
         depth: usize,
-        indices: Vec<Temporary>,
+        assignments: impl Iterator<Item = (Temporary, String)>,
     ) -> Result<Option<BadInstr>, String> {
-        if indices.is_empty() {
-            return Ok(None);
-        }
-        let live = self
-            .scratch_live
-            .pop()
-            .ok_or("missing scratch liveness for expanded operation")?;
-        let mut available = self.scratch_candidates(instr, env, live).into_iter();
         let mut write_back = None;
-        for temporary in indices {
+        for (temporary, scratch) in assignments {
             let idx = match temporary {
                 Temporary::Input(i) => i,
                 Temporary::Result => 0,
@@ -1287,10 +1421,6 @@ impl<'a> Lowerer<'a> {
                     instr.mnemonic, instr.span.line, self.family
                 ));
             }
-            let scratch = available.next().ok_or_else(|| format!(
-                "`{}` (line {}) has operand(s) with no free materialization scratch on `{}` ({} live, occupied or unavailable) - free a scratch or load the value into a register yourself",
-                instr.mnemonic, instr.span.line, self.family, self.scratches().into_iter().flatten().collect::<Vec<_>>().join(", ")
-            ))?;
             if self.trace {
                 eprintln!(
                     "trace: `{}` (line {}) operand #{} materialized in `{}`",
@@ -1377,14 +1507,19 @@ impl<'a> Lowerer<'a> {
             }
         };
         let (has_imm, copies) = self.prepare_inputs(instr, env, &lowering)?;
-        let selection = lowering.select(has_imm);
+        let template = lowering.select(has_imm).template;
+        let internal = self.template_scratch(template, instr, env)?;
+        let count = copies.len() + usize::from(internal.is_some());
         if self.graph.is_some() {
-            return self.record_step(instr, env, !copies.is_empty());
+            return self.record_step(instr, env, count != 0);
         }
-        let write_back = self.materialize_operands(instr, env, depth, copies)?;
+        let available = self.temporaries(instr, env, count)?;
+        let recipe = self.bind_template(template, internal, available.get(copies.len()))?;
+        let write_back =
+            self.materialize_operands(instr, env, depth, copies.into_iter().zip(available))?;
 
         let text = self.substitute(
-            selection.template,
+            recipe.as_deref().unwrap_or(template),
             instr,
             env,
             self.isa.is_sym(&instr.mnemonic),
@@ -1675,6 +1810,10 @@ impl<'a> Lowerer<'a> {
         lowering: &super::registry::BadIsaLowering,
     ) -> Result<(bool, Vec<Temporary>), String> {
         use super::registry::InputOrder;
+        if let InputOrder::Value(n) = lowering.order {
+            let value = instr.operands.get(n - 1).ok_or("missing value operand")?;
+            return Ok((self.operand_is_immediate(value, env, instr), Vec::new()));
+        }
         if matches!(
             lowering.order,
             InputOrder::Count(_) | InputOrder::Accumulate(_) | InputOrder::ProtectRight(..)

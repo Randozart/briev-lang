@@ -89,6 +89,43 @@ pub fn generate_with_lints(
     friendly: bool,
     warn_unused: bool,
 ) -> Result<(String, Vec<UnusedValue>), String> {
+    generate_configured(
+        source,
+        target_triple,
+        AssemblyOptions {
+            trace,
+            base_dir,
+            friendly,
+            warn_unused,
+            scratch: "auto",
+            reserve: None,
+        },
+    )
+}
+
+/// Options for standalone assembly. Reservations name portable registers.
+pub struct AssemblyOptions<'a> {
+    pub trace: bool,
+    pub base_dir: Option<&'a std::path::Path>,
+    pub friendly: bool,
+    pub warn_unused: bool,
+    pub scratch: &'a str,
+    pub reserve: Option<&'a str>,
+}
+
+pub fn generate_configured(
+    source: &str,
+    target_triple: &str,
+    options: AssemblyOptions<'_>,
+) -> Result<(String, Vec<UnusedValue>), String> {
+    let AssemblyOptions {
+        trace,
+        base_dir,
+        friendly,
+        warn_unused,
+        scratch,
+        reserve,
+    } = options;
     let program: BadProgram =
         parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))?;
     let (isa, regs) = registries();
@@ -98,6 +135,7 @@ pub fn generate_with_lints(
         .with_friendly(friendly)
         .with_base_dir(base_dir.map(|p| p.to_path_buf()))
         .with_warn_unused(warn_unused);
+    lowerer.restrict_scratch(scratch, reserve)?;
     let asm = lowerer.run(&program)?;
     let unused = lowerer.unused_values().to_vec();
     Ok((asm, unused))
@@ -666,8 +704,8 @@ mod tests {
             "import \"std/bad/engine.bad\"\n_start:\n    WriteControlReg 768, 8\n",
         )
         .unwrap();
-        assert!(rv.contains("li t1, 8"), "{rv}");
-        assert!(rv.contains("csrw 768, t1"), "{rv}");
+        assert!(rv.contains("li t2, 8"), "{rv}");
+        assert!(rv.contains("csrw 768, t2"), "{rv}");
     }
 
     #[test]
@@ -1840,7 +1878,7 @@ mod appgrade_tests {
         let arm = lower_ok(src, "aarch64");
         let aj = arm.replace('\n', "; ");
         assert!(
-            aj.contains("sdiv x9, x1, x2; msub x0, x9, x2, x1"),
+            aj.contains("sdiv x0, x1, x2; msub x0, x0, x2, x1"),
             "{}",
             arm
         );
@@ -1853,12 +1891,59 @@ mod appgrade_tests {
     }
 
     #[test]
+    fn remainder_quotient_preserves_aliases_and_materialized_inputs() {
+        for (target, operation, expected) in [
+            (
+                "aarch64",
+                "mod r0, r9, r2",
+                "sdiv x0, x9, x2\nmsub x0, x0, x2, x9",
+            ),
+            (
+                "aarch64",
+                "mod r1, r1, 5",
+                "ldr x10, =5\nsdiv x11, x1, x10\nmsub x1, x11, x10, x1",
+            ),
+            ("aarch64", "mod r10, r10, r1", "sdiv x11, x10, x1"),
+            (
+                "thumbv7m",
+                "mod r2, r1, r2",
+                "sdiv r12, r1, r2\nmls r2, r12, r2, r1",
+            ),
+            (
+                "thumbv7m",
+                "mod r1, r1, r2",
+                "sdiv r12, r1, r2\nmls r1, r12, r2, r1",
+            ),
+        ] {
+            let asm = lower_ok(&format!("f:\n    {operation}\n    ret\n"), target);
+            assert!(asm.contains(expected), "{asm}");
+        }
+    }
+
+    #[test]
+    fn implicit_temporaries_follow_successor_liveness() {
+        for (target, op, expected) in [
+            ("aarch64", "fmov f0, 1.5", "adrp x11, .Lfloat_0"),
+            ("riscv64", "fmov f0, 1.5", "lla t3, .Lfloat_0"),
+            ("riscv64", "writecr 768, 8", "li t3, 8\ncsrw 768, t3"),
+            ("riscv64", "fjz f0, f1, .out", "feq.d t3, fa0, fa1"),
+        ] {
+            let src = format!("f:\n    {op}\n    nop\n.out:\n    mov r0, r10\n    ret\n");
+            let asm = lower_ok(&src, target);
+            assert!(asm.contains(expected), "{asm}");
+        }
+        let src = "f:\n    fjlt f0, f1, .out\n    mov r0, r11\n    ret\n.out:\n    mov r0, r10\n    ret\n";
+        let err = generate(src, "riscv64").unwrap_err();
+        assert!(err.contains("no free materialization"), "{err}");
+    }
+
+    #[test]
     fn aarch64_mod_imm_materializes_through_scratch() {
         let arm = lower_ok("m:\n    mod r0, r1, 10\n    ret\n", "aarch64");
         assert!(arm.contains("ldr x10, =10"), "{}", arm);
-        // x9 remains the row's internal scratch; the divisor stays x10.
-        assert!(arm.contains("sdiv x9, x1, x10"), "{}", arm);
-        assert!(arm.contains("msub x0, x9, x10, x1"), "{}", arm);
+        // The distinct output holds the quotient; the divisor stays x10.
+        assert!(arm.contains("sdiv x0, x1, x10"), "{}", arm);
+        assert!(arm.contains("msub x0, x0, x10, x1"), "{}", arm);
     }
 
     #[test]
@@ -1933,6 +2018,15 @@ mod appgrade_tests {
     }
 
     #[test]
+    fn fp_sign_edits_use_an_available_integer_temporary() {
+        let src = "f:\n    fneg f0, f0\n    fabs f1, f0\n    mov r0, r9\n    ret\n";
+        let asm = lower_ok(src, "x86_64");
+        assert!(asm.contains("btcq $(63), %r10"), "{asm}");
+        assert!(asm.contains("btrq $(63), %r10"), "{asm}");
+        assert!(!asm.contains("$<63>"));
+    }
+
+    #[test]
     fn fp_ops_and_register_classes() {
         let src = "f:\n    fadd f0, f1, f2\n    fneg f3, f4\n    fmul f5, f0, f1\n    \
                    itof f6, r0\n    ftoi r1, f6\n    ret\n";
@@ -1964,12 +2058,12 @@ mod appgrade_tests {
         let riscv = lower_ok(src, "riscv64");
         let rj = riscv.replace('\n', "; ");
         assert!(
-            rj.contains("flt.d t0, fa0, fa1; bne t0, zero, fl"),
+            rj.contains("flt.d t2, fa0, fa1; bne t2, zero, fl"),
             "{}",
             riscv
         );
         assert!(
-            rj.contains("fle.d t0, fa3, fa2; bne t0, zero, fl"),
+            rj.contains("fle.d t2, fa3, fa2; bne t2, zero, fl"),
             "{}",
             riscv
         );
@@ -2381,7 +2475,7 @@ mod phase3_hardening_tests {
         let riscv = lower_ok(src, "riscv64");
         let joined = riscv.replace('\n', "; ");
         assert!(
-            joined.contains("la t0, .Lfloat_0; fld fa0, 0(t0)"),
+            joined.contains("la t2, .Lfloat_0; fld fa0, 0(t2)"),
             "{}",
             riscv
         );
@@ -2391,8 +2485,8 @@ mod phase3_hardening_tests {
     fn fmov_imm_pools_on_aarch64_via_adrp() {
         let asm = lower_ok("f:\n    fmov f0, 1.5\n    ret\n", "aarch64");
         let joined = asm.replace('\n', "; ");
-        assert!(joined.contains("adrp x9, .Lfloat_0"), "{}", asm);
-        assert!(joined.contains("ldr d0, [x9]"), "{}", asm);
+        assert!(joined.contains("adrp x10, .Lfloat_0"), "{}", asm);
+        assert!(joined.contains("ldr d0, [x10]"), "{}", asm);
         assert!(asm.contains(".double 1.5"), "{}", asm);
     }
 
@@ -2638,6 +2732,15 @@ mod notices_tests {
         generate_with_notices(src, triple, false, None, true)
             .unwrap()
             .1
+    }
+
+    #[test]
+    fn old_pool_registers_no_longer_trigger_collision_notices() {
+        for (target, reg) in [("aarch64", "r9"), ("riscv64", "r8")] {
+            let src =
+                format!("f:\n    mov {reg}, 42\n    fmov f0, 1.5\n    mov r0, {reg}\n    ret\n");
+            assert!(codes(&src, target).is_empty());
+        }
     }
 
     fn codes(src: &str, triple: &str) -> Vec<String> {

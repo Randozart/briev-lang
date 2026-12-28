@@ -862,6 +862,7 @@ fn target_sort_key(family: &str) -> (u8, String) {
 fn input_order_label(order: InputOrder) -> String {
     match order {
         InputOrder::Independent => "independent".into(),
+        InputOrder::Value(n) => format!("@value={n}"),
         InputOrder::Count(r) => format!("@count={r}"),
         InputOrder::Accumulate(r) => format!("@accumulate={r}"),
         InputOrder::Commute => "@commute".into(),
@@ -1482,8 +1483,8 @@ mod tests {
         assert!(gap.missing.iter().any(|t| t == "ptx"));
         let mod_a64 = lowering(modulo, "aarch64");
         assert!(mod_a64.register_form.contains("msub"));
-        assert!(modulo.clobbers.iter().any(|c| c == "r8"));
-        assert!(modulo.clobbers.iter().any(|c| c == "r9"));
+        assert!(mod_a64.register_form.contains("$quot"));
+        assert!(modulo.clobbers.iter().all(|c| c != "r8" && c != "r9"));
         assert!(
             ledger
                 .caveats

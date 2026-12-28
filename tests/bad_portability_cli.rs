@@ -200,3 +200,70 @@ fn plain_bad_compile_still_emits_strict_assembly_unchanged() {
     assert!(emitted.contains("movq $6, %rax"));
     assert!(emitted.contains("leaq (%rax, %rax), %rax"));
 }
+
+fn scratch_probe(op: &str, target: &str, options: &[&str]) -> Result<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("probe.bad");
+    std::fs::write(&path, format!("f:\n    {op}\n    ret\n")).unwrap();
+    let mut args = vec![
+        "bad",
+        path.to_str().unwrap(),
+        "--target",
+        target,
+        "--emit-asm",
+    ];
+    args.extend_from_slice(options);
+    let output = run(&args);
+    let asm = path.with_extension("s");
+    if output.status.success() {
+        return Ok(std::fs::read_to_string(asm).unwrap());
+    }
+    assert!(!asm.exists());
+    Err(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+#[test]
+fn scratch_policy_controls_hidden_and_explicit_temporaries() {
+    let none = &["--scratch=none"];
+    for (target, op) in [
+        ("riscv64", "mul r0, r1, 5"),
+        ("riscv64", "fmov f0, 1.5"),
+        ("aarch64", "mod r0, r0, r1"),
+        ("thumbv7m", "mod r0, r1, r0"),
+        ("x86_64", "shl r1, r2, r0"),
+    ] {
+        let err = scratch_probe(op, target, none).unwrap_err();
+        assert!(err.contains("no free materialization"), "{err}");
+    }
+    let asm = scratch_probe("mod r0, r1, r2", "aarch64", none).unwrap();
+    assert!(asm.contains("sdiv x0, x1, x2"));
+    let asm = scratch_probe("writecr 768, r9", "riscv64", none).unwrap();
+    assert!(asm.contains("csrw 768, t1") && !asm.contains("li "));
+    let flags = &[
+        "--scratch=reserved",
+        "--reserve=r11",
+        "--warn-unused-values",
+    ];
+    let asm = scratch_probe("fmov f0, 1.5", "riscv64", flags).unwrap();
+    assert!(asm.contains("lla t3,"));
+    let err = scratch_probe("mod r0, r0, 5", "aarch64", flags).unwrap_err();
+    assert!(err.contains("need 2"), "{err}");
+}
+
+#[test]
+fn invalid_scratch_options_fail_before_emission() {
+    for flags in [
+        vec!["--scratch=reserved"],
+        vec!["--scratch=reserved", "--reserve=r11,r11"],
+        vec!["--scratch=reserved", "--reserve=r0"],
+        vec!["--scratch=none", "--reserve=r10"],
+        vec!["--scratch=unknown"],
+        vec!["--scratch=none", "--scratch=auto"],
+    ] {
+        let err = scratch_probe("nop", "aarch64", &flags).unwrap_err();
+        assert!(
+            err.contains("scratch") || err.contains("--reserve"),
+            "{err}"
+        );
+    }
+}

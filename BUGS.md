@@ -1,3 +1,11 @@
+## 2026-12-28 — BAD recipes overwrote live registers outside the allocator
+
+AArch64 remainder wrote x9 before reading both inputs for the subtraction.
+Thumb wrote the quotient into a possibly tied input. Floating literal loads,
+RV64 floating branches and RV64 control writes also used fixed temporaries.
+The [scratch plan](docs/plans/2026-12-28-152403-bad-scratch-policy.md)
+moves these choices into the same allocation as materialized literals.
+
 ## 2026-12-28 — x86-64 BAD shifts and high products lost aliased inputs
 
 Variable shifts could destroy the count or the value before using cl.

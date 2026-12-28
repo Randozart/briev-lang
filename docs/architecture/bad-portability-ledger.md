@@ -22,8 +22,9 @@ This ledger documents **strict default lowering** (`brievc bad` with no optimize
 ## Strict default selection policy
 
 - rule target block: matching family row, else explicit default row, else compile error
-- rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present except @protect-right rows which select on operand 3
+- rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present except @protect-right and @count select on operand 3 and @accumulate checks operand 3 after commutation
 - rule illegal immediate: materialize each immediate through scratch_int then scratch_int2, skipping operands and registers live on any successor, and emit the reg form; no free scratch is a compile error
+- rule scratch: --scratch=auto tries the configured pair in order, reserved restricts it to --reserve=rN[,rM], none forbids extra core temporaries. $tmp uses one such temporary. $quot uses a distinct destination or one temporary. Fixed hardware effects remain.
 - rule input order: independent by default; @protect-right=A,B preserves input 3 in a live-safe scratch when it aliases rA or rB before its last read; @commute permits swapping equal-order inputs for overlap; @ordered rejects right overlap
 - rule availability: absent target row is a compile error; no implicit fallback or target remap
 - rule allocator: portable r0-r15 and f0-f15 rows only; exclude return registers r0/f0, reserved ABI parameters and op clobbers; reserve up to two spill scratches per class; exhaustion spills to a frame or is a compile error
@@ -197,7 +198,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `csrs` | system | 2 | `riscv64` | u1, u2, sym | none | riscv64-only set bits in a named CSR from a value operand. | none |
 | `csrw` | system | 2 | `riscv64` | u1, u2, sym | none | riscv64-only write of a named CSR from a value operand. | none |
 | `div` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | `r0`, `r1`, `r2` | Integer quotient into destination; x86_64, AArch64 and RV64 rows signed, PTX row currently uses unsigned div.u64; division by zero is not portable and remains target-defined. | no portable flag result |
-| `fabs` | floating point | 2 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2 | `r0` | Clear the sign bit of a double-precision source into destination. | none |
+| `fabs` | floating point | 2 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2 | none | Clear the sign bit of a double-precision source into destination. | none |
 | `fadd` | floating point | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2, u3 | none | IEEE-754 double addition of lhs and rhs into destination. | none |
 | `fcmp` | floating point | 2 | `x86_64`, `aarch64` | u1, u2 | none | Target flag-setting double comparison; riscv64 has no row because it has no flag register. | target condition flags |
 | `fdiv` | floating point | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2, u3 | none | IEEE-754 double division of lhs by rhs into destination, including float divide-by-zero semantics. | none |
@@ -239,7 +240,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `ljmp` | control | 2 | `x86_64` | u1, u2, opaque | none | x86_64-only far jump to a constant segment:offset immediate pair. | none |
 | `load` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2 | none | Load one target-word value from the address in the second operand; no bounds or alignment check, target byte order. | none |
 | `loadoff` | memory | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | none | Load one target-word value from base plus an immediate displacement; displacement range is target-owned and unchecked. | none |
-| `mod` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2, u3 | `r0`, `r1`, `r2`, `r8`, `r9` | Integer remainder into destination; x86_64, AArch64 and RV64 rows signed, no PTX row; divisor zero is not portable. | no portable flag result |
+| `mod` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2, u3 | `r0`, `r1`, `r2` | Integer remainder into destination; x86_64, AArch64 and RV64 rows signed, no PTX row; divisor zero is not portable. | no portable flag result |
 | `mov` | data movement | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2 | none | Copy a register or immediate into destination at target word width; replaces the old value. | none |
 | `mret` | system | 0 | `riscv64` | opaque | none | riscv64-only return from M-mode trap. | target-defined |
 | `mul` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | none | destination = low target-word product of lhs and rhs; both inputs are read before write. | no portable flag result |
@@ -274,7 +275,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `syscall` | system | 4 | `x86_64`, `aarch64`, `riscv64` | u1, u2, u3, u4 | `r0`, `r1`, `r2`, `r4`, `r5`, `r9` | Named kernel call with three argument operands; the number resolves through syscall_nums and args route into the target ABI. | target-defined |
 | `tlbflush` | system | 0 | `x86_64`, `aarch64`, `riscv64` | none | `r0` | Flush the TLB using the target sequence; x86_64 reloads CR3 and clobbers r0. | target-defined |
 | `wfi` | system | 0 | `x86_64`, `aarch64`, `riscv64` | none | none | Wait for interrupt intent: x86_64 hlt, AArch64 wfi, riscv64 wfi. | target-defined |
-| `writecr` | system | 2 | `x86_64`, `riscv64` | u1, u2 | `r0`, `r9` | Write a control or status register; x86_64 stages through %rax and riscv64 stages through t1, clobbering r0 or r9. | target-defined |
+| `writecr` | system | 2 | `x86_64`, `riscv64` | u1, u2 | `r0` | Write a control or status register; x86_64 stages through %rax and riscv64 uses the value register directly or stages a literal through a live-safe scratch. | target-defined |
 | `xor` | logic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | none | Bitwise XOR of lhs and rhs into destination, within target word width; both inputs read before write. | no portable flag result |
 | `zextb` | conversion | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, unary-int | none | Zero-extend the low byte of source into destination at target word width. | none |
 | `zexth` | conversion | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, unary-int | none | Zero-extend the low 16 bits of source into destination at target word width. | none |
@@ -317,7 +318,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `div` | `riscv64` | independent | `div $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `div` | `thumb` | independent | `sdiv $1, $2, $3` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `div` | `ptx` | independent | `div.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fabs` | `x86_64` | independent | `movq $2, %rax; btrq $63, %rax; movq %rax, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
+| `fabs` | `x86_64` | independent | `movq $2, $tmp; btrq $(63), $tmp; movq $tmp, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
 | `fabs` | `aarch64` | independent | `fabs $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `fabs` | `riscv64` | independent | `fabs.d $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `fabs` | `ptx` | independent | `abs.f64 $1, $2` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
@@ -336,39 +337,39 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `fence` | `riscv64` | independent | `fence iorw, iorw` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `fjge` | `x86_64` | independent | `ucomisd $2, $1; jae $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjge` | `aarch64` | independent | `fcmp $1, $2; b.pl $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjge` | `riscv64` | independent | `fle.d t0, $2, $1; bne t0, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjge` | `riscv64` | independent | `fle.d $tmp, $2, $1; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjgt` | `x86_64` | independent | `ucomisd $2, $1; ja $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjgt` | `aarch64` | independent | `fcmp $1, $2; b.gt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjgt` | `riscv64` | independent | `flt.d t0, $2, $1; bne t0, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjgt` | `riscv64` | independent | `flt.d $tmp, $2, $1; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjle` | `x86_64` | independent | `ucomisd $2, $1; jbe $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjle` | `aarch64` | independent | `fcmp $1, $2; b.ls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjle` | `riscv64` | independent | `fle.d t0, $1, $2; bne t0, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjle` | `riscv64` | independent | `fle.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjle` | `ptx` | independent | `setp.le.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjlt` | `x86_64` | independent | `ucomisd $2, $1; jb $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjlt` | `aarch64` | independent | `fcmp $1, $2; b.mi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjlt` | `riscv64` | independent | `flt.d t0, $1, $2; bne t0, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjlt` | `riscv64` | independent | `flt.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjlt` | `ptx` | independent | `setp.lt.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjnz` | `x86_64` | independent | `ucomisd $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjnz` | `aarch64` | independent | `fcmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjnz` | `riscv64` | independent | `feq.d t0, $1, $2; beq t0, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjnz` | `riscv64` | independent | `feq.d $tmp, $1, $2; beq $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjnz` | `ptx` | independent | `setp.ne.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjz` | `x86_64` | independent | `ucomisd $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjz` | `aarch64` | independent | `fcmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjz` | `riscv64` | independent | `feq.d t0, $1, $2; bne t0, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjz` | `riscv64` | independent | `feq.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fjz` | `ptx` | independent | `setp.eq.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `fload` | `x86_64` | independent | `movsd ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `fload` | `aarch64` | independent | `ldr $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `fload` | `riscv64` | independent | `fld $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `fload` | `ptx` | independent | `ld.global.f64 $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `fmov` | `x86_64` | independent | `movsd $2, $1` | distinct immediate form | `movsd $2!(%rip), $1` | register 1 instruction, immediate 1 instruction |
-| `fmov` | `aarch64` | independent | `mov $1, $2` | distinct immediate form | `adrp x9, $2; add x9, x9, :lo12:$2; ldr $1, [x9]` | register 1 instruction, immediate 3 instructions |
-| `fmov` | `riscv64` | independent | `fmv.d $1, $2` | distinct immediate form | `lla t0, $2; fld $1, 0(t0)` | register 1 instruction, immediate 2 instructions |
+| `fmov` | `aarch64` | independent | `mov $1, $2` | distinct immediate form | `adrp $tmp, $2; add $tmp, $tmp, :lo12:$2; ldr $1, [$tmp]` | register 1 instruction, immediate 3 instructions |
+| `fmov` | `riscv64` | independent | `fmv.d $1, $2` | distinct immediate form | `lla $tmp, $2; fld $1, 0($tmp)` | register 1 instruction, immediate 2 instructions |
 | `fmov` | `ptx` | independent | `mov.f64 $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `fmul` | `x86_64` | independent | `movsd $2, $1; mulsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
 | `fmul` | `aarch64` | independent | `fmul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `fmul` | `riscv64` | independent | `fmul.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `fmul` | `ptx` | independent | `mul.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fneg` | `x86_64` | independent | `xorpd $1, $1; subsd $2, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `fneg` | `x86_64` | independent | `movq $2, $tmp; btcq $(63), $tmp; movq $tmp, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
 | `fneg` | `aarch64` | independent | `fneg $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `fneg` | `riscv64` | independent | `fneg.d $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `fneg` | `ptx` | independent | `neg.f64 $1, $2` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
@@ -477,9 +478,9 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `loadoff` | `thumb` | independent | `ldr $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `loadoff` | `ptx` | independent | `ld.global.u64 $1, [$2+$3]` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mod` | `x86_64` | @protect-right=0,2 | `movq $2, %rax; cqto; idivq $3; movq %rdx, $1` | distinct immediate form for operand 3 only | `movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rdx, $1` | register 4 instructions, immediate 5 instructions plus a copy if input 3 is r0 or r2 |
-| `mod` | `aarch64` | independent | `sdiv x9, $2, $3; msub $1, x9, $3, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `mod` | `aarch64` | independent | `sdiv $quot, $2, $3; msub $1, $quot, $3, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
 | `mod` | `riscv64` | independent | `rem $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mod` | `thumb` | independent | `sdiv $1, $2, $3; muls $1, $1, $3; subs $1, $2, $1` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
+| `mod` | `thumb` | independent | `sdiv $quot, $2, $3; mls $1, $quot, $3, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
 | `mov` | `x86_64` | independent | `movq $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `mov` | `aarch64` | independent | `mov $1, $2` | distinct immediate form | `ldr $1, =$2!` | register 1 instruction, immediate 1 instruction |
 | `mov` | `riscv64` | independent | `mv $1, $2` | distinct immediate form | `li $1, $2` | register 1 instruction, immediate 1 instruction |
@@ -609,7 +610,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `wfi` | `aarch64` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `wfi` | `riscv64` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `writecr` | `x86_64` | independent | `movq $2, %rax; movq %rax, %cr$1!` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `writecr` | `riscv64` | independent | `mv t1, $2; csrw $1!, t1` | distinct immediate form | `li t1, $2; csrw $1!, t1` | register 2 instructions, immediate 2 instructions |
+| `writecr` | `riscv64` | @value=2 | `csrw $1!, $2` | distinct immediate form | `li $tmp, $2; csrw $1!, $tmp` | register 1 instruction, immediate 2 instructions |
 | `xor` | `x86_64` | @commute | `movq $2, $1; xorq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `xor` | `aarch64` | independent | `eor $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `xor` | `riscv64` | independent | `xor $1, $2, $3` | distinct immediate form | `xori $1, $2, $3` | register 1 instruction, immediate 1 instruction |
@@ -704,5 +705,5 @@ The compiler **does not** apply these rewrites in strict mode. They are recorded
 ## Target caveats and discrepancies
 
 - **div** — PTX div.u64 disagrees with the signed x86_64/AArch64/RV64 rows; record a target-specific exception or fix the PTX row separately
-- **mod** — no PTX row exists; AArch64 lowers via sdiv plus msub and clobbers r8/r9
+- **mod** — no PTX row exists; AArch64 uses sdiv plus msub, Thumb uses sdiv plus mls. The quotient must preserve both inputs
 

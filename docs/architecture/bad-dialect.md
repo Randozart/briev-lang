@@ -238,8 +238,12 @@ Floating point (double precision, `f0`-`f15`): `fmov fadd fsub fmul
 fdiv fneg fabs fcmp fload fstore fjz fjnz fjlt fjle fjgt fjge itof
 ftoi` — the fj family mirrors the integer j-family. Float literals
 (`fmov f0, 1.5`) ride a deduped `.rodata` literal pool (x86_64
-rip-relative, aarch64 adrp+ldr via x9, riscv64 la+fld via t0 —
-clobbers disclosed).
+rip-relative, AArch64 adrp+ldr and RV64 lla+fld). The latter two ask
+for a temporary through `$tmp`, as do RV64 floating branches and literal
+`writecr` values. Register CSR writes are direct.
+On x86-64, `fabs` and `fneg` edit bit 63 through a checked integer
+temporary so zero signs and NaN payloads survive in-place operations. The old W4 heuristic
+for x9 and t0 is retired. Live scratch conflicts are checked on both edges.
 
 `syscall num, a1, a2, a3` is portable end to end: the kernel call is
 named (`syscall write, r5, r4, r2`) — numbers differ per target
@@ -274,6 +278,20 @@ per-target `"target:reg-form|imm-form"` fields:
   temporary. A local comparison with a direct scratch load can retain
   a fixed zero-frame proof. This grants no preservation proof across
   control flow.
+
+`brievc bad demo.bad --target aarch64 --emit-asm --scratch=none` permits
+`mod r0, r1, r2`. The output holds the quotient until the multiply-subtract.
+`mod r1, r1, r2` needs the old dividend, so it requires a temporary.
+Thumb uses the same rule with `mls`. The ledger marks this choice as `$quot`.
+
+The default `--scratch=auto` tries the configured pair in target order.
+`--scratch=reserved --reserve=r11` limits AArch64 expansion to r11.
+The list must contain distinct portable names from the target pair.
+Both modes reject live values and occupied inputs. For example,
+`mod r1, r1, 5` requires separate registers for 5 and the quotient.
+`--trace-lowering` shows the selected bindings. These flags cover core
+recipe temporaries. Fixed instruction effects, raw blocks, symbolic spill
+slots and ABI rules remain in force.
 
 `addr d, sym` is the portable address-of op (`leaq sym(%rip), %rdi` /
 `adr` / `la`). `cmp` has **no riscv64 row** — riscv has no flags; use the
@@ -865,8 +883,7 @@ under `--trace-lowering` (never silent).
   NEVER ack-able — `^^^` overrides only what the *compiler concluded*,
   never what the *hardware forbids* and never what the *author declared*.
 - **W1** caller-saved live across `call` · **W2** branch-path push/pop
-  imbalance · **W3** `ret` with sp delta · **W4** FP-pool scratch
-  collision (r9/r8) · **W5** defn-inlined `ret` · **W6** unresolved local
+  imbalance · **W3** `ret` with sp delta · **W5** defn-inlined `ret` · **W6** unresolved local
   label.
 - **Stale markers can't rot**: an ack naming a warning that never fired
   is a loud error.

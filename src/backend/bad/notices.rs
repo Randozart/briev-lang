@@ -14,8 +14,9 @@
 //   - Author-declared contract (preserved/frame violated)     → hard error
 //   - Analysis prediction (W1..W6)                            → ack-able
 //
+// W4 retired: allocation now protects live FP pool temporaries.
 // W1 caller-saved live across call · W2 branch-path push/pop imbalance ·
-// W3 ret with sp delta · W4 FP-pool scratch collision · W5 defn-inlined
+// W3 ret with sp delta · W5 defn-inlined
 // ret · W6 unresolved local label. (W7, syscall imm arg, was removed:
 // the no-imm-form capability guard already hard-errors it — the untouchable
 // tier owns that case.)
@@ -55,9 +56,6 @@ fn scope_ok(ack: AckScope, req: AckScope) -> bool {
 struct Scan {
     /// Registers written since the last `call`/`ret` (W1 candidates).
     written_since_call: std::collections::HashSet<String>,
-    /// Registers touched since the last FP literal (W4 pool-clobber
-    /// collision candidates).
-    touched_since_pool: std::collections::HashSet<String>,
     /// Net sp displacement from push/pop/sub/add sp.
     sp_delta: i64,
     /// Whether a `ret` was already seen (stop scanning past it).
@@ -73,7 +71,6 @@ pub fn check_label(label: &BadLabel, regs: &BadRegisters, family: &str) -> Vec<N
     let mut out = Vec::new();
     let mut scan = Scan {
         written_since_call: std::collections::HashSet::new(),
-        touched_since_pool: std::collections::HashSet::new(),
         sp_delta: 0,
         terminated: false,
     };
@@ -112,27 +109,6 @@ fn check_call_clobbers(
                 ),
             );
         }
-    }
-}
-
-/// W4: the FP literal pool borrows a scratch register per target
-/// (aarch64 x9 → r9, riscv64 t0 → r8); a live value there collides.
-fn check_pool_scratch(instr: &BadInstr, family: &str, scan: &Scan, out: &mut Vec<Notice>) {
-    let Some(s) = pool_scratch(family) else {
-        return;
-    };
-    if scan.touched_since_pool.contains(s) {
-        emit(
-            out,
-            instr,
-            AckScope::Instr,
-            "W4",
-            format!(
-                "FP literal at line {} borrows `{s}` as scratch - a value written \
-                 there earlier in this body is still live",
-                instr.span.line
-            ),
-        );
     }
 }
 
@@ -239,12 +215,6 @@ fn check_instr(
             }
             scan.terminated = true;
         }
-        "fmov" => {
-            // W4: the FP literal pool borrows a scratch register per
-            // target (x9 on aarch64, t0 on riscv64); a live value there
-            // collides.
-            check_pool_scratch(instr, family, scan, out);
-        }
         "push" | "push2" => {
             scan.sp_delta -= regs.push_width(family);
         }
@@ -273,20 +243,7 @@ fn check_instr(
         let BadOperand::Name(n) = op else { continue };
         if regs.exists(n, family) {
             scan.written_since_call.insert(n.clone());
-            scan.touched_since_pool.insert(n.clone());
         }
-    }
-}
-
-/// The portable name of the target's FP-literal-pool scratch register
-/// (aarch64 x9 → r9, riscv64 t0 → r8), if the target discloses one.
-fn pool_scratch(family: &str) -> Option<&'static str> {
-    if family.starts_with("aarch64") {
-        Some("r9")
-    } else if family.starts_with("riscv64") {
-        Some("r8")
-    } else {
-        None
     }
 }
 

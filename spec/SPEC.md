@@ -5912,6 +5912,24 @@ into rN. A remaining literal in operand 3 requires a safe temporary.
 Both rules reject temporary exhaustion and preserve the declared clobber
 contract. On x86-64 high products use r0 and overwrite r0 and r2.
 
+Standalone `brievc bad` controls extra integer temporaries for core recipes
+with `--scratch=auto` (default), `--scratch=none` or `--scratch=reserved`.
+Reserved mode requires `--reserve=rN[,rM]`, a nonempty, duplicate-free
+subset of the target's canonical scratch pair. Selection retains target
+order. Other modes reject this list. All modes preserve unread operands
+and live successors when allocating temporaries. Exhaustion is a hard
+error without a spill fallback. The options leave fixed hardware effects,
+symbolic frame spills, raw assembly and the ABI unchanged.
+
+In the ISA registry `$tmp` requests one temporary shared by every occurrence
+in the selected form. Literal pool loads on AArch64 and RV64, RV64 floating
+branches, literal RV64 `writecr` values and x86-64 `fabs` and `fneg` use it. The obsolete W4 pool
+collision prediction is retired. `@value=2` selects on the written value,
+independently of the numeric CSR selector. For AArch64 and Thumb remainder,
+`$quot` uses the destination if distinct from both inputs, otherwise a
+separate temporary. Literal inputs and recipe temporaries are allocated
+together. A distinct output is legal even with `--scratch=none`.
+
 A missing target row,
 register binding, feature or operand constraint is a compile error: `.bad`
 never silently falls back or remaps. Declared rewrites (such as low-product
@@ -6095,7 +6113,7 @@ alias — it is the universal entry). `;` separates instructions on one
 line in every body context. **The acknowledge tier**: a `^` / `^^` /
 `^^^` prefix on an instruction line silences probable-error warnings
 (W1 caller-saved across `call`, W2 branch-path push/pop imbalance, W3
-`ret` with sp delta, W4 FP-pool scratch collision, W5 defn-inlined
+`ret` with sp delta, W5 defn-inlined
 `ret`, W6 unresolved local label) for its scope — 1 caret this
 instruction, 2 the whole line, 3 full override of predicted errors.
 Hardware-capability and author-declared-contract failures are NEVER

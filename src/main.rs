@@ -145,6 +145,19 @@ fn run_targets() -> Result<(), String> {
     Ok(())
 }
 
+fn print_bad_usage(mut out: impl std::io::Write, name: &str) {
+    let _ = writeln!(
+        out,
+        "  {} bad <file.bad> [--target <triple>] [--scratch=auto|none|reserved] [--reserve=rN[,rM]]",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} bad --portability [--target <triple>] [--format markdown|json]",
+        name
+    );
+}
+
 fn print_usage(mut out: impl std::io::Write, program: &str) {
     let name = Path::new(program)
         .file_name()
@@ -152,7 +165,11 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         .unwrap_or("briev-compiler");
     writeln!(out, "Briev Compiler").ok();
     writeln!(out, "Usage:").ok();
-    writeln!(out, "  {name} build <file.abv> --target webgl2 --entry NAME [bindings] [--out DIR]").ok();
+    writeln!(
+        out,
+        "  {name} build <file.abv> --target webgl2 --entry NAME [bindings] [--out DIR]"
+    )
+    .ok();
     writeln!(out, "  {name} explain graphics <file.abv> --entry NAME [--vertex a,b] [--instance c] [--draw d] [--target logical|webgl2]").ok();
     writeln!(
         out,
@@ -169,16 +186,7 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {} test <file|dir>                 Run *.bv tests (exit 0 passes; <name>.golden pins stdout)",
         name
     );
-    let _ = writeln!(
-        out,
-        "  {} bad <file.bad> [--target <triple>]  Compile a .bad portable assembly program",
-        name
-    );
-    let _ = writeln!(
-        out,
-        "  {} bad --portability [--target <triple>] [--format markdown|json]",
-        name
-    );
+    print_bad_usage(&mut out, name);
     let _ = writeln!(
         out,
         "                                       Print the compiler-backed .bad Portability Ledger"
@@ -1142,6 +1150,8 @@ struct BadCli {
     no_link: bool,
     linker_script: Option<String>,
     warn_unused: bool,
+    scratch: Option<String>,
+    reserve: Option<String>,
 }
 
 fn parse_bad_cli(args: &[String]) -> Result<BadCli, String> {
@@ -1172,6 +1182,8 @@ fn parse_dialect_cli(args: &[String], dialect: &str, ext: &str) -> Result<BadCli
         no_link: false,
         linker_script: None,
         warn_unused: false,
+        scratch: None,
+        reserve: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -1190,6 +1202,24 @@ fn parse_dialect_cli(args: &[String], dialect: &str, ext: &str) -> Result<BadCli
             "--raw" => cli.raw = true,
             // 2026-10-20: warn when a symbolic value is defined but never
             // read (a probable typo like `vga` vs `vgaa`).
+            flag if dialect == "bad" && flag.starts_with("--scratch=") => {
+                if cli
+                    .scratch
+                    .replace(flag["--scratch=".len()..].to_string())
+                    .is_some()
+                {
+                    return Err("duplicate --scratch option".into());
+                }
+            }
+            flag if dialect == "bad" && flag.starts_with("--reserve=") => {
+                if cli
+                    .reserve
+                    .replace(flag["--reserve=".len()..].to_string())
+                    .is_some()
+                {
+                    return Err("duplicate --reserve option".into());
+                }
+            }
             "--warn-unused-values" => cli.warn_unused = true,
             // 2026-09-22: extract the flat loadable image (boot sector /
             // firmware blob) from the linked ELF via objcopy -O binary.
@@ -1344,34 +1374,27 @@ fn run_bad(args: &[String]) -> Result<(), String> {
     let base_dir = std::path::Path::new(&cli.file_path)
         .parent()
         .map(|p| p.to_path_buf());
-    let asm = if cli.warn_unused {
-        let (asm, unused) = briev_compiler::backend::bad::generate_with_lints(
-            &source,
-            &cli.triple,
-            cli.trace,
-            base_dir.as_deref(),
-            !cli.raw,
-            true,
-        )
-        .map_err(|e| format!("bad: {e}"))?;
-        for u in &unused {
-            eprintln!(
-                "warning: `{}` (line {}) is defined but never used - check for a typo, \
-                 or prefix it with `_`",
-                u.name, u.line
-            );
-        }
-        asm
-    } else {
-        briev_compiler::backend::bad::generate_with(
-            &source,
-            &cli.triple,
-            cli.trace,
-            base_dir.as_deref(),
-            !cli.raw,
-        )
-        .map_err(|e| format!("bad: {e}"))?
-    };
+    use briev_compiler::backend::bad::{AssemblyOptions, generate_configured};
+    let (asm, unused) = generate_configured(
+        &source,
+        &cli.triple,
+        AssemblyOptions {
+            trace: cli.trace,
+            base_dir: base_dir.as_deref(),
+            friendly: !cli.raw,
+            warn_unused: cli.warn_unused,
+            scratch: cli.scratch.as_deref().unwrap_or("auto"),
+            reserve: cli.reserve.as_deref(),
+        },
+    )
+    .map_err(|e| format!("bad: {e}"))?;
+    for u in &unused {
+        eprintln!(
+            "warning: `{}` (line {}) is defined but never used - check for a typo, \
+             or prefix it with `_`",
+            u.name, u.line
+        );
+    }
 
     emit_asm_artifacts(asm, &cli)
 }

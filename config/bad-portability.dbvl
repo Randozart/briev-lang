@@ -9,7 +9,7 @@
 // from SPEC 20.1 and docs/architecture/bad-dialect.md.
 
 // Selection policy implemented by the strict lowering path (no optimizer).
-policy: "rule target block: matching family row, else explicit default row, else compile error"; "rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present except @protect-right rows which select on operand 3"; "rule illegal immediate: materialize each immediate through scratch_int then scratch_int2, skipping operands and registers live on any successor, and emit the reg form; no free scratch is a compile error"; "rule input order: independent by default; @protect-right=A,B preserves input 3 in a live-safe scratch when it aliases rA or rB before its last read; @commute permits swapping equal-order inputs for overlap; @ordered rejects right overlap"; "rule availability: absent target row is a compile error; no implicit fallback or target remap"; "rule allocator: portable r0-r15 and f0-f15 rows only; exclude return registers r0/f0, reserved ABI parameters and op clobbers; reserve up to two spill scratches per class; exhaustion spills to a frame or is a compile error"; "strict default: declared rewrites are not applied; emitted target assembly is the selected config recipe"; "rule float immediate: no generic float scratch exists; a float immediate in a template without an immediate form is a compile error - load it into an FP register first"; "backend boundary: CPU assemblers and linkers encode and relax machine assembly but do not generally optimize it; PTX final SASS is ptxas-defined";
+policy: "rule target block: matching family row, else explicit default row, else compile error"; "rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present except @protect-right and @count select on operand 3 and @accumulate checks operand 3 after commutation"; "rule illegal immediate: materialize each immediate through scratch_int then scratch_int2, skipping operands and registers live on any successor, and emit the reg form; no free scratch is a compile error"; "rule scratch: --scratch=auto tries the configured pair in order, reserved restricts it to --reserve=rN[,rM], none forbids extra core temporaries. $tmp uses one such temporary. $quot uses a distinct destination or one temporary. Fixed hardware effects remain."; "rule input order: independent by default; @protect-right=A,B preserves input 3 in a live-safe scratch when it aliases rA or rB before its last read; @commute permits swapping equal-order inputs for overlap; @ordered rejects right overlap"; "rule availability: absent target row is a compile error; no implicit fallback or target remap"; "rule allocator: portable r0-r15 and f0-f15 rows only; exclude return registers r0/f0, reserved ABI parameters and op clobbers; reserve up to two spill scratches per class; exhaustion spills to a frame or is a compile error"; "strict default: declared rewrites are not applied; emitted target assembly is the selected config recipe"; "rule float immediate: no generic float scratch exists; a float immediate in a template without an immediate form is a compile error - load it into an FP register first"; "backend boundary: CPU assemblers and linkers encode and relax machine assembly but do not generally optimize it; PTX final SASS is ptxas-defined";
 
 // Target policy and final-code boundary. word_bits is the portable word
 // width; allocator describes the current symbolic allocator pool.
@@ -101,7 +101,7 @@ not: "category logic"; "contract Bitwise complement of source within target word
 
 neg: "category arithmetic"; "contract Two's-complement negation of source modulo target word width into destination."; "flags no portable flag result";
 
-mod: "category arithmetic"; "contract Integer remainder into destination; x86_64, AArch64 and RV64 rows signed, no PTX row; divisor zero is not portable."; "flags no portable flag result"; "caution no PTX row exists; AArch64 lowers via sdiv plus msub and clobbers r8/r9";
+mod: "category arithmetic"; "contract Integer remainder into destination; x86_64, AArch64 and RV64 rows signed, no PTX row; divisor zero is not portable."; "flags no portable flag result"; "caution no PTX row exists; AArch64 uses sdiv plus msub, Thumb uses sdiv plus mls. The quotient must preserve both inputs";
 
 mulhi: "category arithmetic"; "contract High target-word half of the signed full-word product of lhs and rhs."; "flags no portable flag result";
 
@@ -189,7 +189,7 @@ barrier: "category gpu"; "contract ptx-only CTA barrier bar.sync 0 with no opera
 
 readcr: "category system"; "contract Read control or status register number into destination; number must be a compile-time constant spliced into the opcode text."; "flags none";
 
-writecr: "category system"; "contract Write a control or status register; x86_64 stages through %rax and riscv64 stages through t1, clobbering r0 or r9."; "flags target-defined";
+writecr: "category system"; "contract Write a control or status register; x86_64 stages through %rax and riscv64 uses the value register directly or stages a literal through a live-safe scratch."; "flags target-defined";
 
 cli: "category system"; "contract x86_64-only clear interrupt flag."; "flags target-defined";
 

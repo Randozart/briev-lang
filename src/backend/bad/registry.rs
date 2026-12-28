@@ -40,6 +40,8 @@ pub enum InputOrder {
     Accumulate(u8),
     /// The variable count is loaded after writing the destination.
     Count(u8),
+    /// A numeric selector is separate from the value operand.
+    Value(usize),
 }
 
 /// The concrete form selected for one lowered instruction. This is the
@@ -319,6 +321,10 @@ fn parse_isa_row(
                     InputOrder::Accumulate(
                         tag["@accumulate=".len()..].parse().expect("register index"),
                     ),
+                    tail,
+                ),
+                Some((tag, tail)) if tag.starts_with("@value=") => (
+                    InputOrder::Value(tag["@value=".len()..].parse().expect("operand index")),
                     tail,
                 ),
                 Some((tag, tail)) if tag.starts_with("@count=") => (
