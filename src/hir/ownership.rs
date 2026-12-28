@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-//! H2a conservative ownership facts keyed by stable HIR identity.
+//! Conservative ownership facts keyed by declaration in one HIR revision.
 //!
 //! This table establishes the identity surface before any optimization: every
 //! parameter, local, foreach item, and pattern binding gets one stable key.
-//! Unknown ownership stays boxed. No backend consumes these facts yet.
+//! Unknown ownership stays boxed. A declaration alone cannot authorize release.
 
 use super::expr::HirExprKind;
 use super::ids::{DefId, NodeId};
 use super::pattern::{HirPattern, HirPatternKind};
 use super::program::HirProgram;
 use super::stmt::{HirStmt, HirStmtKind};
-use super::walk::walk_stmt;
+use super::walk::walk_body;
 use crate::ast::Type;
 use std::collections::BTreeMap;
 
@@ -85,7 +85,9 @@ pub fn build_value_facts(program: &HirProgram) -> HirValueFacts {
     let mut facts = HirValueFacts::default();
     for callable in &program.callables {
         collect_params(&mut facts, callable);
-        collect_body(&mut facts, &callable.body.statements);
+        let body = &callable.body.statements;
+        collect_body(&mut facts, body);
+        walk_body(body, &mut |expr| collect_expr_bindings(&mut facts, expr));
     }
     facts
 }
@@ -156,7 +158,6 @@ fn collect_stmt(facts: &mut HirValueFacts, stmt: &HirStmt) {
         HirStmtKind::Match { arms, .. } => collect_arms(facts, arms),
         _ => {}
     }
-    collect_expr_patterns(facts, stmt);
 }
 
 fn collect_arms(facts: &mut HirValueFacts, arms: &[super::stmt::HirStmtMatchArm]) {
@@ -166,16 +167,20 @@ fn collect_arms(facts: &mut HirValueFacts, arms: &[super::stmt::HirStmtMatchArm]
     }
 }
 
-fn collect_expr_patterns(facts: &mut HirValueFacts, stmt: &HirStmt) {
-    let mut visit = |expr: &super::expr::HirExpr| {
-        let HirExprKind::Match { arms, .. } = &expr.kind else {
-            return;
-        };
-        for arm in arms {
-            collect_pattern(facts, &arm.pattern);
+// 2026-12-29: walk_body visits every expression, including nested blocks,
+// but exposes no statement callback. Collect each block's statement tree
+// here without restarting the expression walk. Fold these passes together
+// when the shared visitor exposes both declarations and expressions.
+fn collect_expr_bindings(facts: &mut HirValueFacts, expr: &super::expr::HirExpr) {
+    match &expr.kind {
+        HirExprKind::Block(body) => collect_body(facts, body),
+        HirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_pattern(facts, &arm.pattern);
+            }
         }
-    };
-    walk_stmt(stmt, &mut visit);
+        _ => {}
+    }
 }
 
 fn collect_pattern(facts: &mut HirValueFacts, pattern: &HirPattern) {

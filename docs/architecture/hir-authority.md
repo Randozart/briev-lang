@@ -2,6 +2,50 @@
 
 This is the target architecture for the [compiler roadmap](../ROADMAP.md). The [execution plan](../plans/2026-12-26-195257-native-stability-hir-programme.md) sets the order for migrating existing paths. [SPEC §2.5](../../spec/SPEC.md#25-semantic-transparency-and-declarations-of-intent) defines the obligations visible to programmers.
 
+## Full HIR migration
+
+Full semantic HIR is the destination. Migrate one decision at a time and
+record three milestones separately for each supported language construct.
+
+1. **Completeness.** Checked HIR preserves all semantically relevant inputs,
+   including declaration identity, evaluation order, control flow, observable
+   effects, written contracts and strategy constraints. Count unsupported
+   cases. A placeholder cannot certify coverage.
+2. **Authority.** Each decision has a designated producer and named consumers.
+   Checking, interpretation, optimization and emission agree on declaration
+   identity and the applicable value version. Missing evidence cannot license
+   a transformation. A target may choose any representation consistent with
+   observations and explicit constraints.
+3. **Exclusivity.** Retire competing semantic AST paths after differential
+   tests and deliberate disagreements verify the replacement. Keep the AST
+   for syntax, source diagnostics and tooling. Retain independent checks
+   capable of detecting faulty lowering or invalid proof consumption.
+
+These milestones apply to semantic decisions even when a backend still
+traverses syntax to emit code. The AST may locate the source of a decision.
+It must eventually cease to supply a competing answer. Track each bridge
+using the [migration inventory](#persistence-and-migration).
+
+### Declaration coverage inside callable bodies
+
+The [ownership projection](../../src/hir/ownership.rs) inventories declarations
+even when they have no reads. The [fact layer](../../src/hir/fact_layer.rs)
+records uses with a known value version. Compare their declaration keys on
+the **same lowered body**. A write can change the generation without changing
+the declaration. Repeated names in nested scopes can denote distinct keys.
+An unknown ownership record remains boxed and grants no proof of unique
+storage or release. This is a conservative compiler decision, not a layout
+requirement on the language.
+
+The [first comparison](../plans/2026-12-29-002220-full-hir-declaration-coverage.md)
+targets locals, loop items and pattern bindings in expression blocks. It
+does not establish cross-pass identity. For that step, inventory the callers
+of the early pointer check. Prefer a shared checked body where diagnostics
+and phase ordering permit it. Otherwise project lexical bindings explicitly
+through lowering, including generated and duplicated occurrences. Retire
+`ArmBindings` only when all those paths resolve correctly and a deliberately
+swapped declaration is detected.
+
 ## Current boundary
 
 The parser and AST carry source spelling and spans. [Frontend expansion](../../src/hir/frontend.rs) covers early syntax stages. The checked programme builds semantic HIR from the final typed AST revision as described in [incremental compilation](incremental-compilation.md). An early projection cannot authorize transformations after a late rewrite. [HIR identities](../../src/hir/ids.rs) are allocated during lowering. Their numeric equality across compilations does not establish identity. The [fact layer](../../src/hir/fact_layer.rs) already models versions, domains, invalidation and consumers. Strengthen those boundaries before introducing new storage for facts.

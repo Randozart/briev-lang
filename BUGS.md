@@ -1,3 +1,15 @@
+## 2026-12-29 — Ownership projection missed expression-block declarations
+
+A nested match returned an expression block with a loop and local shadows.
+Resolved HIR uses identified seven distinct declarations. The conservative
+ownership table held only the parameter and two match binders. Its expression
+visitor saw expressions in blocks but never collected their statements.
+The [declaration projection](src/hir/ownership.rs) now walks expressions once
+per callable and collects the statement tree at each block boundary.
+[Regression tests](src/hir/mod.rs) compare the actual declaration keys and
+separately retain an unused local in a statement arm. Unknown ownership
+remains boxed. No runtime miscompilation was demonstrated.
+
 ## 2026-12-28 — BAD equality mnemonics obscured the second input
 
 Three-operand JZ and JNZ meant equality and inequality even for nonzero

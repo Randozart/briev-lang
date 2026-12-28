@@ -1,6 +1,6 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 28 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
+**Current delivery status and priorities · 29 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
 Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
@@ -23,6 +23,15 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 **Status key.** Verified means the stated criterion has evidence on the named revision. Partial means a subset has evidence. Open means completion still needs evidence. Staged means the SPEC settles the design and complete compiler support is pending. Blocked names a prerequisite. A queued assignment does not imply a running worker.
 
 ## Next batch
+
+**29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
+Track completeness, authority and exclusivity separately. Start H1 with
+[declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
+Next trace early pointer checks across all acceptance paths and compare
+their bindings with checked HIR before retiring the occurrence index.
+Measure repeated lowering and per-owner reclamation costs independently.
+Keep persistent proof hits disabled pending checked replay.
+
 
 The [semantic transparency wave](plans/2026-12-28-085350-semantic-transparency-wave.md)
 starts at `315d524fe`. H1–H3 and native qualification take priority after
@@ -98,7 +107,7 @@ The [decision guide](architecture/hir-authority.md) records producers, bypasses 
 
 | ID | Status | Deliverable | Completion test |
 |---|---|---|---|
-| H1 | Partial · [reactor identities](plans/2026-12-28-104630-hir-alias-provenance.md) | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
+| H1 | Partial · [nested declarations](plans/2026-12-29-002220-full-hir-declaration-coverage.md) · [reactor identities](plans/2026-12-28-104630-hir-alias-provenance.md) | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
 | H2 | Partial · [address exposure](plans/2026-12-28-123030-hir-pointee-writes.md) · [direction and guard checks](../tests/hir_transition_graph_parity.rs) | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
 | H3 | Partial · [indirect accesses](architecture/hir-authority.md#reactor-identities-and-memory-effects) | Unified transitive effects | Direct calls, callbacks, opaque boundaries and cleanup reach the same summaries |
 | H4 | Partial | Ownership and lifetime evidence | Reclamation, escape diagnostics and task capture consume the same lifetime facts |

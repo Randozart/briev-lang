@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-//! Typed HIR — H0a callable/export skeleton.
+//! Typed HIR for checked semantic decisions.
 //!
-//! See `docs/plans/2026-11-02-typed-hir.md`. The parser AST remains the
-//! syntax tree; HIR becomes the semantic source in later phases. This first
-//! slice assigns stable IDs, normalizes export wrappers, and verifies the
-//! callable surface. No consumer uses it yet.
+//! The initial callable and export skeleton assigned IDs and normalized
+//! export wrappers (docs/plans/2026-11-02-typed-hir.md). The AST retains
+//! source syntax. See docs/architecture/hir-authority.md for migration
+//! boundaries and the evidence required before retiring a semantic path.
 
 pub mod accel;
 pub mod allocation_lifetime;
@@ -443,6 +443,76 @@ defn f() -> Int { term 1; };
                 .count(),
             4
         );
+    }
+
+    #[test]
+    fn ownership_covers_expression_block_declarations_and_resolved_uses() {
+        let program = lower_program(&parse(
+            r#"defn f(x: Int) -> Int {
+                term match x {
+                    n => {
+                        let x: Int = n;
+                        foreach i in 0..2 { let n: Int = x + i; x = n; }
+                        match x { m => { let y: Int = m; y } }
+                    }
+                };
+            };"#,
+        ));
+        let facts = build_value_facts(&program);
+        let layer = build_fact_layer(&program, FactContext::default());
+        let keys: std::collections::BTreeSet<_> = layer
+            .value_versions
+            .expression_uses
+            .values()
+            .map(|version| &version.value)
+            .collect();
+        // Parameter, two arm binders, three locals and the loop item.
+        assert_eq!(keys.len(), 7, "{keys:?}");
+        assert_eq!(
+            facts
+                .values
+                .keys()
+                .collect::<std::collections::BTreeSet<_>>(),
+            keys
+        );
+        assert!(facts.values.values().all(|fact| {
+            fact.ownership == HirOwnershipClass::Unknown
+                && fact.destination == HirDestinationClass::Boxed
+        }));
+    }
+
+    #[test]
+    fn ownership_keeps_unused_declarations_in_nested_statement_arms() {
+        let program = lower_program(&parse(
+            r#"defn f() -> Int {
+                term {
+                    foreach i in 0..1 {
+                        match i { n => { let unused: Int = 3; }; };
+                    }
+                    0
+                };
+            };"#,
+        ));
+        let facts = build_value_facts(&program);
+        assert_eq!(facts.values.len(), 3);
+        assert!(
+            facts
+                .values
+                .keys()
+                .any(|key| matches!(key, HirValueKey::PatternBinding { .. }))
+        );
+        assert!(
+            facts
+                .values
+                .keys()
+                .any(|key| matches!(key, HirValueKey::ForeachItem { .. }))
+        );
+        let local = facts
+            .values
+            .values()
+            .find(|fact| matches!(fact.key, HirValueKey::Let { .. }))
+            .expect("unused local");
+        assert_eq!(local.ty, Some(crate::ast::Type::int()));
     }
 
     #[test]
