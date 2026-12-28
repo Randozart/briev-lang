@@ -700,3 +700,35 @@ node main [phase == 0][phase == 1] {
         String::from_utf8_lossy(&verify.stderr)
     );
 }
+
+#[test]
+fn copied_local_load_returns_contents_but_address_carriers_still_escape() {
+    let source = "defn sample() -> Int {
+        let x: Int = 1;
+        let p: Ptr<const Int> = &x;
+        let q: Ptr<const Int> = p;
+        let old: Int = *q;
+        x = 9;
+        term old + x;
+    }";
+    parse_and_check("copied_load.bv", source).expect("returning two integer values");
+    for (result, tail) in [
+        ("Ptr<const Int>", "term q;"),
+        ("Int", "term q as Int;"),
+        ("Ptr<const Int>", "let pp = &q; term *pp;"),
+    ] {
+        let bad = format!(
+            "defn bad() -> {result} {{
+                let x: Int = 1;
+                let p: Ptr<const Int> = &x;
+                let q: Ptr<const Int> = p;
+                {tail}
+            }}"
+        );
+        let message = type_error(&bad);
+        assert!(
+            message.contains("dangling pointer error"),
+            "{bad}: {message}"
+        );
+    }
+}

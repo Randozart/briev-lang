@@ -661,18 +661,20 @@ struct TaintCtx<'a> {
 
 fn check_escapes(body: &[Statement], ctx: &TaintCtx<'_>) -> Vec<TypeError> {
     let mut errors = Vec::new();
-    check_escape_stmts(body, ctx, &mut errors);
+    check_escape_stmts(body, ctx, &mut errors, true);
     errors
 }
 
-fn check_escape_stmts(stmts: &[Statement], ctx: &TaintCtx<'_>, errors: &mut Vec<TypeError>) {
+fn check_escape_stmts(
+    stmts: &[Statement],
+    ctx: &TaintCtx<'_>,
+    errors: &mut Vec<TypeError>,
+    top_level: bool,
+) {
     for stmt in stmts {
         match stmt {
             Statement::Term(Some(expr)) | Statement::Tail(expr) => {
-                let taint = expr_taint(expr, ctx);
-                if let Some(name) = taint.locals.first() {
-                    errors.push(dangling_return_error(name));
-                }
+                errors.extend(return_escape(expr, ctx, top_level.then_some(stmts)));
             }
             Statement::Assign(lhs, rhs) if lhs_is_global(lhs, ctx.alias.locals) => {
                 let taint = expr_taint(rhs, ctx);
@@ -686,11 +688,23 @@ fn check_escape_stmts(stmts: &[Statement], ctx: &TaintCtx<'_>, errors: &mut Vec<
             | Statement::Block(body)
             | Statement::SyncBlock(body)
             | Statement::Defer(body)
-            | Statement::Mutex(body) => check_escape_stmts(body, ctx, errors),
-            Statement::Foreach { body, .. } => check_escape_stmts(body, ctx, errors),
+            | Statement::Mutex(body) => check_escape_stmts(body, ctx, errors, false),
+            Statement::Foreach { body, .. } => check_escape_stmts(body, ctx, errors, false),
             _ => {}
         }
     }
+}
+
+fn return_escape(expr: &Expr, ctx: &TaintCtx<'_>, body: Option<&[Statement]>) -> Option<TypeError> {
+    let taint = expr_taint(expr, ctx);
+    let name = taint.locals.first()?;
+    // 2026-12-28: scalar loads can inherit address taint. Only a complete
+    // body proof can discharge a return. Nested returns and state stores
+    // keep the conservative checks until their control flow is proven.
+    if body.is_some_and(crate::hir::fact_layer::closed_scalar_borrows) {
+        return None;
+    }
+    Some(dangling_return_error(name))
 }
 
 fn dangling_return_error(name: &str) -> TypeError {

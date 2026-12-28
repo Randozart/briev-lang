@@ -5,6 +5,17 @@ al before dx could also corrupt the port in ax. SSE2 copy-then-operate
 templates overwrote a tied right input. The [parallel input plan](docs/plans/2026-12-28-162951-bad-parallel-inputs.md)
 covers the target alternatives and execution checks.
 
+## 2026-12-28 — Local pointer copies lost precision and tainted scalar returns
+
+A checked probe returned a sum containing an integer read through a copy
+of a const pointer. The checker diagnosed the local address as escaping.
+Two HIR controls also lost the range of an unrelated argument after
+a copied pointer store and the range of a new assignment after the last
+borrow. The [local lifetime proof](docs/plans/2026-12-28-160722-hir-local-pointer-lifetime.md)
+covers the closed straight-line case. Unsupported uses keep conservative
+effects. [Return controls](tests/pointer_slice_mutation.rs) distinguish a
+scalar load from a returned address.
+
 ## 2026-12-28 — BAD recipes overwrote live registers outside the allocator
 
 AArch64 remainder wrote x9 before reading both inputs for the subtraction.

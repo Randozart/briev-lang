@@ -831,6 +831,12 @@ impl CallEffects {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ActualStorage {
+    binding: MemoryAccess,
+    pointee: Option<u32>,
+}
+
 #[derive(Debug)]
 struct LocalEffect {
     through: BTreeSet<u32>,
@@ -841,7 +847,7 @@ struct LocalEffect {
     unknown_effect_sites: BTreeSet<NodeId>,
     // 2026-12-28: effects on parameters are relative to the declaring
     // callable. Preserve each distinct substitution, including self calls.
-    callees: BTreeMap<DefId, BTreeSet<Vec<MemoryAccess>>>,
+    callees: BTreeMap<DefId, BTreeSet<Vec<ActualStorage>>>,
 }
 
 impl Default for LocalEffect {
@@ -865,8 +871,12 @@ struct AnalysisState {
     next: BTreeMap<HirValueKey, u32>,
     escaped_versions: BTreeSet<ValueVersion>,
     // 2026-12-28: overwriting contents cannot recall an address. This
-    // monotone set spans all arms until a last-alias proof can retire it.
+    // set spans all arms. Only a closed borrow proof can retire a root.
     exposed: BTreeSet<HirValueKey>,
+    // 2026-12-28: effect pass only. A copy shares its formal's pointee,
+    // never its binding. Any rebind defeats the whole summary, including
+    // earlier uses reached again by a backedge.
+    copied_formals: BTreeMap<HirValueKey, u32>,
     effect: LocalEffect,
 }
 
@@ -1323,6 +1333,27 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         }
     }
 
+    fn visit_value_body(&mut self, callable: &HirCallable) {
+        let retirements = borrow_retirements(callable);
+        if retirements.is_empty() {
+            return self.visit_stmts(&callable.body.statements);
+        }
+        for stmt in &callable.body.statements {
+            self.visit_stmt(stmt);
+            if let Some(roots) = retirements.get(&stmt.id) {
+                self.retire_borrows(roots);
+            }
+        }
+    }
+
+    fn retire_borrows(&mut self, roots: &BTreeSet<HirValueKey>) {
+        // Last use cannot resurrect a previously defeated version. Only a
+        // subsequent assignment can establish a fresh value fact.
+        for root in roots {
+            self.state.exposed.remove(root);
+        }
+    }
+
     fn visit_stmts(&mut self, stmts: &[HirStmt]) {
         for stmt in stmts {
             self.visit_stmt(stmt);
@@ -1474,6 +1505,17 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             .map(|expr| self.visit_expr(expr))
             .unwrap_or_else(ExprInfo::unknown);
         let count = if names.is_empty() { 1 } else { names.len() };
+        if count == 1 && self.effects.is_none() {
+            if let Some(index) = expr.and_then(|e| self.pointer_formal(e)) {
+                self.state.copied_formals.insert(
+                    HirValueKey::Let {
+                        statement,
+                        binding: 0,
+                    },
+                    index,
+                );
+            }
+        }
         for binding in 0..count {
             let key = HirValueKey::Let {
                 statement,
@@ -1740,6 +1782,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             return;
         };
         if let Some(key) = self.state.lookup(name) {
+            if self.state.copied_formals.contains_key(&key) {
+                self.state.effect.writes.insert(MemoryAccess::Unknown);
+            }
             if let Some(version) = self.current_version(&key) {
                 self.layer
                     .value_versions
@@ -1797,16 +1842,20 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             HirExprKind::Deref(base) | HirExprKind::Index(base, _) => base,
             _ => return None,
         };
+        self.pointer_formal(base)
+    }
+
+    fn pointer_formal(&self, base: &HirExpr) -> Option<u32> {
         if !matches!(base.ty, Some(crate::ast::Type::Ptr(_))) {
             return None;
         }
         let HirExprKind::Identifier(name) = &base.kind else {
             return None;
         };
-        let HirValueKey::Param { index, .. } = self.state.lookup(name)? else {
-            return None;
-        };
-        Some(index)
+        match self.state.lookup(name)? {
+            HirValueKey::Param { index, .. } => Some(index),
+            key => self.state.copied_formals.get(&key).copied(),
+        }
     }
 
     fn record_composite_assignment(&mut self, lhs: &HirExpr) {
@@ -2424,7 +2473,13 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     let target = callables[0];
                     self.layer.calls.insert(call, CallTarget::Callable(target));
                     if self.effects.is_none() {
-                        let actuals = args.iter().map(|arg| self.argument_storage(arg)).collect();
+                        let actuals = args
+                            .iter()
+                            .map(|arg| ActualStorage {
+                                binding: self.argument_storage(arg),
+                                pointee: self.pointer_formal(arg),
+                            })
+                            .collect();
                         self.state
                             .effect
                             .callees
@@ -2927,6 +2982,167 @@ fn collect_local_effects(
     locals
 }
 
+// 2026-12-28: prove a closed, straight-line chain of local borrows.
+// A copied address is distinct from the scalar loaded through it. Reject
+// unmodelled consumers rather than guessing which of them retain a copy.
+// Extend this transfer only with a proof for every outgoing edge.
+#[derive(Default)]
+struct LocalBorrows {
+    values: BTreeMap<String, LocalSource>,
+    last: BTreeMap<NodeId, NodeId>,
+}
+
+#[derive(Clone, Copy)]
+enum LocalSource {
+    Scalar(NodeId),
+    Address(NodeId),
+}
+
+impl LocalSource {
+    fn compatible(self, ty: Option<&crate::ast::Type>) -> bool {
+        use crate::ast::Type;
+        match (self, ty) {
+            (_, None) => true,
+            (Self::Scalar(_), Some(ty)) => *ty == Type::int(),
+            (Self::Address(_), Some(Type::PtrConst(inner))) => **inner == Type::int(),
+            _ => false,
+        }
+    }
+}
+
+impl LocalBorrows {
+    fn source(&self, expr: &HirExpr) -> Option<LocalSource> {
+        let HirExprKind::Identifier(name) = &expr.kind else {
+            return None;
+        };
+        self.values.get(name).copied()
+    }
+
+    fn scalar(&mut self, expr: &HirExpr, site: NodeId) -> bool {
+        match &expr.kind {
+            HirExprKind::Literal(HirLiteral::Int(_)) => true,
+            HirExprKind::Identifier(_) => matches!(self.source(expr), Some(LocalSource::Scalar(_))),
+            HirExprKind::Deref(pointer) => {
+                let Some(LocalSource::Address(root)) = self.source(pointer) else {
+                    return false;
+                };
+                self.last.insert(root, site);
+                true
+            }
+            HirExprKind::Binary {
+                left,
+                right,
+                op: BinaryOpKind::Add | BinaryOpKind::Sub | BinaryOpKind::Mul,
+            } => self.scalar(left, site) && self.scalar(right, site),
+            _ => false,
+        }
+    }
+
+    fn initializer(&mut self, expr: &HirExpr, site: NodeId) -> Option<LocalSource> {
+        let root = if let HirExprKind::AddrOf(place) = &expr.kind {
+            let LocalSource::Scalar(root) = self.source(place)? else {
+                return None;
+            };
+            root
+        } else if let Some(LocalSource::Address(root)) = self.source(expr) {
+            root
+        } else {
+            return self.scalar(expr, site).then_some(LocalSource::Scalar(site));
+        };
+        self.last.insert(root, site);
+        Some(LocalSource::Address(root))
+    }
+
+    fn step(&mut self, stmt: &HirStmt) -> Option<()> {
+        match &stmt.kind {
+            HirStmtKind::Let {
+                name,
+                names,
+                expr: Some(expr),
+                modifiers,
+                ty,
+            } if names.len() <= 1 && modifiers.is_empty() => {
+                let source = self.initializer(expr, stmt.id)?;
+                if !source.compatible(ty.as_ref()) {
+                    return None;
+                }
+                let name = names.first().unwrap_or(name);
+                if self.values.insert(name.clone(), source).is_some() {
+                    return None;
+                }
+            }
+            HirStmtKind::Assign(lhs, rhs)
+                if matches!(self.source(lhs), Some(LocalSource::Scalar(_))) =>
+            {
+                self.scalar(rhs, stmt.id).then_some(())?;
+            }
+            HirStmtKind::Term(Some(expr)) | HirStmtKind::Tail(expr) => {
+                self.scalar(expr, stmt.id).then_some(())?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn prove(body: &[HirStmt]) -> Option<Self> {
+        let mut proof = Self::default();
+        for stmt in body {
+            proof.step(stmt)?;
+        }
+        Some(proof)
+    }
+}
+
+// 2026-12-28: the early escape checker sees address taint on scalar
+// loads. Reuse this proof until it can consume checked HIR directly.
+pub(crate) fn closed_scalar_borrows(body: &[crate::ast::Statement]) -> bool {
+    LocalBorrows::prove(&crate::hir::lower_body_statements(body))
+        .is_some_and(|proof| !proof.last.is_empty())
+}
+
+fn borrow_retirements(callable: &HirCallable) -> BTreeMap<NodeId, BTreeSet<HirValueKey>> {
+    let mut ends = BTreeMap::new();
+    if !matches!(callable.kind, HirCallableKind::Defn)
+        || callable.contract.as_ref().is_some_and(|c| {
+            c.watchdog.is_some()
+                || !c
+                    .expressions()
+                    .all(|e| matches!(e.kind, HirExprKind::Literal(HirLiteral::Bool(true))))
+        })
+    {
+        return ends;
+    }
+    let body = &callable.body.statements;
+    if !body.iter().any(|stmt| {
+        matches!(
+            &stmt.kind,
+            HirStmtKind::Let {
+                expr: Some(HirExpr {
+                    kind: HirExprKind::AddrOf(_),
+                    ..
+                }),
+                ..
+            }
+        )
+    }) {
+        return ends;
+    }
+    let Some(proof) = LocalBorrows::prove(body) else {
+        return ends;
+    };
+    for (statement, last) in proof.last {
+        // Multiple final reads can occur in one expression. Keeping just
+        // one of them exposed would be unnecessarily conservative.
+        ends.entry(last)
+            .or_insert_with(BTreeSet::new)
+            .insert(HirValueKey::Let {
+                statement,
+                binding: 0,
+            });
+    }
+    ends
+}
+
 fn collect_value_facts(
     program: &HirProgram,
     layer: &mut HirFactLayer,
@@ -2937,7 +3153,7 @@ fn collect_value_facts(
         let mut analyzer = Analyzer::new(semantics, layer, Some(callable.id), Some(summaries));
         analyzer.state.push_scope();
         analyzer.bind_params(callable);
-        analyzer.visit_stmts(&callable.body.statements);
+        analyzer.visit_value_body(callable);
         analyzer.state.pop_scope();
         let _ = analyzer.finish();
     }
@@ -3003,13 +3219,13 @@ fn merged_with_callees(
 
 fn propagate_pointee_write(
     result: &mut CallEffects,
-    sites: &BTreeSet<Vec<MemoryAccess>>,
+    sites: &BTreeSet<Vec<ActualStorage>>,
     formal: u32,
 ) {
     for args in sites {
-        match args.get(formal as usize) {
-            Some(MemoryAccess::Param { index, .. }) => {
-                result.through.insert(*index);
+        match args.get(formal as usize).and_then(|a| a.pointee) {
+            Some(index) => {
+                result.through.insert(index);
             }
             _ => {
                 result.summary.writes.insert(MemoryAccess::Unknown);
@@ -3021,7 +3237,7 @@ fn propagate_pointee_write(
 fn merge_callee_summary(
     result: &mut CallEffects,
     target: DefId,
-    sites: &BTreeSet<Vec<MemoryAccess>>,
+    sites: &BTreeSet<Vec<ActualStorage>>,
     callee: Option<&CallEffects>,
 ) {
     let Some(effects) = callee else {
@@ -3048,7 +3264,7 @@ fn merge_callee_summary(
         }
         merged.writes.extend(sites.iter().map(|args| {
             args.get(*index as usize)
-                .cloned()
+                .map(|actual| actual.binding.clone())
                 .unwrap_or(MemoryAccess::Unknown)
         }));
     }
@@ -4367,6 +4583,92 @@ mod tests {
             };
             assert!(
                 effects
+                    .value()
+                    .unwrap()
+                    .writes
+                    .contains(&MemoryAccess::Unknown)
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_fresh_overwrite_after_the_final_borrow_recovers_a_range() {
+        for (body, expected) in [
+            ("let seen: Int = *q; x = 9;", true),
+            ("let seen: Int = *q; x = 9; let later: Int = *p;", false),
+            ("x = 9; let seen: Int = *q;", false),
+            ("let seen: Int = *q;", false),
+            ("retain(q); x = 9;", false),
+            ("let slot = &q; x = 9;", false),
+            ("when flag { retain(p); } x = 9;", false),
+            ("foreach i in 0..2 { x = 9; let seen: Int = *q; }", false),
+            ("x = 4; let seen: Int = *q; x = 9;", true),
+        ] {
+            let program = lower(&format!(
+                "defn run(flag: Bool) -> Int {{
+                    let x: Int = 1; let p: Ptr<const Int> = &x;
+                    let q: Ptr<const Int> = p; {body} term x;
+                }}"
+            ));
+            let view = FactView::new(&program);
+            let x = let_key(&program, "run", 0, 0);
+            assert_eq!(view.range_at_current(&x).is_proven(), expected, "{body}");
+            if expected {
+                assert_eq!(prove_range(&view, &x).interval, Interval::point(9));
+            }
+        }
+    }
+
+    #[test]
+    fn final_reads_in_one_expression_retire_each_root_independently() {
+        let program = lower(
+            "defn run() -> Int {
+                let x: Int = 1; let y: Int = 2;
+                let p: Ptr<const Int> = &x; let q: Ptr<const Int> = &y;
+                let seen: Int = *p + *q; x = 7; y = 8; term seen + x + y;
+            }",
+        );
+        let view = FactView::new(&program);
+        for (slot, expected) in [(0, 7), (1, 8)] {
+            let key = let_key(&program, "run", slot, 0);
+            assert_eq!(prove_range(&view, &key).interval, Interval::point(expected));
+        }
+    }
+
+    #[test]
+    fn local_pointer_copies_forward_pointee_but_never_binding_writes() {
+        for (body, stable) in [
+            ("*r = n;", true),
+            ("p = other; put(n, r);", false),
+            ("put(n, r);", true),
+            ("when flag { put(n, r); }", true),
+            ("when flag { r = other; } put(n, r);", false),
+            ("foreach i in 0..2 { put(n, r); r = other; }", false),
+            ("replace(r); put(n, r);", false),
+            ("opaque(q); put(n, r);", false),
+        ] {
+            let program = lower(&format!(
+                "let other: Ptr<Int>;
+                 defn replace(a: Ptr<Int>) {{ a = other; }}
+                 defn put(n: Int, a: Ptr<Int>) {{ *a = n; }}
+                 defn relay(p: Ptr<Int>, n: Int, flag: Bool) {{
+                     let q: Ptr<Int> = p; let r: Ptr<Int> = q; {body}
+                 }}
+                 defn run() -> Int {{
+                    let x: Int[2]; let y: Int = 42; let a: Ptr<Int> = &x[0];
+                    relay(a, y, true); term y;
+                 }}"
+            ));
+            let view = FactView::new(&program);
+            let y = let_key(&program, "run", 1, 0);
+            assert_eq!(view.range_at_current(&y).is_proven(), stable, "{body}");
+            let FactStatus::Proven(record) =
+                view.effects_for_callable(callable_id(&program, "relay"))
+            else {
+                panic!("missing relay")
+            };
+            assert!(
+                record
                     .value()
                     .unwrap()
                     .writes
