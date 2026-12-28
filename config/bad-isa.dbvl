@@ -18,6 +18,8 @@
 //   An absent imm-form (`|-`) is materialized through the configured
 //   `scratch_int`/`scratch_int2` register and emitted in reg form; a
 //   float immediate without a float scratch is a loud error.
+// - Control roles: branch (conditional), jump, call (target and resume),
+//   return (terminal), opaque (unknown effects). Direct targets are last.
 // - Operand substitution: register operands map through
 //   config/bad-registers.dbvl (assembler-ready tokens); immediate
 //   operands get the target's imm prefix from that same file; label and
@@ -75,14 +77,14 @@ store: "2"; "thumb:str $1, [$2]|-"; "x86_64:movq $1, ($2)|-"; "aarch64:str $1, [
 // Branches are compare-and-branch (3 operands) so they port to riscv64,
 // which has no flags. RV64 takes registers only. Use the shared materializer
 // so a temporary never overwrites the value being compared (r8 maps to t0).
-jmp: "1"; "thumb:b $1"; "x86_64:jmp $1"; "aarch64:b $1"; "riscv64:j $1"; "sym"; "ptx:bra $1"; "roles";
-jz: "3"; "thumb:cmp $1, $2; beq $3"; "x86_64:cmpq $2, $1; je $3"; "aarch64:cmp $1, $2; b.eq $3"; "riscv64:beq $1, $2, $3|-"; "sym"; "ptx:setp.eq.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jnz: "3"; "thumb:cmp $1, $2; bne $3"; "x86_64:cmpq $2, $1; jne $3"; "aarch64:cmp $1, $2; b.ne $3"; "riscv64:bne $1, $2, $3|-"; "sym"; "ptx:setp.ne.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jmp: "1"; "thumb:b $1"; "x86_64:jmp $1"; "aarch64:b $1"; "riscv64:j $1"; "sym"; "ptx:bra $1"; "roles jump";
+jz: "3"; "thumb:cmp $1, $2; beq $3"; "x86_64:cmpq $2, $1; je $3"; "aarch64:cmp $1, $2; b.eq $3"; "riscv64:beq $1, $2, $3|-"; "sym"; "ptx:setp.eq.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jnz: "3"; "thumb:cmp $1, $2; bne $3"; "x86_64:cmpq $2, $1; jne $3"; "aarch64:cmp $1, $2; b.ne $3"; "riscv64:bne $1, $2, $3|-"; "sym"; "ptx:setp.ne.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
 // cmp is flag-based; riscv64 has no flags, so it has NO riscv64 row —
 // using cmp under a riscv64 target is a loud capability error. Use jz/jnz.
 cmp: "2"; "thumb:cmp $1, $2"; "x86_64:cmpq $2, $1"; "aarch64:cmp $1, $2"; "roles u1,u2";
-call: "1"; "thumb:bl $1"; "x86_64:call $1"; "aarch64:bl $1"; "riscv64:call $1"; "sym"; "roles";
-ret: "0"; "thumb:bx lr"; "x86_64:ret"; "aarch64:ret"; "riscv64:ret"; "ptx:ret;"; "roles";
+call: "1"; "thumb:bl $1"; "x86_64:call $1"; "aarch64:bl $1"; "riscv64:call $1"; "sym"; "roles call";
+ret: "0"; "thumb:bx lr"; "x86_64:ret"; "aarch64:ret"; "riscv64:ret"; "ptx:ret;"; "roles return";
 
 // ── Stack ────────────────────────────────────────────────────────────
 // aarch64 has no push/pop: 16-byte pre/post-index keeps sp aligned.
@@ -114,14 +116,14 @@ halt: "0"; "thumb:wfi"; "x86_64:hlt"; "aarch64:wfi"; "riscv64:wfi"; "roles";
 // (jlo/jls/jhi/jhs ↔ x86 jb/jbe/ja/jae ↔ riscv bltu/bgeu/bltu/bgeu).
 // RV64 compares registers. Materialize constants before applying any
 // operand reversal in the unsigned register templates.
-jlt: "3"; "thumb:cmp $1, $2; blt $3"; "x86_64:cmpq $2, $1; jl $3"; "aarch64:cmp $1, $2; b.lt $3"; "riscv64:blt $1, $2, $3|-"; "sym"; "ptx:setp.lt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jle: "3"; "thumb:cmp $1, $2; ble $3"; "x86_64:cmpq $2, $1; jle $3"; "aarch64:cmp $1, $2; b.le $3"; "riscv64:ble $1, $2, $3|-"; "sym"; "ptx:setp.le.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jgt: "3"; "thumb:cmp $1, $2; bgt $3"; "x86_64:cmpq $2, $1; jg $3"; "aarch64:cmp $1, $2; b.gt $3"; "riscv64:bgt $1, $2, $3|-"; "sym"; "ptx:setp.gt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jge: "3"; "thumb:cmp $1, $2; bge $3"; "x86_64:cmpq $2, $1; jge $3"; "aarch64:cmp $1, $2; b.ge $3"; "riscv64:bge $1, $2, $3|-"; "sym"; "ptx:setp.ge.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jlo: "3"; "thumb:cmp $1, $2; blo $3"; "x86_64:cmpq $2, $1; jb $3"; "aarch64:cmp $1, $2; b.lo $3"; "riscv64:bltu $1, $2, $3|-"; "sym"; "ptx:setp.lo.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jls: "3"; "thumb:cmp $1, $2; bls $3"; "x86_64:cmpq $2, $1; jbe $3"; "aarch64:cmp $1, $2; b.ls $3"; "riscv64:bgeu $2, $1, $3|-"; "sym"; "ptx:setp.ls.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jhi: "3"; "thumb:cmp $1, $2; bhi $3"; "x86_64:cmpq $2, $1; ja $3"; "aarch64:cmp $1, $2; b.hi $3"; "riscv64:bltu $2, $1, $3|-"; "sym"; "ptx:setp.hi.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jhs: "3"; "thumb:cmp $1, $2; bhs $3"; "x86_64:cmpq $2, $1; jae $3"; "aarch64:cmp $1, $2; b.hs $3"; "riscv64:bgeu $1, $2, $3|-"; "sym"; "ptx:setp.hs.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jlt: "3"; "thumb:cmp $1, $2; blt $3"; "x86_64:cmpq $2, $1; jl $3"; "aarch64:cmp $1, $2; b.lt $3"; "riscv64:blt $1, $2, $3|-"; "sym"; "ptx:setp.lt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jle: "3"; "thumb:cmp $1, $2; ble $3"; "x86_64:cmpq $2, $1; jle $3"; "aarch64:cmp $1, $2; b.le $3"; "riscv64:ble $1, $2, $3|-"; "sym"; "ptx:setp.le.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jgt: "3"; "thumb:cmp $1, $2; bgt $3"; "x86_64:cmpq $2, $1; jg $3"; "aarch64:cmp $1, $2; b.gt $3"; "riscv64:bgt $1, $2, $3|-"; "sym"; "ptx:setp.gt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jge: "3"; "thumb:cmp $1, $2; bge $3"; "x86_64:cmpq $2, $1; jge $3"; "aarch64:cmp $1, $2; b.ge $3"; "riscv64:bge $1, $2, $3|-"; "sym"; "ptx:setp.ge.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jlo: "3"; "thumb:cmp $1, $2; blo $3"; "x86_64:cmpq $2, $1; jb $3"; "aarch64:cmp $1, $2; b.lo $3"; "riscv64:bltu $1, $2, $3|-"; "sym"; "ptx:setp.lo.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jls: "3"; "thumb:cmp $1, $2; bls $3"; "x86_64:cmpq $2, $1; jbe $3"; "aarch64:cmp $1, $2; b.ls $3"; "riscv64:bgeu $2, $1, $3|-"; "sym"; "ptx:setp.ls.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jhi: "3"; "thumb:cmp $1, $2; bhi $3"; "x86_64:cmpq $2, $1; ja $3"; "aarch64:cmp $1, $2; b.hi $3"; "riscv64:bltu $2, $1, $3|-"; "sym"; "ptx:setp.hi.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jhs: "3"; "thumb:cmp $1, $2; bhs $3"; "x86_64:cmpq $2, $1; jae $3"; "aarch64:cmp $1, $2; b.hs $3"; "riscv64:bgeu $1, $2, $3|-"; "sym"; "ptx:setp.hs.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
 
 // Logic (3-op destinations everywhere; x86 = copy-then-op so `and` keeps
 // its 2-operand encoding without leaking into the portable arity).
@@ -143,9 +145,10 @@ sexth: "2"; "thumb:sxth $1, $2|-"; "x86_64:movswq $2.w16, $1|-"; "aarch64:sxth $
 not: "2"; "thumb:mvns $1, $2|-"; "x86_64:movq $2, $1; notq $1|-"; "aarch64:mvn $1, $2|-"; "riscv64:xori $1, $2, -1|-"; "roles d1,u2";
 neg: "2"; "thumb:negs $1, $2|-"; "x86_64:movq $2, $1; negq $1|-"; "aarch64:neg $1, $2|-"; "riscv64:neg $1, $2|-"; "roles d1,u2";
 
-// mod: riscv `rem`; aarch64 has no integer remainder — sdiv+msub with
+// mod: RV64 `rem` uses shared immediate materialization to preserve t0.
+// aarch64 has no integer remainder — sdiv+msub with
 // scratch x9 (caller-saved, disclosed); x86 rides idivq's %rdx.
-mod: "3"; "thumb:sdiv $1, $2, $3; muls $1, $1, $3; subs $1, $2, $1|-"; "x86_64:movq $2, %rax; cqto; idivq $3; movq %rdx, $1|movq $3, %rcx; movq $2, %rax; cqto; idivq %rcx; movq %rdx, $1"; "aarch64:sdiv x9, $2, $3; msub $1, x9, $3, $2|-"; "riscv64:rem $1, $2, $3|li t0, $3; rem $1, $2, t0"; "roles d1,u2,u3"; "clobbers r0, r1, r2, r8, r9";
+mod: "3"; "thumb:sdiv $1, $2, $3; muls $1, $1, $3; subs $1, $2, $1|-"; "x86_64:movq $2, %rax; cqto; idivq $3; movq %rdx, $1|movq $3, %rcx; movq $2, %rax; cqto; idivq %rcx; movq %rdx, $1"; "aarch64:sdiv x9, $2, $3; msub $1, x9, $3, $2|-"; "riscv64:rem $1, $2, $3|-"; "roles d1,u2,u3"; "clobbers r0, r1, r2, r8, r9";
 // High-multiplies (fixed-point workhorse): smulh/umulh/riscv mulh(u);
 // x86 = 128-bit imul/mul, high half in %rdx (rax/rdx clobber disclosed).
 mulhi: "3"; "x86_64:movq $2, %rax; imulq $3; movq %rdx, $1"; "aarch64:smulh $1, $2, $3|-"; "riscv64:mulh $1, $2, $3|-"; "ptx:mul.hi.s64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r0, r2";
@@ -162,8 +165,8 @@ ldb: "2"; "thumb:ldrsb $1, [$2]"; "x86_64:movsbq ($2), $1"; "aarch64:ldrsb $1.w,
 ldub: "2"; "thumb:ldrb $1, [$2]"; "x86_64:movzbq ($2), $1"; "aarch64:ldrb $1.w, [$2]"; "riscv64:lbu $1, 0($2)"; "roles d1,u2";
 ldh: "2"; "thumb:ldrsh $1, [$2]"; "x86_64:movswq ($2), $1"; "aarch64:ldrsh $1.w, [$2]"; "riscv64:lh $1, 0($2)"; "roles d1,u2";
 lduh: "2"; "thumb:ldrh $1, [$2]"; "x86_64:movzwq ($2), $1"; "aarch64:ldrh $1.w, [$2]"; "riscv64:lhu $1, 0($2)"; "roles d1,u2";
-stb: "2"; "thumb:strb $1, [$2]|ldr r12, =$1!; strb r12, [$2]"; "x86_64:movb $1.w8, ($2)|movb $1, ($2)"; "aarch64:strb $1.w, [$2]|mov w9, $1; strb w9, [$2]"; "riscv64:sb $1, 0($2)|li t0, $1!; sb t0, 0($2)"; "roles u1,u2";
-sth: "2"; "thumb:strh $1, [$2]|ldr r12, =$1!; strh r12, [$2]"; "x86_64:movw $1.w16, ($2)|movw $1, ($2)"; "aarch64:strh $1.w, [$2]|mov w9, $1; strh w9, [$2]"; "riscv64:sh $1, 0($2)|li t0, $1!; sh t0, 0($2)"; "roles u1,u2";
+stb: "2"; "thumb:strb $1, [$2]|-"; "x86_64:movb $1.w8, ($2)|movb $1, ($2)"; "aarch64:strb $1.w, [$2]|-"; "riscv64:sb $1, 0($2)|-"; "roles u1,u2";
+sth: "2"; "thumb:strh $1, [$2]|-"; "x86_64:movw $1.w16, ($2)|movw $1, ($2)"; "aarch64:strh $1.w, [$2]|-"; "riscv64:sh $1, 0($2)|-"; "roles u1,u2";
 
 // Offset memory: base + immediate displacement. x86 displacements are
 // BARE — the `$3!` raw-ref substitutes WITHOUT the target imm prefix
@@ -197,12 +200,12 @@ fcmp: "2"; "x86_64:ucomisd $2, $1"; "aarch64:fcmp $1, $2"; "roles u1,u2";
 // fp compare-and-branch, mirroring the integer j-family. Unordered
 // disclosure: x86 je/jbe/jae fire on unordered (IEEE ≠); aarch64 b.pl
 // (fjge) treats unordered as N=0; riscv feq/flt/fle are ordered-exact.
-fjz: "3"; "x86_64:ucomisd $2, $1; je $3"; "aarch64:fcmp $1, $2; b.eq $3"; "riscv64:feq.d t0, $1, $2; bne t0, zero, $3"; "sym"; "ptx:setp.eq.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-fjnz: "3"; "x86_64:ucomisd $2, $1; jne $3"; "aarch64:fcmp $1, $2; b.ne $3"; "riscv64:feq.d t0, $1, $2; beq t0, zero, $3"; "sym"; "ptx:setp.ne.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-fjlt: "3"; "x86_64:ucomisd $2, $1; jb $3"; "aarch64:fcmp $1, $2; b.mi $3"; "riscv64:flt.d t0, $1, $2; bne t0, zero, $3"; "sym"; "ptx:setp.lt.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-fjle: "3"; "x86_64:ucomisd $2, $1; jbe $3"; "aarch64:fcmp $1, $2; b.ls $3"; "riscv64:fle.d t0, $1, $2; bne t0, zero, $3"; "sym"; "ptx:setp.le.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-fjgt: "3"; "x86_64:ucomisd $2, $1; ja $3"; "aarch64:fcmp $1, $2; b.gt $3"; "riscv64:flt.d t0, $2, $1; bne t0, zero, $3"; "sym"; "roles u1,u2";
-fjge: "3"; "x86_64:ucomisd $2, $1; jae $3"; "aarch64:fcmp $1, $2; b.pl $3"; "riscv64:fle.d t0, $2, $1; bne t0, zero, $3"; "sym"; "roles u1,u2";
+fjz: "3"; "x86_64:ucomisd $2, $1; je $3"; "aarch64:fcmp $1, $2; b.eq $3"; "riscv64:feq.d t0, $1, $2; bne t0, zero, $3"; "sym"; "ptx:setp.eq.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+fjnz: "3"; "x86_64:ucomisd $2, $1; jne $3"; "aarch64:fcmp $1, $2; b.ne $3"; "riscv64:feq.d t0, $1, $2; beq t0, zero, $3"; "sym"; "ptx:setp.ne.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+fjlt: "3"; "x86_64:ucomisd $2, $1; jb $3"; "aarch64:fcmp $1, $2; b.mi $3"; "riscv64:flt.d t0, $1, $2; bne t0, zero, $3"; "sym"; "ptx:setp.lt.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+fjle: "3"; "x86_64:ucomisd $2, $1; jbe $3"; "aarch64:fcmp $1, $2; b.ls $3"; "riscv64:fle.d t0, $1, $2; bne t0, zero, $3"; "sym"; "ptx:setp.le.f64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+fjgt: "3"; "x86_64:ucomisd $2, $1; ja $3"; "aarch64:fcmp $1, $2; b.gt $3"; "riscv64:flt.d t0, $2, $1; bne t0, zero, $3"; "sym"; "roles u1,u2 branch";
+fjge: "3"; "x86_64:ucomisd $2, $1; jae $3"; "aarch64:fcmp $1, $2; b.pl $3"; "riscv64:fle.d t0, $2, $1; bne t0, zero, $3"; "sym"; "roles u1,u2 branch";
 // Conversions (signed 64-bit int ↔ double; riscv pins RTZ rounding to
 // match cvttsd2si/fcvtzs truncation).
 itof: "2"; "x86_64:cvtsi2sdq $2, $1|-"; "aarch64:scvtf $1, $2|-"; "riscv64:fcvt.d.l $1, $2|-"; "roles d1,u2";
@@ -218,7 +221,7 @@ csrr: "2"; "riscv64:csrr $1, $2"; "sym"; "roles d1,u2";
 csrw: "2"; "riscv64:csrw $1, $2"; "sym"; "roles u1,u2";
 csrs: "2"; "riscv64:csrs $1, $2"; "sym"; "roles u1,u2";
 csrc: "2"; "riscv64:csrc $1, $2"; "sym"; "roles u1,u2";
-mret: "0"; "riscv64:mret"; "roles";
+mret: "0"; "riscv64:mret"; "roles opaque";
 
 // ── x86 port I/O (x86_64 only) ────────────────────────────────────────
 // outb value, port — write a byte to an I/O port. The hardware pins the
@@ -266,6 +269,6 @@ invlpg: "1"; "x86_64:invlpg ($1)"; "roles u1";
 // tlbflush — flush the whole TLB (x86: CR3 reload, clobbers %rax).
 tlbflush: "0"; "x86_64:movq %cr3, %rax; movq %rax, %cr3"; "aarch64:tlbi vmalle1"; "riscv64:sfence.vma"; "roles"; "clobbers r0";
 // ljmp seg, off — far jump to a constant segment:offset.
-ljmp: "2"; "x86_64:ljmp $1, $2"; "roles u1,u2";
+ljmp: "2"; "x86_64:ljmp $1, $2"; "roles u1,u2 opaque";
 // fence — full memory barrier.
 fence: "0"; "x86_64:mfence"; "aarch64:dsb sy"; "riscv64:fence iorw, iorw"; "roles";

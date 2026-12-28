@@ -23,7 +23,7 @@ This ledger documents **strict default lowering** (`brievc bad` with no optimize
 
 - rule target block: matching family row, else explicit default row, else compile error
 - rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present
-- rule illegal immediate: materialize each immediate through scratch_int then scratch_int2 and emit the reg form; no free scratch is a compile error
+- rule illegal immediate: materialize each immediate through scratch_int then scratch_int2, skipping operands and registers live on any successor, and emit the reg form; no free scratch is a compile error
 - rule input order: independent by default; @commute permits swapping equal-order inputs for overlap; @ordered rejects right overlap
 - rule availability: absent target row is a compile error; no implicit fallback or target remap
 - rule allocator: portable r0-r15 and f0-f15 rows only; exclude return registers r0/f0, reserved ABI parameters and op clobbers; reserve up to two spill scratches per class; exhaustion spills to a frame or is a compile error
@@ -189,7 +189,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `and` | logic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | none | Bitwise AND of lhs and rhs into destination, within target word width; both inputs read before write. | no portable flag result |
 | `arg` | abi | 2 | all (general ABI routine) | d1 | none | Materialize the Nth C-ABI argument into destination using abi_args within abi_reg_args; stack arguments load from abi_stack_arg_base. | none |
 | `barrier` | gpu | 0 | `ptx` | none | none | ptx-only CTA barrier bar.sync 0 with no operands. | target-defined |
-| `call` | control | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb` | sym | none | Call a label or symbol through the target call instruction; stack and callee-save effects follow the target ABI and caller obligation. | target-defined |
+| `call` | control | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb` | call, sym | none | Call a label or symbol through the target call instruction; stack and callee-save effects follow the target ABI and caller obligation. | target-defined |
 | `cli` | system | 0 | `x86_64` | none | none | x86_64-only clear interrupt flag. | target-defined |
 | `cmp` | control | 2 | `x86_64`, `aarch64`, `thumb` | u1, u2 | none | Target flag-setting comparison; unavailable on riscv64. A following raw or target instruction owns the condition flags. | target condition flags |
 | `csrc` | system | 2 | `riscv64` | u1, u2, sym | none | riscv64-only clear bits in a named CSR from a value operand. | none |
@@ -202,12 +202,12 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `fcmp` | floating point | 2 | `x86_64`, `aarch64` | u1, u2 | none | Target flag-setting double comparison; riscv64 has no row because it has no flag register. | target condition flags |
 | `fdiv` | floating point | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2, u3 | none | IEEE-754 double division of lhs by rhs into destination, including float divide-by-zero semantics. | none |
 | `fence` | system | 0 | `x86_64`, `aarch64`, `riscv64` | none | none | Full memory barrier using the target fence instruction. | target-defined |
-| `fjge` | control | 3 | `x86_64`, `aarch64`, `riscv64` | u1, u2, sym | none | Double compare-and-branch when lhs is greater than or equal to rhs; unordered/NaN treatment is target-row defined. | none |
-| `fjgt` | control | 3 | `x86_64`, `aarch64`, `riscv64` | u1, u2, sym | none | Double compare-and-branch when lhs is greater than rhs; unordered/NaN treatment is target-row defined. | none |
-| `fjle` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, sym | none | Double compare-and-branch when lhs is less than or equal to rhs; unordered/NaN treatment is target-row defined. | none |
-| `fjlt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, sym | none | Double compare-and-branch when lhs is less than rhs; unordered/NaN treatment is target-row defined. | none |
-| `fjnz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, sym | none | Double compare-and-branch when not equal; unordered/NaN treatment is target-row defined. | none |
-| `fjz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, sym | none | Double compare-and-branch when equal; unordered/NaN treatment is target-row defined. | none |
+| `fjge` | control | 3 | `x86_64`, `aarch64`, `riscv64` | u1, u2, branch, sym | none | Double compare-and-branch when lhs is greater than or equal to rhs; unordered/NaN treatment is target-row defined. | none |
+| `fjgt` | control | 3 | `x86_64`, `aarch64`, `riscv64` | u1, u2, branch, sym | none | Double compare-and-branch when lhs is greater than rhs; unordered/NaN treatment is target-row defined. | none |
+| `fjle` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, branch, sym | none | Double compare-and-branch when lhs is less than or equal to rhs; unordered/NaN treatment is target-row defined. | none |
+| `fjlt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, branch, sym | none | Double compare-and-branch when lhs is less than rhs; unordered/NaN treatment is target-row defined. | none |
+| `fjnz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, branch, sym | none | Double compare-and-branch when not equal; unordered/NaN treatment is target-row defined. | none |
+| `fjz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | u1, u2, branch, sym | none | Double compare-and-branch when equal; unordered/NaN treatment is target-row defined. | none |
 | `fload` | floating point | 2 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2 | none | Load one double-precision value from the address operand into an FP register. | none |
 | `fmov` | floating point | 2 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2 | none | Move a double-precision FP register or literal-pool value into destination. | none |
 | `fmul` | floating point | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2, u3 | none | IEEE-754 double multiplication of lhs and rhs into destination. | none |
@@ -220,28 +220,28 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `int` | system | 1 | `x86_64` | u1 | none | x86 BIOS software interrupt with immediate vector; other targets have no row and fail loudly. | target-defined |
 | `invlpg` | system | 1 | `x86_64` | u1 | none | x86_64-only invalidate the TLB entry for the memory operand address. | target-defined |
 | `itof` | conversion | 2 | `x86_64`, `aarch64`, `riscv64` | d1, u2 | none | Convert a signed target-word integer to IEEE-754 double in an FP register. | none |
-| `jge` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Signed compare-and-branch when lhs is greater than or equal to rhs. | none |
-| `jgt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Signed compare-and-branch when lhs is greater than rhs. | none |
-| `jhi` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Unsigned compare-and-branch when lhs is higher than rhs. | none |
-| `jhs` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Unsigned compare-and-branch when lhs is higher than or equal to rhs. | none |
-| `jle` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Signed compare-and-branch when lhs is less than or equal to rhs. | none |
-| `jlo` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Unsigned compare-and-branch when lhs is lower than rhs. | none |
-| `jls` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Unsigned compare-and-branch when lhs is lower than or equal to rhs. | none |
-| `jlt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Signed compare-and-branch when lhs is less than rhs. | none |
-| `jmp` | control | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | sym | none | Unconditional control transfer to a named label or symbol; writes no register. | none |
-| `jnz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written. | none |
-| `jz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, sym | none | Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written. | none |
+| `jge` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is greater than or equal to rhs. | none |
+| `jgt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is greater than rhs. | none |
+| `jhi` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Unsigned compare-and-branch when lhs is higher than rhs. | none |
+| `jhs` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Unsigned compare-and-branch when lhs is higher than or equal to rhs. | none |
+| `jle` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is less than or equal to rhs. | none |
+| `jlo` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Unsigned compare-and-branch when lhs is lower than rhs. | none |
+| `jls` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Unsigned compare-and-branch when lhs is lower than or equal to rhs. | none |
+| `jlt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is less than rhs. | none |
+| `jmp` | control | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | jump, sym | none | Unconditional control transfer to a named label or symbol; writes no register. | none |
+| `jnz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written. | none |
+| `jz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written. | none |
 | `ldb` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one byte at address and sign-extend it to target word width into destination. | none |
 | `ldh` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one target-order 16-bit halfword and sign-extend it to target word width. | none |
 | `ldub` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one byte at address and zero-extend it to target word width into destination. | none |
 | `lduh` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one target-order 16-bit halfword and zero-extend it to target word width. | none |
 | `lgdt` | system | 1 | `x86_64` | u1 | none | x86_64-only load GDTR from the memory operand address. | target-defined |
-| `ljmp` | control | 2 | `x86_64` | u1, u2 | none | x86_64-only far jump to a constant segment:offset immediate pair. | none |
+| `ljmp` | control | 2 | `x86_64` | u1, u2, opaque | none | x86_64-only far jump to a constant segment:offset immediate pair. | none |
 | `load` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2 | none | Load one target-word value from the address in the second operand; no bounds or alignment check, target byte order. | none |
 | `loadoff` | memory | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | none | Load one target-word value from base plus an immediate displacement; displacement range is target-owned and unchecked. | none |
 | `mod` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2, u3 | `r0`, `r1`, `r2`, `r8`, `r9` | Integer remainder into destination; x86_64, AArch64 and RV64 rows signed, no PTX row; divisor zero is not portable. | no portable flag result |
 | `mov` | data movement | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2 | none | Copy a register or immediate into destination at target word width; replaces the old value. | none |
-| `mret` | system | 0 | `riscv64` | none | none | riscv64-only return from M-mode trap. | target-defined |
+| `mret` | system | 0 | `riscv64` | opaque | none | riscv64-only return from M-mode trap. | target-defined |
 | `mul` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | none | destination = low target-word product of lhs and rhs; both inputs are read before write. | no portable flag result |
 | `mulhi` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2, u3 | `r0`, `r2` | High target-word half of the signed full-word product of lhs and rhs. | no portable flag result |
 | `mulhiu` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `ptx` | d1, u2, u3 | `r0`, `r2` | High target-word half of the unsigned full-word product of lhs and rhs. | no portable flag result |
@@ -257,7 +257,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `rdctaid` | gpu | 1 | `ptx` | d1 | none | ptx-only read of ctaid.x through the reserved temporary and convert to 64-bit destination. | none |
 | `rdtid` | gpu | 1 | `ptx` | d1 | none | ptx-only read of thread.x through the reserved temporary and convert to 64-bit destination. | none |
 | `readcr` | system | 2 | `x86_64`, `riscv64` | d1, u2 | none | Read control or status register number into destination; number must be a compile-time constant spliced into the opcode text. | none |
-| `ret` | control | 0 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | none | none | Return from a callable target routine; stack effects follow the target ABI. | target-defined |
+| `ret` | control | 0 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | return | none | Return from a callable target routine; stack effects follow the target ABI. | target-defined |
 | `sar` | shift | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | `r1` | Arithmetic right shift of lhs by rhs count, filling from the target word sign bit; no portable count-range guard. | no portable flag result |
 | `sextb` | conversion | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, unary-int | none | Sign-extend the low byte of source into destination at target word width. | none |
 | `sexth` | conversion | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, unary-int | none | Sign-extend the low 16 bits of source into destination at target word width. | none |
@@ -478,7 +478,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `loadoff` | `ptx` | independent | `ld.global.u64 $1, [$2+$3]` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mod` | `x86_64` | independent | `movq $2, %rax; cqto; idivq $3; movq %rdx, $1` | distinct immediate form | `movq $3, %rcx; movq $2, %rax; cqto; idivq %rcx; movq %rdx, $1` | register 4 instructions, immediate 5 instructions |
 | `mod` | `aarch64` | independent | `sdiv x9, $2, $3; msub $1, x9, $3, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `mod` | `riscv64` | independent | `rem $1, $2, $3` | distinct immediate form | `li t0, $3; rem $1, $2, t0` | register 1 instruction, immediate 2 instructions |
+| `mod` | `riscv64` | independent | `rem $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mod` | `thumb` | independent | `sdiv $1, $2, $3; muls $1, $1, $3; subs $1, $2, $1` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
 | `mov` | `x86_64` | independent | `movq $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `mov` | `aarch64` | independent | `mov $1, $2` | distinct immediate form | `ldr $1, =$2!` | register 1 instruction, immediate 1 instruction |
@@ -576,13 +576,13 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `sltu` | `riscv64` | independent | `sltu $1, $2, $3` | distinct immediate form | `sltiu $1, $2, $3` | register 1 instruction, immediate 1 instruction |
 | `sltu` | `ptx` | independent | `setp.lo.u64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `stb` | `x86_64` | independent | `movb $1.w8, ($2)` | distinct immediate form | `movb $1, ($2)` | register 1 instruction, immediate 1 instruction |
-| `stb` | `aarch64` | independent | `strb $1.w, [$2]` | distinct immediate form | `mov w9, $1; strb w9, [$2]` | register 1 instruction, immediate 2 instructions |
-| `stb` | `riscv64` | independent | `sb $1, 0($2)` | distinct immediate form | `li t0, $1!; sb t0, 0($2)` | register 1 instruction, immediate 2 instructions |
-| `stb` | `thumb` | independent | `strb $1, [$2]` | distinct immediate form | `ldr r12, =$1!; strb r12, [$2]` | register 1 instruction, immediate 2 instructions |
+| `stb` | `aarch64` | independent | `strb $1.w, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `stb` | `riscv64` | independent | `sb $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `stb` | `thumb` | independent | `strb $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `sth` | `x86_64` | independent | `movw $1.w16, ($2)` | distinct immediate form | `movw $1, ($2)` | register 1 instruction, immediate 1 instruction |
-| `sth` | `aarch64` | independent | `strh $1.w, [$2]` | distinct immediate form | `mov w9, $1; strh w9, [$2]` | register 1 instruction, immediate 2 instructions |
-| `sth` | `riscv64` | independent | `sh $1, 0($2)` | distinct immediate form | `li t0, $1!; sh t0, 0($2)` | register 1 instruction, immediate 2 instructions |
-| `sth` | `thumb` | independent | `strh $1, [$2]` | distinct immediate form | `ldr r12, =$1!; strh r12, [$2]` | register 1 instruction, immediate 2 instructions |
+| `sth` | `aarch64` | independent | `strh $1.w, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sth` | `riscv64` | independent | `sh $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sth` | `thumb` | independent | `strh $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `sti` | `x86_64` | independent | `sti` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `store` | `x86_64` | independent | `movq $1, ($2)` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `store` | `aarch64` | independent | `str $1, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |

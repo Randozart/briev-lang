@@ -113,6 +113,31 @@ impl BadIsaLowering {
     }
 }
 
+/// Control successors of a portable operation, independent of target spelling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Flow {
+    #[default]
+    Next,
+    Branch,
+    Jump,
+    Call,
+    Return,
+    Opaque,
+}
+
+impl Flow {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Branch => "branch",
+            Self::Jump => "jump",
+            Self::Call => "call",
+            Self::Return => "return",
+            Self::Opaque => "opaque",
+        }
+    }
+}
+
 /// Operand roles for one op: which operands it defines / reads. Indices
 /// are 0-based operand positions (`d1,u2` in config = def[0], use[1]).
 /// The register allocator reads these instead of hardcoding op names.
@@ -121,6 +146,7 @@ pub struct OpRoles {
     pub defs: Vec<usize>,
     pub uses: Vec<usize>,
     pub unary_int: bool,
+    pub flow: Flow,
 }
 
 #[derive(Debug, Clone)]
@@ -306,6 +332,19 @@ fn parse_isa_row(
 fn parse_roles(key: &str, rest: &str) -> OpRoles {
     let mut roles = OpRoles::default();
     for tok in split_list(rest) {
+        let flow = match tok {
+            "branch" => Some(Flow::Branch),
+            "jump" => Some(Flow::Jump),
+            "call" => Some(Flow::Call),
+            "return" => Some(Flow::Return),
+            "opaque" => Some(Flow::Opaque),
+            _ => None,
+        };
+        if let Some(flow) = flow {
+            assert_eq!(roles.flow, Flow::Next, "{key}: conflicting control roles");
+            roles.flow = flow;
+            continue;
+        }
         if tok == "unary-int" {
             roles.unary_int = true;
             continue;
@@ -934,7 +973,15 @@ mod tests {
         assert_eq!(defs("inb"), vec![1]);
         assert_eq!(uses("inb"), vec![0]);
         // no-operand ops still declare (empty) roles = known.
-        assert_eq!(isa.roles("ret"), Some(&OpRoles::default()));
+        assert_eq!(
+            isa.roles("ret"),
+            Some(&OpRoles {
+                flow: Flow::Return,
+                ..OpRoles::default()
+            })
+        );
+        assert_eq!(isa.roles("jz").unwrap().flow, Flow::Branch);
+        assert_eq!(isa.roles("jmp").unwrap().flow, Flow::Jump);
         assert_eq!(isa.roles("not-an-op"), None);
         // div's templates clobber %rax/%rcx/%rdx (portable r0/r1/r2).
         for r in ["r0", "r1", "r2"] {

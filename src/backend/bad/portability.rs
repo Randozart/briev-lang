@@ -93,6 +93,7 @@ pub struct RolesInfo {
     pub defs: Vec<usize>,
     pub uses: Vec<usize>,
     pub unary_int: bool,
+    pub flow: &'static str,
 }
 
 /// One emitted-template pair for a specific operation and target.
@@ -644,6 +645,7 @@ fn build_op_info(
         defs: r.defs.iter().map(|idx| idx + 1).collect(),
         uses: r.uses.iter().map(|idx| idx + 1).collect(),
         unary_int: r.unary_int,
+        flow: r.flow.label(),
     });
     let roles_text = roles_text(op);
     OpInfo {
@@ -863,6 +865,9 @@ fn roles_text(op: &BadIsaOp) -> String {
     if let Some(roles) = &op.roles {
         parts.extend(roles.defs.iter().map(|i| format!("d{}", i + 1)));
         parts.extend(roles.uses.iter().map(|i| format!("u{}", i + 1)));
+        if roles.flow != super::registry::Flow::Next {
+            parts.push(roles.flow.label().to_string());
+        }
         if roles.unary_int {
             parts.push("unary-int".to_string());
         }

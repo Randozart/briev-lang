@@ -5878,7 +5878,11 @@ register bindings, and the current allocator policy. Selection is deterministic:
 with no immediate operand the reg form is used; with any immediate, a distinct
 imm form is used when the row defines one, otherwise the shared reg form when it
 accepts immediates, otherwise each immediate is materialized through
-`scratch_int`/`scratch_int2` and the reg form is emitted. A missing target row,
+`scratch_int`/`scratch_int2` and the reg form is emitted. The materializer
+skips operand overlaps and temporaries whose values may be read along
+either successor before a full overwrite. It rejects exhaustion without
+adding a spill. This guarantee applies to shared immediate materialization.
+Fixed clobbers and the caller-save convention still apply. A missing target row,
 register binding, feature or operand constraint is a compile error: `.bad`
 never silently falls back or remaps. Declared rewrites (such as low-product
 `mul` by a positive power of two) are recorded as inactive canonicalisation

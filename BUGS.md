@@ -1,3 +1,14 @@
+## 2026-12-28 — BAD immediate expansion lost live register values
+
+The RV64 branch correction protected the compared input. A later read
+could still see the constant instead of its original value. Saving 42 in
+r10, comparing r0 against 3 and returning r10 on fall-through produced 3.
+Expanded control-flow liveness now excludes such registers. Constants
+passed through defn parameters also participate in immediate selection.
+RV64 remainder and narrow stores previously used fixed temporaries that
+could alias a dividend or address. Their immediate forms now use the same
+selection mechanism. See the [scope and tests](docs/plans/2026-12-28-112803-bad-scratch-liveness.md).
+
 ## 2026-12-28 — RV64 comparison destroyed its own input
 
 With seven in r8, the old three-operand `jz r8, 0, done` took the

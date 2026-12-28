@@ -1541,6 +1541,76 @@ mod appgrade_tests {
     }
 
     #[test]
+    fn scratch_liveness_follows_both_edges_and_aliases() {
+        for tail in [
+            "    mov r0, saved\n.done:\n    ret",
+            "    ret\n.done:\n    mov r0, t2\n    ret",
+            "    ret\n.done:\n    jmp read\nread:\n    mov r0, r10\n    ret",
+        ] {
+            let src = format!("alias saved = r10\nf:\n    jz r0, 3, .done\n{tail}\n");
+            let asm = lower_ok(&src, "riscv64");
+            assert!(asm.contains("li t3, 3\nbeq a0, t3"), "{asm}");
+        }
+    }
+
+    #[test]
+    fn scratch_liveness_reaches_loop_header_and_stops_at_overwrite() {
+        let src = "f:\n.loop:\n    add r0, r0, r10\n    jnz r0, 3, .loop\n    ret\n";
+        assert!(lower_ok(src, "riscv64").contains("li t3, 3"));
+        let src = "f:\n    mul r0, r1, 5\n    mov r10, 4\n    add r0, r10, r11\n    ret\n";
+        assert!(lower_ok(src, "riscv64").contains("li t2, 5"));
+    }
+
+    #[test]
+    fn scratch_liveness_rejects_split_pressure_and_opaque_transfers() {
+        for tail in [
+            "    mov r0, r10\n    ret\n.done:\n    mov r0, r11\n    ret",
+            "    ret\n.done:\n    jmp unknown",
+        ] {
+            let src = format!("f:\n    jz r0, 3, .done\n{tail}\n");
+            let error = generate(&src, "riscv64").unwrap_err();
+            assert!(
+                error.contains("no free materialization")
+                    && error.contains("r10")
+                    && error.contains("r11"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn scratch_liveness_distinguishes_expansions_and_constant_arguments() {
+        let src = ".const K 3\ndefn scale x\n    mul r0, r1, x\n\nf:\n    scale K\n    mov r0, r10\n    mov r11, 9\n    scale K\n    mov r0, r11\n    ret\n";
+        let asm = lower_ok(src, "riscv64");
+        assert!(asm.contains("li t3, 3\nmul a0, a1, t3"), "{asm}");
+        assert!(asm.contains("li t2, 3\nmul a0, a1, t2"), "{asm}");
+    }
+
+    #[test]
+    fn scratch_liveness_preserves_store_addresses_and_dividends() {
+        let src = "f:\n    mod r0, r8, 3\n    stb 7, r8\n    sth 5, r8\n    ret\n";
+        let asm = lower_ok(src, "riscv64");
+        assert!(asm.contains("rem a0, t0, t2"), "{asm}");
+        assert!(asm.contains("sb t2, 0(t0)"), "{asm}");
+        assert!(asm.contains("sh t2, 0(t0)"), "{asm}");
+        let asm = lower_ok("f:\n    stb 3, r9\n    mov r0, x10\n    ret\n", "aarch64");
+        assert!(asm.contains("strb w11, [x9]"), "{asm}");
+        let asm = lower_ok("f:\n    sth 3, r12\n    ret\n", "thumbv7m");
+        assert!(asm.contains("strh r3, [r12]"), "{asm}");
+    }
+
+    #[test]
+    fn scratch_liveness_preserves_call_inputs_and_fences_unknown_code() {
+        let src = "f:\n    mul r0, r1, 5\n    call consume\n    ret\nconsume:\n    mov r0, r10\n    ret\n";
+        assert!(lower_ok(src, "riscv64").contains("li t3, 5"));
+        let src =
+            "f:\n    mul r0, r1, 5\n    targ\n    nop\n    riscv64 => nop\n    end targ\n    ret\n";
+        let err = generate(src, "riscv64").unwrap_err();
+        assert!(err.contains("no free materialization"), "{err}");
+        assert!(lower_ok(src, "aarch64").contains("ldr x10, =5"));
+    }
+
+    #[test]
     fn logic_and_shift_ops() {
         let src = "s:\n    and r0, r1, 15\n    xor r2, r2, r2\n    shl r3, r3, 4\n    \
                    shl r4, r4, r5\n    not r6, r7\n    neg r8, r9\n    ret\n";
@@ -1631,8 +1701,8 @@ mod appgrade_tests {
 
     #[test]
     fn math_ops_mod_mulhi_slt() {
-        // mod-with-imm works where the row teaches an imm form (x86, riscv);
-        // aarch64 mod is register-only (`|-`) — compose or take the error.
+        // x86 has a distinct immediate template. RV64 and AArch64 use
+        // the shared materializer for a constant divisor.
         let src = "m:\n    mod r0, r1, r2\n    mulhi r3, r4, r5\n    slt r6, r7, 7\n    \
                    sltu r8, r9, r10\n    ret\n";
         let x86 = lower_ok(src, "x86_64");
