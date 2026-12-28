@@ -5362,8 +5362,20 @@ is an authoring bug the compiler cannot catch.
 
 ### 17.5 Intrinsic inventory and lane availability (2026-12-06)
 
-Every `Name#` is compiler-known: it is registered in `src/intrinsic_signatures.rs`, and it
-is **available per lane**, not universally.
+Intrinsic availability depends on the dialect, execution lane and operand types.
+The ordinary signature registry is `src/intrinsic_signatures.rs`. The restricted
+graphics frontend also checks primitives in `src/graphics/source.rs` and
+`src/graphics/plan.rs` (§9.9). Recognition there does not establish support in
+ordinary Briev.
+
+**Cross-dialect mathematics (design direction, 2026-12-28).** Share mathematical
+vocabulary where it has a useful interpretation. The dialect defines what an
+operation means in its domain. The backend defines how it realises that meaning
+and which numerical guarantees it supplies within the declared contract. Silicon
+and Electronics Briev may assign distinct domain meanings. Identical spelling
+alone never licenses substitution across domains. See the
+[intrinsic compatibility ledger](../docs/architecture/intrinsic-compatibility.md)
+for examples, proposed checks and limits on reuse.
 
 `StringData#(s)` is the one projection in this inventory: it returns a `String`'s
 byte region as a `Ptr<Bit<8>>`, which is a compiler-owned layout fact (the bytes
