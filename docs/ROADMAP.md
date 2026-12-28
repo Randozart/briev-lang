@@ -7,7 +7,7 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
-**[HIR declaration and memory effects](plans/2026-12-28-104630-hir-alias-provenance.md).** Reactor loop facts now check the guard, bound, update read and target against their declarations. Pointer reads keep the address and an unresolved memory access. Proving the actual pointee through calls remains open.
+**[HIR declaration and memory effects](plans/2026-12-28-104630-hir-alias-provenance.md).** Reactor loop facts now check the guard, bound, update read and target against their declarations. Pointer reads keep the address and an unresolved memory access. [Direct pointer stores](plans/2026-12-28-123030-hir-pointee-writes.md) now preserve unrelated integer facts through reordered calls. Address exposure follows a declaration across assignments and joins. Exact targets through local pointer copies and precise last-alias lifetimes remain open.
 
 **Compiler `66f822226` · 28 December 2026.** GitHub listed no open issues or pull requests at review. The [qualification record](plans/2026-12-28-102025-reactor-qualification-record.md) covers the native reactor fixes, applications and device limitations. The [current wave](plans/2026-12-28-085350-semantic-transparency-wave.md) includes all 44 runtime checks. Generated LLVM matched the baseline in all 42 modules.
 
@@ -99,7 +99,7 @@ The [decision guide](architecture/hir-authority.md) records producers, bypasses 
 | ID | Status | Deliverable | Completion test |
 |---|---|---|---|
 | H1 | Partial · [reactor identities](plans/2026-12-28-104630-hir-alias-provenance.md) | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
-| H2 | Partial · [direction and guard checks](../tests/hir_transition_graph_parity.rs) | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
+| H2 | Partial · [address exposure](plans/2026-12-28-123030-hir-pointee-writes.md) · [direction and guard checks](../tests/hir_transition_graph_parity.rs) | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
 | H3 | Partial · [indirect accesses](architecture/hir-authority.md#reactor-identities-and-memory-effects) | Unified transitive effects | Direct calls, callbacks, opaque boundaries and cleanup reach the same summaries |
 | H4 | Partial | Ownership and lifetime evidence | Reclamation, escape diagnostics and task capture consume the same lifetime facts |
 | H5 | Partial | Logical access regions | Strided, nested, partially initialized, aliased and device regions retain their roots and extents |

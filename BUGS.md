@@ -1,3 +1,13 @@
+## 2026-12-28 — Overwrite lost address exposure
+
+An HIR probe took the address of a local, overwrote the local with 9,
+then wrote 4 indirectly. The fact layer still allowed the range for 9.
+The [new controls](src/hir/fact_layer.rs) keep exposure across assignments,
+branch joins and loop backedges. They also check the opposite error where
+a store through one formal invalidated a separate integer argument.
+See the [investigation](docs/plans/2026-12-28-123030-hir-pointee-writes.md)
+for the distinction between synthetic HIR and native evidence.
+
 ## 2026-12-28 — Indirect memory and reactor identity gaps
 
 The [fact layer tests](src/hir/fact_layer.rs) reproduced a missing pointee

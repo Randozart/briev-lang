@@ -805,8 +805,35 @@ impl ExprInfo {
     }
 }
 
+// 2026-12-28: keep writes through formal pointers separate from
+// assignments to the parameters themselves. Only value invalidation
+// understands this distinction. Other consumers get an unknown write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CallEffects {
+    summary: EffectSummary,
+    through: BTreeSet<u32>,
+}
+
+impl CallEffects {
+    fn requires_full_invalidation(&self, arity: usize) -> bool {
+        self.summary.may_escape
+            || !self.summary.unknown_effect_sites.is_empty()
+            || self.summary.writes.contains(&MemoryAccess::Unknown)
+            || self.through.iter().any(|&i| i as usize >= arity)
+    }
+
+    fn published(&self) -> EffectSummary {
+        let mut summary = self.summary.clone();
+        if !self.through.is_empty() {
+            summary.writes.insert(MemoryAccess::Unknown);
+        }
+        summary
+    }
+}
+
 #[derive(Debug)]
 struct LocalEffect {
+    through: BTreeSet<u32>,
     reads: BTreeSet<MemoryAccess>,
     writes: BTreeSet<MemoryAccess>,
     observable: bool,
@@ -820,6 +847,7 @@ struct LocalEffect {
 impl Default for LocalEffect {
     fn default() -> Self {
         Self {
+            through: BTreeSet::new(),
             reads: BTreeSet::new(),
             writes: BTreeSet::new(),
             observable: false,
@@ -836,6 +864,9 @@ struct AnalysisState {
     current: BTreeMap<HirValueKey, u32>,
     next: BTreeMap<HirValueKey, u32>,
     escaped_versions: BTreeSet<ValueVersion>,
+    // 2026-12-28: overwriting contents cannot recall an address. This
+    // monotone set spans all arms until a last-alias proof can retire it.
+    exposed: BTreeSet<HirValueKey>,
     effect: LocalEffect,
 }
 
@@ -897,7 +928,7 @@ struct Analyzer<'a, 'b> {
     semantics: &'a EffectSemantics<'a>,
     layer: &'b mut HirFactLayer,
     callable: Option<DefId>,
-    effects: Option<&'a BTreeMap<DefId, EffectSummary>>,
+    effects: Option<&'a BTreeMap<DefId, CallEffects>>,
     state: AnalysisState,
     discover_loop_headers: bool,
 }
@@ -907,7 +938,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         semantics: &'a EffectSemantics<'a>,
         layer: &'b mut HirFactLayer,
         callable: Option<DefId>,
-        effects: Option<&'a BTreeMap<DefId, EffectSummary>>,
+        effects: Option<&'a BTreeMap<DefId, CallEffects>>,
     ) -> Self {
         Self {
             semantics,
@@ -1017,6 +1048,17 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             value: key.clone(),
             generation,
         };
+        if self.state.exposed.contains(&key) {
+            info = ExprInfo {
+                escaped: true,
+                ownership: HirOwnershipClass::Shared,
+                ..ExprInfo::unknown()
+            };
+            self.add_range_defeated(
+                version.clone(),
+                BTreeSet::from([DefeatTerm::AddressEscape(key.clone())]),
+            );
+        }
         let escaped = info.escaped;
         if escaped {
             self.state.escaped_versions.insert(version.clone());
@@ -1186,7 +1228,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 generation: *generation,
             })
         });
-        branch_escaped || snapshot_escaped
+        self.state.exposed.contains(key) || branch_escaped || snapshot_escaped
     }
 
     fn insert_join_generation(&mut self, key: HirValueKey, is_escaped: bool, loop_join: bool) {
@@ -1539,9 +1581,11 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             .state
             .escaped_versions
             .clone_from(&self.state.escaped_versions);
+        probe.state.exposed.clone_from(&self.state.exposed);
         probe.discover_loop_headers = false;
         probe.visit_foreach_body(statement, item, body);
         let changed = probe.changed_since(&self.state.current);
+        self.state.exposed.extend(probe.state.exposed);
         let mut escaped = self.escaped_join_keys(&self.state.current, &changed);
         // Keep exposure on any path even when a later assignment has
         // replaced the escaped generation at the end of the scratch walk.
@@ -1748,7 +1792,29 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         );
     }
 
+    fn formal_pointee(&self, lhs: &HirExpr) -> Option<u32> {
+        let base = match &lhs.kind {
+            HirExprKind::Deref(base) | HirExprKind::Index(base, _) => base,
+            _ => return None,
+        };
+        if !matches!(base.ty, Some(crate::ast::Type::Ptr(_))) {
+            return None;
+        }
+        let HirExprKind::Identifier(name) = &base.kind else {
+            return None;
+        };
+        let HirValueKey::Param { index, .. } = self.state.lookup(name)? else {
+            return None;
+        };
+        Some(index)
+    }
+
     fn record_composite_assignment(&mut self, lhs: &HirExpr) {
+        if let Some(index) = self.formal_pointee(lhs) {
+            self.state.effect.through.insert(index);
+            self.state.effect.observable = true;
+            return;
+        }
         if let Some(declaration) = self.global_root_declaration(lhs) {
             self.state
                 .effect
@@ -1765,12 +1831,16 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     /// write to that global. Pointer dereferences and local/parameter storage
     /// stay unresolved and therefore remain `MemoryAccess::Unknown`.
     fn global_root_declaration(&self, expr: &HirExpr) -> Option<NodeId> {
+        self.lookup_global_declaration(Self::storage_root(expr)?)
+    }
+
+    fn storage_root(expr: &HirExpr) -> Option<&str> {
         match &expr.kind {
-            HirExprKind::Identifier(name) => self.lookup_global_declaration(name),
+            HirExprKind::Identifier(name) => Some(name),
             HirExprKind::Index(base, _) | HirExprKind::Field { receiver: base, .. }
                 if !Self::indirect_base(base) =>
             {
-                self.global_root_declaration(base)
+                Self::storage_root(base)
             }
             _ => None,
         }
@@ -2055,37 +2125,43 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     }
 
     fn apply_callee_effects(&mut self, callee: DefId, args: &[HirExpr]) {
-        let Some(summary) = self.effects.and_then(|effects| effects.get(&callee)) else {
+        let Some(effects) = self.effects.and_then(|effects| effects.get(&callee)) else {
             return;
         };
-        if summary.may_escape
-            || !summary.unknown_effect_sites.is_empty()
-            || summary.writes.contains(&MemoryAccess::Unknown)
-        {
+        if effects.requires_full_invalidation(args.len()) {
             self.escape_arguments(args);
             return;
         }
         for (index, arg) in args.iter().enumerate() {
-            if summary.writes.contains(&MemoryAccess::Param {
+            let index = index as u32;
+            let written = effects.summary.writes.contains(&MemoryAccess::Param {
                 callable: callee,
-                index: index as u32,
-            }) {
-                if let HirExprKind::Identifier(name) = &arg.kind {
-                    if let Some(key) = self.state.lookup(name) {
-                        self.escape_value(&key);
-                    }
-                }
+                index,
+            });
+            // A relative store preserves only independently tracked scalar
+            // values. Pointer and aggregate actuals may alias each other.
+            let indirect = !effects.through.is_empty()
+                && (effects.through.contains(&index)
+                    || type_is_protocol(self.semantics.universe, arg.ty.as_ref(), "Int")
+                        != Some(true));
+            if written || indirect {
+                self.escape_argument(arg);
             }
+        }
+    }
+
+    fn escape_argument(&mut self, arg: &HirExpr) {
+        let HirExprKind::Identifier(name) = &arg.kind else {
+            return;
+        };
+        if let Some(key) = self.state.lookup(name) {
+            self.escape_value(&key);
         }
     }
 
     fn escape_arguments(&mut self, args: &[HirExpr]) {
         for arg in args {
-            if let HirExprKind::Identifier(name) = &arg.kind {
-                if let Some(key) = self.state.lookup(name) {
-                    self.escape_value(&key);
-                }
-            }
+            self.escape_argument(arg);
         }
     }
 
@@ -2220,11 +2296,10 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         self.visit_expr(inner);
         self.state.effect.may_escape = true;
         let mut aliases = BTreeSet::new();
-        if let HirExprKind::Identifier(name) = &inner.kind {
-            if let Some(key) = self.state.lookup(name) {
-                if let Some(version) = self.escape_value(&key) {
-                    aliases.insert(version);
-                }
+        if let Some(key) = Self::storage_root(inner).and_then(|name| self.state.lookup(name)) {
+            self.state.exposed.insert(key.clone());
+            if let Some(version) = self.escape_value(&key) {
+                aliases.insert(version);
             }
         }
         ExprInfo {
@@ -2856,7 +2931,7 @@ fn collect_value_facts(
     program: &HirProgram,
     layer: &mut HirFactLayer,
     semantics: &EffectSemantics<'_>,
-    summaries: &BTreeMap<DefId, EffectSummary>,
+    summaries: &BTreeMap<DefId, CallEffects>,
 ) {
     for callable in &program.callables {
         let mut analyzer = Analyzer::new(semantics, layer, Some(callable.id), Some(summaries));
@@ -2870,8 +2945,8 @@ fn collect_value_facts(
 
 fn propagate_effect_summaries(
     locals: &BTreeMap<DefId, LocalEffect>,
-) -> BTreeMap<DefId, EffectSummary> {
-    let mut summaries: BTreeMap<DefId, EffectSummary> = locals
+) -> BTreeMap<DefId, CallEffects> {
+    let mut summaries: BTreeMap<DefId, CallEffects> = locals
         .iter()
         .map(|(id, effect)| (*id, local_summary(effect)))
         .collect();
@@ -2891,38 +2966,73 @@ fn propagate_effect_summaries(
     summaries
 }
 
-fn local_summary(effect: &LocalEffect) -> EffectSummary {
-    EffectSummary {
-        reads: effect.reads.clone(),
-        writes: effect.writes.clone(),
-        observable: effect.observable,
-        may_escape: effect.may_escape,
-        unknown_effect_sites: effect.unknown_effect_sites.clone(),
+fn local_summary(effect: &LocalEffect) -> CallEffects {
+    CallEffects {
+        through: effect.through.clone(),
+        summary: EffectSummary {
+            reads: effect.reads.clone(),
+            writes: effect.writes.clone(),
+            observable: effect.observable,
+            may_escape: effect.may_escape,
+            unknown_effect_sites: effect.unknown_effect_sites.clone(),
+        },
     }
 }
 
 fn merged_with_callees(
     id: DefId,
     effect: &LocalEffect,
-    summaries: &BTreeMap<DefId, EffectSummary>,
-) -> EffectSummary {
+    summaries: &BTreeMap<DefId, CallEffects>,
+) -> CallEffects {
     let mut merged = summaries.get(&id).cloned().unwrap_or_default();
     for (callee, sites) in &effect.callees {
         merge_callee_summary(&mut merged, *callee, sites, summaries.get(callee));
     }
+    // A rebind on any path (including a backedge or transitive call)
+    // can redirect the store. Only settle this after unioning all sites.
+    if merged.through.iter().any(|&index| {
+        merged.summary.writes.contains(&MemoryAccess::Param {
+            callable: id,
+            index,
+        })
+    }) {
+        merged.summary.writes.insert(MemoryAccess::Unknown);
+    }
     merged
 }
 
+fn propagate_pointee_write(
+    result: &mut CallEffects,
+    sites: &BTreeSet<Vec<MemoryAccess>>,
+    formal: u32,
+) {
+    for args in sites {
+        match args.get(formal as usize) {
+            Some(MemoryAccess::Param { index, .. }) => {
+                result.through.insert(*index);
+            }
+            _ => {
+                result.summary.writes.insert(MemoryAccess::Unknown);
+            }
+        }
+    }
+}
+
 fn merge_callee_summary(
-    merged: &mut EffectSummary,
+    result: &mut CallEffects,
     target: DefId,
     sites: &BTreeSet<Vec<MemoryAccess>>,
-    callee: Option<&EffectSummary>,
+    callee: Option<&CallEffects>,
 ) {
-    let Some(callee) = callee else {
-        merged.unknown_effect_sites.insert(NodeId(0));
+    let Some(effects) = callee else {
+        result.summary.unknown_effect_sites.insert(NodeId(0));
         return;
     };
+    let callee = &effects.summary;
+    for &index in &effects.through {
+        propagate_pointee_write(result, sites, index);
+    }
+    let merged = &mut result.summary;
     // 2026-12-28: evaluating actuals already records their reads. Keep
     // foreign parameter identities until pointee provenance permits
     // substitution, or LLVM could infer argument-only reads after rebinding.
@@ -2952,7 +3062,7 @@ fn merge_callee_summary(
 fn insert_effect_records(
     layer: &mut HirFactLayer,
     locals: &BTreeMap<DefId, LocalEffect>,
-    summaries: &BTreeMap<DefId, EffectSummary>,
+    summaries: &BTreeMap<DefId, CallEffects>,
 ) {
     for (id, effect) in locals {
         let key = FactKey::Effects { callable: *id };
@@ -2970,7 +3080,7 @@ fn insert_effect_records(
             key.clone(),
             FactRecord {
                 id: FactId::new(key, layer.revision),
-                status: FactStatus::Proven(summaries.get(id).cloned().unwrap_or_default()),
+                status: FactStatus::Proven(summaries[id].published()),
                 provenance: fact_provenance(layer, "hir.effects.v1", premises),
             },
         );
@@ -4169,6 +4279,100 @@ mod tests {
             }])
         );
         assert_eq!(writes("opaque"), BTreeSet::from([MemoryAccess::Unknown]));
+    }
+
+    #[test]
+    fn address_exposure_survives_overwrite_and_earlier_match_arm() {
+        for body in [
+            "let p: Ptr<Int> = &x; x = 9; *p = 4;",
+            "match flag { true => { retain(&x); }, false => { x = 2; } }; x = 9; touch();",
+            "when flag { retain(&x); x = 2; } x = 9; touch();",
+            "foreach i in 0..3 { retain(&x); x = 2; } x = 9; touch();",
+        ] {
+            let program = lower(&format!(
+                "defn run(flag: Bool) -> Int {{ let x: Int = 1; {body} term x; }}"
+            ));
+            let view = FactView::new(&program);
+            let x = let_key(&program, "run", 0, 0);
+            assert!(
+                matches!(view.range_at_current(&x), FactStatus::Defeated(_)),
+                "{body}"
+            );
+            assert!(
+                matches!(view.ownership_at_current(&x), FactStatus::Proven(record)
+                if record.value().unwrap().escaped),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn aliased_actuals_keep_the_target_exposed_after_a_join() {
+        let program = lower(
+            "defn put(a: Ptr<Int>, b: Ptr<Int>, n: Int) { *a = n; }
+             defn run(flag: Bool) -> Int {
+                 let x: Int[2]; let y: Int = 42;
+                 let p: Ptr<Int> = &x[0]; let q: Ptr<Int> = p;
+                 when flag { q = &x[1]; }
+                 put(p, q, y); term y;
+             }",
+        );
+        let view = FactView::new(&program);
+        for slot in [0, 2, 3] {
+            let key = let_key(&program, "run", slot, 0);
+            assert!(
+                matches!(view.ownership_at_current(&key), FactStatus::Proven(record)
+                if record.value().unwrap().escaped),
+                "{key:?}"
+            );
+        }
+        let y = let_key(&program, "run", 1, 0);
+        assert_eq!(prove_range(&view, &y).interval, Interval::point(42));
+    }
+
+    #[test]
+    fn pointee_writes_preserve_unrelated_actuals_across_direct_calls() {
+        for (body, stable) in [
+            ("*p = 7;", true),
+            ("p[0] = 7;", true),
+            ("when flag { put(p, n, false); } *p = 7;", true),
+            ("n = 9; *p = 7;", false),
+            ("when flag { *p = 3; } *p = 7;", true),
+            ("when flag { p = other; } *p = 7;", false),
+            ("foreach i in 0..3 { *p = 7; p = other; }", false),
+            ("opaque(p); *p = 7;", false),
+        ] {
+            let program = lower(&format!(
+                "let other: Ptr<Int>;
+                 defn put(p: Ptr<Int>, n: Int, flag: Bool) {{ {body} }}
+                 defn relay(n: Int, p: Ptr<Int>) {{ put(p, n, true); }}
+                 defn run() -> Int {{
+                    let x: Int[2]; let y: Int = 2; let q: Ptr<Int> = &x[0];
+                    relay(y, q); term y;
+                 }}"
+            ));
+            let view = FactView::new(&program);
+            let x = let_key(&program, "run", 0, 0);
+            let y = let_key(&program, "run", 1, 0);
+            assert!(
+                matches!(view.ownership_at_current(&x), FactStatus::Proven(record)
+                if record.value().unwrap().escaped),
+                "{body}"
+            );
+            assert_eq!(view.range_at_current(&y).is_proven(), stable, "{body}");
+            let FactStatus::Proven(effects) =
+                view.effects_for_callable(callable_id(&program, "relay"))
+            else {
+                panic!("missing effects")
+            };
+            assert!(
+                effects
+                    .value()
+                    .unwrap()
+                    .writes
+                    .contains(&MemoryAccess::Unknown)
+            );
+        }
     }
 
     #[test]

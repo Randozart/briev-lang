@@ -27,6 +27,24 @@ reads. Propagation also retains the callee's parameter identities, so
 reordering or rebinding cannot authorize an argument-only LLVM attribute
 or selective cache retention on its own. See the [disproofs](../plans/2026-12-28-104630-hir-alias-provenance.md).
 
+The [pointer write analysis](../plans/2026-12-28-123030-hir-pointee-writes.md)
+keeps the formal index of a direct dereference or pointer index store
+inside the call graph. Each call site translates that index to its own
+parameter positions. The fixed point unions all sites, including recursive
+permutations. Any assignment to the pointer binding anywhere in the
+callable, including on a backedge, defeats that precision. So do opaque
+effects, escape and unresolved forwarding. The public effect summary
+still reports an unknown write for downstream consumers.
+
+Only HIR value invalidation uses the narrower evidence. An integer actual
+can retain a fact when neither its binding nor its storage is affected.
+Taking the address of a local or a direct aggregate element exposes the
+root declaration. A later assignment replaces contents while previously
+issued addresses may still exist. Exposure accumulates across branches
+and loop header discovery. Even an overwrite with a known literal cannot
+restore a usable range until the compiler can prove the last alias dead.
+Pointer and aggregate arguments remain conservative.
+
 ### Loop binding boundary
 
 The checker and operator elaborator share loop entry and exit. They
