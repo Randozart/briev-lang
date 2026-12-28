@@ -10,7 +10,7 @@ use crate::ast::*;
 use math::Shape;
 use plan::{Plan, Rate, Value};
 use source::Module;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 type Scope = BTreeMap<String, Data>;
 
 pub fn is_webgl_build(args: &[String]) -> bool {
@@ -29,7 +29,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("expected explain graphics <file.abv>".into());
     }
     let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let report = explain(&source, options).map_err(|e| format!("{path}: {e}"))?;
+    let report = explain(Path::new(path), &source, options).map_err(|e| format!("{path}: {e}"))?;
     print!("{report}");
     Ok(())
 }
@@ -70,17 +70,18 @@ fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>, plan::Pro
     ))
 }
 
-fn explain(source: &str, options: &[String]) -> Result<String, String> {
-    let (entry, plan, result, profile) = lower(source, options)?;
+fn explain(path: &Path, source: &str, options: &[String]) -> Result<String, String> {
+    let (entry, plan, result, profile) = lower(path, source, options)?;
     plan.report(entry, result, profile)
 }
 
 fn lower<'a>(
+    path: &Path,
     source: &str,
     options: &'a [String],
 ) -> Result<(&'a str, Plan, Value, plan::Profile), String> {
     let (entry, mut rates, profile) = bindings(options)?;
-    let module = Module::load(source)?;
+    let module = Module::load(path, source)?;
     let function = module
         .functions
         .get(entry)
@@ -109,12 +110,12 @@ fn lower<'a>(
 struct Eval<'a> {
     module: &'a Module,
     plan: &'a mut Plan,
-    stack: Vec<String>,
+    stack: Vec<&'a Definition>,
     budget: usize,
 }
-impl Eval<'_> {
-    fn call(&mut self, d: &Definition, args: &[Data]) -> Result<Data, String> {
-        if self.stack.len() >= 32 || self.stack.contains(&d.name) {
+impl<'a> Eval<'a> {
+    fn call(&mut self, d: &'a Definition, args: &[Data]) -> Result<Data, String> {
+        if self.stack.len() >= 32 || self.stack.iter().any(|f| std::ptr::eq(*f, d)) {
             return Err(format!("recursive or too deep graphics call to {}", d.name));
         }
         if d.contract.explicit
@@ -132,7 +133,7 @@ impl Eval<'_> {
         for ((name, ty), v) in d.parameters.iter().zip(args) {
             self.bind(&mut scope, name, Some(ty), v.clone())?;
         }
-        self.stack.push(d.name.clone());
+        self.stack.push(d);
         let value = self
             .body(&d.body, &mut scope)
             .map_err(|e| format!("{}: {e}", d.name))?;
@@ -147,6 +148,23 @@ impl Eval<'_> {
             }
             _ => Err(format!("unsupported return type for {}", d.name)),
         }
+    }
+
+    // Switch lexical environments without resetting the draw's work or recursion budget.
+    fn imported(&mut self, import: &'a source::Helper, args: &[Data]) -> Result<Data, String> {
+        let function = &import.module.functions[&import.name];
+        if args.iter().any(|arg| matches!(arg, Data::Record(_))) {
+            return Err(format!(
+                "{}: records cannot cross graphics modules",
+                import.name
+            ));
+        }
+        let caller = std::mem::replace(&mut self.module, &import.module);
+        let result = self.call(function, args);
+        self.module = caller;
+        result
+            .and_then(|v| v.leaf().map(Data::Leaf))
+            .map_err(|e| format!("{} ({}): {e}", import.name, import.path.display()))
     }
 
     fn bind(
@@ -246,6 +264,9 @@ impl Eval<'_> {
                 if let Some(d) = self.module.functions.get(name) {
                     return self.call(d, &values);
                 }
+                if let Some(import) = self.module.helpers.get(name) {
+                    return self.imported(import, &values);
+                }
                 let id = self.module.primitives.get(name).ok_or_else(|| {
                     format!(
                         "unknown graphics function {name}, import the intended operation explicitly"
@@ -281,7 +302,7 @@ pub(crate) fn check_module(path: &str, source: &str) -> Result<bool, String> {
     if !path.ends_with(".abv") || !source::uses_graphics(source) {
         return Ok(false);
     }
-    let module = Module::load(source)?;
+    let module = Module::load(Path::new(path), source)?;
     for d in module.functions.values() {
         let mut plan = Plan::default();
         let args = d

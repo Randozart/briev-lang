@@ -9,7 +9,7 @@ and [current compute support](features/accelerated-briev.md).
 
 ## Inspect a draw today
 
-The frontend checks a closed, straight-line graphics module.
+The frontend checks a straight-line graphics module and its selected helpers.
 Run these commands from the repository root with a current compiler.
 
 ```sh
@@ -36,7 +36,7 @@ It makes no claim that an instance expression executes exactly once on hardware.
   [graphics module](../../lib/std/graphics.bv) and
   [tensor declarations](../../lib/std/types/tensor.bv). Aliases work.
   This inspection profile uses the Briev lexer, parser and tensor metadata
-  with its own closed import environment. Rebuild after changing either library.
+  with a restricted import environment. Rebuild the compiler after changing either bundled library.
   Custom library roots, plugins and arbitrary module imports are outside it.
 - Use ordinary typed parameters, simple local `let` bindings, nonrecursive
   pure helpers and a final `term`. The current limits are 32 nested calls and
@@ -47,6 +47,38 @@ It makes no claim that an instance expression executes exactly once on hardware.
   General control flow, derivatives, automatic packing and multi-attachment draws
   remain staged. Use `build` to generate shader sources. See the
   [CLI tests](../../tests/graphics_plan.rs) for rejection cases.
+
+## Share lighting with ordinary Briev
+
+The [shader](../../examples/geometry/shared.abv) and the
+[host checks](../../examples/geometry/spatial.bv) both import
+[lighting.bv](../../examples/geometry/lighting.bv). The helper takes a
+cosine and an ambient fraction. The shader computes the cosine after
+rasterisation, so the helper arithmetic runs per fragment. A host test
+can pass a cosine directly without constructing a triangle.
+
+```sh
+target/debug/brievc check examples/geometry/shared.abv
+target/debug/brievc explain graphics examples/geometry/shared.abv --entry shade --vertex clip,normal --draw light
+```
+
+Look for the fragment dot product followed by the arithmetic of
+`illumination` and its local helper `wrapped`. A cosine of 0.5 with
+ambient 0.25 yields 0.8125, or 207 on an eight-bit channel.
+
+- Use a selective literal import such as `import { gain: illumination } from "./lighting.bv";`.
+  Resolve `./` and `../` from the importing file. Each file has its own names.
+  Only selected definitions enter the caller's scope. Local helpers can call
+  each other and import other files. Rebuild the draw after editing any helper.
+- The module may contain imports, records and definitions. Keep host state,
+  nodes and transactions in the caller's host module. Each reached function
+  must fit the straight-line graphics subset. Explicit contracts are rejected
+  because this path cannot discharge them. Records stay local to their module.
+  Type and execution frequency follow each call's arguments.
+- The compiler rejects cycles and bounds loading to 16 nested imports and 64
+  distinct helper files per draw module. The call and expression budgets above
+  span module boundaries. Standard graphics and tensor imports remain bundled.
+  These imports apply to graphics, not native compute kernel selection.
 
 ## Build a WebGL2 draw
 

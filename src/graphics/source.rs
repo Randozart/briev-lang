@@ -1,7 +1,49 @@
-//! Closed imports for the inspectable profile. Read the actual standard
+//! Resolve selected pure helpers in their own modules. Read the actual standard
 //! declarations so aliases preserve both primitive identity and shape metadata.
 use super::*;
 use crate::{lexer, parser::Parser, type_universe::TypeUniverse};
+use std::{path::PathBuf, rc::Rc};
+
+pub(super) struct Helper {
+    pub module: Rc<Module>,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+// Cache by canonical path so aliases and diamonds cannot expand a module tree exponentially.
+#[derive(Default)]
+struct Imports {
+    active: Vec<PathBuf>,
+    loaded: BTreeMap<PathBuf, Rc<Module>>,
+}
+
+impl Imports {
+    fn resolve(&mut self, parent: &Path, relative: &str) -> Result<(PathBuf, Rc<Module>), String> {
+        let path = parent
+            .with_file_name(relative)
+            .canonicalize()
+            .map_err(|e| format!("graphics import {relative}: {e}"))?;
+        if path.extension().is_none_or(|ext| ext != "bv") || !path.is_file() {
+            return Err(format!("expected a regular .bv helper file: {relative}"));
+        }
+        if let Some(module) = self.loaded.get(&path) {
+            return Ok((path, module.clone()));
+        }
+        if self.active.contains(&path) {
+            return Err(format!("cyclic graphics import {}", path.display()));
+        }
+        if self.active.len() >= 16 || self.active.len() + self.loaded.len() >= 64 {
+            return Err("graphics import limit exceeded (16 levels, 64 modules)".into());
+        }
+        let source = std::fs::read_to_string(&path).map_err(|e| format!("{relative}: {e}"))?;
+        self.active.push(path.clone());
+        let module = Module::parse(&path, &source, self).map_err(|e| format!("{relative}: {e}"))?;
+        self.active.pop();
+        let module = Rc::new(module);
+        self.loaded.insert(path.clone(), module.clone());
+        Ok((path, module))
+    }
+}
 
 fn parse(source: &str) -> Result<Vec<TopLevel>, String> {
     Parser::new(lexer::tokenize(source)?, source)
@@ -13,15 +55,21 @@ pub(super) struct Module {
     pub records: BTreeMap<String, StructDef>,
     pub functions: BTreeMap<String, Definition>,
     pub primitives: BTreeMap<String, String>,
+    pub helpers: BTreeMap<String, Helper>,
     universe: TypeUniverse,
 }
 
 impl Module {
-    pub fn load(source: &str) -> Result<Self, String> {
+    pub fn load(path: &Path, source: &str) -> Result<Self, String> {
+        Self::parse(path, source, &mut Imports::default())
+    }
+
+    fn parse(path: &Path, source: &str, imports: &mut Imports) -> Result<Self, String> {
         let mut module = Self {
             records: BTreeMap::new(),
             functions: BTreeMap::new(),
             primitives: BTreeMap::new(),
+            helpers: BTreeMap::new(),
             universe: TypeUniverse::new(),
         };
         let mut names = std::collections::BTreeSet::new();
@@ -35,15 +83,7 @@ impl Module {
                     unique(&mut names, &d.name)?;
                     module.functions.insert(d.name.clone(), d);
                 }
-                TopLevel::Import(i) => {
-                    if i.symbols.is_empty() {
-                        return Err("select specific graphics imports".into());
-                    }
-                    i.symbols.iter().try_for_each(|(local, export)| {
-                        unique(&mut names, local)?;
-                        module.bind(i.path(), local, export)
-                    })?;
-                }
+                TopLevel::Import(i) => module.import(path, &i, imports, &mut names)?,
                 _ => {
                     return Err(
                         "graphics inspection supports imports, structs and pure defn declarations only"
@@ -56,6 +96,48 @@ impl Module {
             module.validate_record(name, 0, &mut 1024)?;
         }
         Ok(module)
+    }
+
+    fn import(
+        &mut self,
+        path: &Path,
+        i: &Import,
+        imports: &mut Imports,
+        names: &mut std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
+        if i.symbols.is_empty() {
+            return Err("select specific graphics imports".into());
+        }
+        let relative = i.path();
+        let helper = if relative.starts_with("./") || relative.starts_with("../") {
+            if !matches!(i.kind, ImportKind::Literal(_)) || !relative.ends_with(".bv") {
+                return Err(format!(
+                    "expected a relative .bv helper import, got {relative}"
+                ));
+            }
+            Some(imports.resolve(path, relative)?)
+        } else {
+            None
+        };
+        for (local, export) in &i.symbols {
+            unique(names, local)?;
+            let Some((file, module)) = &helper else {
+                self.bind(relative, local, export)?;
+                continue;
+            };
+            if !module.functions.contains_key(export) {
+                return Err(format!("no defn {export} in {relative}"));
+            }
+            self.helpers.insert(
+                local.clone(),
+                Helper {
+                    module: module.clone(),
+                    name: export.clone(),
+                    path: file.clone(),
+                },
+            );
+        }
+        Ok(())
     }
 
     fn bind(&mut self, path: &str, local: &str, export: &str) -> Result<(), String> {

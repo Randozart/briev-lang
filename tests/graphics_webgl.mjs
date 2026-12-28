@@ -92,12 +92,15 @@ let browser;
 try {
     const paint = readFileSync('examples/gpu/graphics/paint.abv', 'utf8');
     const args = '--entry paint --vertex clip,tint';
+    const geometry = name => readFileSync('examples/geometry/' + name);
+    writeFileSync(join(dir, 'lighting.bv'), geometry('lighting.bv'));
     const bundles = [
         compile('paint', args),
         compile('lighting', '--entry shade --vertex position,normal --instance model --draw projection,light'),
         compile('surface', '--entry shade --vertex clip,s --draw light'),
         compile('geometry', '--entry surface --vertex clip,a --draw b',
             readFileSync('examples/geometry/surface.abv', 'utf8')),
+        compile('shared', '--entry shade --vertex clip,normal --draw light', geometry('shared.abv')),
         compile('dim', args, paint.replace('tint);', 'tint) * 0.25;')),
         compile('moved', args + ' --draw offset', paint.replace('defn paint(', 'defn paint(offset: Vector<Float32, 4>, ').replace('raster(clip,', 'raster(clip + offset,')),
     ];
@@ -114,7 +117,9 @@ try {
     // RGB before quantisation is (0.3, 0.4 - 0.4/1.09, 0). A vec3 output has no alpha contract.
     const expected = [0.3, 0.4 - 0.4 / 1.09, 0];
     expected.forEach((v, i) => assert.ok(Math.abs(pixels.geometry[i] - v * 255) <= 1));
-    console.log('WebGL2 linked and drew six generated pairs, rejected mismatched pair', pixels);
+    // The host fixture calls the same .bv helper with cosine 0.5 and ambient 0.25.
+    assert.equal(pixels.shared[0], 207);
+    console.log('WebGL2 linked and drew seven generated pairs, rejected mismatched pair', pixels);
 } finally {
     await browser?.close();
     rmSync(dir, { recursive: true, force: true });

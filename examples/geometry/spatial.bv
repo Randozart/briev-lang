@@ -1,3 +1,4 @@
+import { illumination } from "./lighting.bv";
 import { Vec3, Mat3, vec3, add, sub, mul, scale, dot, cross, length, normalize,
          reflect, mix, clamp, transform, compose } from "std/geometry.bv";
 
@@ -30,5 +31,6 @@ defn spatial_checks() -> Int {
     let p = add(x, z);
     when !near(transform(compose(shift, rotate), p), vec3(1.0, 1.0, 1.0)) { term 9; };
     when !near(transform(compose(rotate, shift), p), vec3(0.0, 2.0, 1.0)) { term 10; };
+    when illumination(0.5, 0.25) != 0.8125 { term 11; };
     term 0;
 };

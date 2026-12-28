@@ -39,15 +39,16 @@ pub fn build_webgl(args: &[String]) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .ok_or("missing source stem")?;
     let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let bundle = compile(&source, &options).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bundle =
+        compile(path, &source, &options).map_err(|e| format!("{}: {e}", path.display()))?;
     let dir = out.unwrap_or_else(|| PathBuf::from("."));
     bundle
         .write(&dir, stem)
         .map_err(|e| format!("cannot publish WebGL2 bundle in {}: {e}", dir.display()))
 }
 
-fn compile(source: &str, options: &[String]) -> Result<Bundle, String> {
-    let (entry, plan, result, profile) = lower(source, options)?;
+fn compile(path: &Path, source: &str, options: &[String]) -> Result<Bundle, String> {
+    let (entry, plan, result, profile) = lower(path, source, options)?;
     if profile != Profile::WebGl2 {
         return Err("graphics build requires --target webgl2".into());
     }
