@@ -1,3 +1,10 @@
+## 2026-12-28 — BAD emitted unencodable immediates and misplaced symbols
+
+`add r0, r1, 2048` produced an illegal RV64 addi. A symbolic branch target
+also allowed misspelled value operands through to assembly. The
+[operand plan](docs/plans/2026-12-28-172155-bad-operand-constraints.md)
+covers positional checks, register classes and cross-assembled boundaries.
+
 ## 2026-12-28 — BAD fixed argument copies and scalar arithmetic lost inputs
 
 Sequential argument moves could destroy a later syscall argument. Loading

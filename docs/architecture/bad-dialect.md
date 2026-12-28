@@ -277,9 +277,18 @@ reference on x86-64 and AArch64, including odd lengths and overlapping
 buffers where supported.
 
 Universal lowerings live in `config/bad-isa.dbvl` — one row per op,
-per-target `"target:reg-form|imm-form"` fields:
+per-target `"target:[operands] reg-form|imm-form"` fields. Read the
+Operands column of the [ledger](bad-portability-ledger.md) from left to right.
+For RV64, `add r0, r1, 2047` fits the signed 12-bit field. At 2048 use
+`mov r2, 2048` followed by `add r0, r1, r2` with a free r2. In contrast,
+`sub r0, r1, 2048` fits because the encoded addition uses −2048.
+A `symbol` slot permits a label only in that position. For instance,
+`jz typo, 0, .done` fails even if the local label exists. See
+[SPEC §20.1](../../spec/SPEC.md) for all field definitions.
 
-- **No `|`** — the reg form takes immediates too (`movq $1, %rax`,
+For operands admitted by that signature:
+
+- **No `|`** — the reg form handles admitted immediates too (`movq $1, %rax`,
   `mov x0, #42`).
 - **`|form`** — distinct immediate form (`mv|li`, `add|addi`,
   `sub|addi(-)`).

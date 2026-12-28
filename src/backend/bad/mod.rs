@@ -1119,11 +1119,13 @@ mod tests {
         let src = "defn grant_pmp() {\n    WriteControlReg(944, -1)\n    \
                    WriteControlReg(928, 15)\n}\n\
                    bootstrap Entry {\n    grant_pmp()\n    halt\n}\n";
-        let x86 = lower_ok(src, "x86_64");
-        assert!(x86.contains("movq $-1, %rax"), "{x86}");
-        assert!(x86.contains("movq $15, %rax"), "{x86}");
-        assert!(!x86.contains("call grant_pmp"), "{x86}");
-        assert!(!x86.contains("grant_pmp:"), "{x86}");
+        let rv = lower_ok(src, "riscv64");
+        assert!(rv.contains("csrw 944,") && rv.contains("csrw 928,"), "{rv}");
+        assert!(rv.contains(", -1") && rv.contains(", 15"), "{rv}");
+        assert!(!rv.contains("call grant_pmp"), "{rv}");
+        assert!(!rv.contains("grant_pmp:"), "{rv}");
+        let err = generate(src, "x86_64").unwrap_err();
+        assert!(err.contains("944") && err.contains("928"), "{err}");
     }
 
     #[test]
