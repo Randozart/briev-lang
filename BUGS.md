@@ -5,6 +5,21 @@ right inputs. The [branch migration](docs/plans/2026-12-28-182310-bad-equality-b
 separates JEQ and JNE from register tests against zero and diagnoses old
 calls with replacement source.
 
+## 2026-12-28 — Local integer borrows outlived their last structured read
+
+A guarded read through a copied pointer prevented a subsequent unconditional
+overwrite from establishing its exact range. The [structured proof](docs/plans/2026-12-28-173615-hir-branch-loop-borrows.md)
+now accounts for all supported arms and range iterations. A later alias use
+or an unknown consumer on even one path still blocks recovery.
+
+**Open early-checker case.** With local integer `x` initialized to 1,
+`p = &x` and `q = p`, a range loop containing
+`when i < 2 { x = *q + 2; }` followed by
+`let y: Int = x; x = 9; term x + y;` still diagnoses a dangling pointer.
+The early checker lacks the typed parameter evidence used by HIR.
+Require a typed proof before accepting this scalar return and keep rejecting
+an actual address escape. A native control reads `*q` in the guard instead.
+
 ## 2026-12-28 — BAD emitted unencodable immediates and misplaced symbols
 
 `add r0, r1, 2048` produced an illegal RV64 addi. A symbolic branch target

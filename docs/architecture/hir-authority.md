@@ -56,16 +56,22 @@ including earlier uses reachable by a backedge. Public unknown writes
 remain in place.
 
 A separate check accounts for every use of a direct local integer address
-in a straight-line body. It records the last statement that borrows,
-copies or reads through each root. The proof rejects shadowing, pointer
-reassignment, hidden calls, control flow, aggregate storage and casts.
+in a closed body. The [structured proof](../plans/2026-12-28-173615-hir-branch-loop-borrows.md)
+charges borrows, copies and reads to their outermost statement. Each
+guard, literal or wildcard match arm and unmodified integer range loop
+has its own lexical bindings. Uses accumulate across all arms, including
+the selector and bounds. Pointer bindings cannot change between iterations,
+so one traversal covers every backedge. Retirement happens only after the
+whole statement, including the zero-trip path. Shadowing, pointer reassignment,
+pattern bindings, hidden calls, unsupported transfers, aggregate storage
+and casts prevent retirement.
 HIR retirement requires an ordinary definition with trivial predicates
 and no watchdog. Ending the borrow leaves the old generation defeated.
 Only a fresh assignment can establish another range. An alias used later
 keeps the intervening overwrite exposed.
 
 The early [pointer checker](../../src/analysis/pointer_safety.rs) can
-consult the same closed-body proof on a suspected dangling return. Loading
+consult only the straight-line subset on a suspected dangling return. Loading
 an integer through a copy can return the contents safely. Returning the
 address, casting it to an integer, or loading another pointer retains
 the original checks. State stores and mutable overlap checks are independent.
