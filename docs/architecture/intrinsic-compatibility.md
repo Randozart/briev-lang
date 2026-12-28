@@ -76,7 +76,7 @@ inputs and intermediate overflow or underflow, including squared lengths.
 No bitwise parity or matching NaN handling is promised.
 
 [Native](../../examples/geometry/native.bv) and [browser](../../examples/geometry/browser.rbv)
-run the [same ten checks](../../examples/geometry/spatial.bv). Zero means
+run the [same eleven checks](../../examples/geometry/spatial.bv). Zero means
 success. The [shader](../../examples/geometry/surface.abv) is a separate
 WebGL2 example. Bind clip and a per vertex and b per draw. For constant
 a = (0.3, 0.4, 0) and b = (0, 1, 0), expect RGB near (77, 8, 0) on an
@@ -88,9 +88,11 @@ eight-bit target. This checks a combined expression, not device-wide parity.
    length, normalisation and reflection. Prefer library definitions where existing
    operations suffice. Specify shape errors, precision, overflow, zero, NaN and
    infinity where relevant.
-2. Admit compatible pure helpers from ordinary `.bv` modules into `.abv` graphics.
-   Check the reachable calls, types and effects at the use site. Purity alone
-   cannot supply a missing execution capability.
+2. [Selective imports](graphics-pipeline.md#share-lighting-with-ordinary-briev)
+   now support straight-line helpers from relative `.bv` files. The same
+   illumination function runs in native and WASM fixtures and in the
+   [WebGL2 readback test](../../tests/graphics_webgl.mjs). Broader host
+   modules and cross-module record types remain outside this subset.
 3. Diagnose the first incompatible operation with the call path, requested
    target, missing guarantee and a remedy. For example, pass a sampled normal
    into a shared lighting helper and leave the transfer in the draw.

@@ -1,0 +1,8 @@
+// Wrap the cosine into [0,1] so the unlit side still gets ambient light.
+defn wrapped(cosine: Float) -> Float {
+    term (cosine + 1.0) * 0.5;
+};
+
+defn illumination(cosine: Float, ambient: Float) -> Float {
+    term ambient + (1.0 - ambient) * wrapped(cosine);
+};

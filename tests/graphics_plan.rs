@@ -512,3 +512,98 @@ fn spatial_operations_keep_shape_and_arity_through_webgl() {
         rejects(&source.replace(before, after), options, error);
     }
 }
+
+const SHARED: &str = include_str!("../examples/geometry/shared.abv");
+const SHARED_ARGS: &str = "--entry shade --vertex clip,normal --draw light";
+
+#[test]
+fn helpers_resolve_relative_to_each_importer_and_keep_private_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("math");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(
+        nested.join("light.bv"),
+        include_str!("../examples/geometry/lighting.bv"),
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("bridge.bv"),
+        r#"
+        import { inner: illumination } from "./light.bv";
+        defn illumination(x: Float, y: Float) -> Float { term inner(x,y); };
+    "#,
+    )
+    .unwrap();
+    let shader = SHARED
+        .replace("./lighting.bv", "./math/bridge.bv")
+        .replace("{ illumination }", "{ gain: illumination }")
+        .replace("term illumination(", "term gain(");
+    let path = dir.path().join("main.abv");
+    std::fs::write(&path, &shader).unwrap();
+    for mode in ["check", "explain"] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_brievc"));
+        cmd.arg(mode);
+        if mode == "explain" {
+            cmd.arg("graphics")
+                .arg(&path)
+                .args(SHARED_ARGS.split_whitespace());
+        } else {
+            cmd.arg(&path);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if mode == "explain" {
+            assert!(String::from_utf8_lossy(&output.stdout).contains("fragment +"));
+        }
+    }
+    let [_, frag, _] = build(dir.path(), &shader, SHARED_ARGS).unwrap();
+    assert!(frag.contains("dot(") && frag.contains(" + "));
+    let hidden = shader.replace("0.25", "wrapped(0.25)");
+    assert!(
+        build(dir.path(), &hidden, SHARED_ARGS)
+            .unwrap_err()
+            .contains("unknown graphics function wrapped")
+    );
+}
+
+#[test]
+fn imported_code_cannot_capture_caller_names_or_discard_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let shader = format!("{SHARED}\ndefn secret(x: Float) -> Float {{ term x; }};");
+    for (body, reason) in [
+        (
+            "defn illumination(x: Float, y: Float) -> Float { term secret(x); };",
+            "unknown graphics function secret",
+        ),
+        (
+            "defn illumination(x: Float, y: Float) [x > 0.0][true] -> Float { term x; };",
+            "unconstrained defn",
+        ),
+        (
+            "defn illumination(x: Int, y: Float) -> Float { term y; };",
+            "expected Int",
+        ),
+        (
+            "defn illumination(x: Float, y: Float) -> Int { term x; };",
+            "return",
+        ),
+        ("let state: Float = 0.0;", "pure defn"),
+        (
+            "defn another(x: Float) -> Float { term x; };",
+            "no defn illumination",
+        ),
+        (
+            r#"import { illumination } from "./lighting.bv";"#,
+            "cyclic graphics import",
+        ),
+    ] {
+        std::fs::write(dir.path().join("lighting.bv"), body).unwrap();
+        let err = build(dir.path(), &shader, SHARED_ARGS).unwrap_err();
+        assert!(err.contains("lighting.bv") && err.contains(reason), "{err}");
+        assert!(!dir.path().join("fixture.vert.glsl").exists());
+    }
+}

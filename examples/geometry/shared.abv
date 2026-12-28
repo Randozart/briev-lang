@@ -1,0 +1,8 @@
+import { Vector } from "std/types/tensor.bv";
+import { raster, dot, normalize } from "std/graphics.bv";
+import { illumination } from "./lighting.bv";
+
+defn shade(clip: Vector<Float32, 4>, normal: Vector<Float32, 3>, light: Vector<Float32, 3>) {
+    let n = normalize(raster(clip, normal));
+    term illumination(dot(n, light), 0.25);
+};
