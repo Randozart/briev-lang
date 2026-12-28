@@ -42,6 +42,9 @@ pub enum InputOrder {
     Count(u8),
     /// A numeric selector is separate from the value operand.
     Value(usize),
+    Parallel([u8; 4]),
+    Pair([u8; 2]),
+    Tied,
 }
 
 /// The concrete form selected for one lowered instruction. This is the
@@ -83,6 +86,7 @@ pub struct BadIsaLowering {
     pub order: InputOrder,
     pub target: String,
     pub reg_form: String,
+    pub alternate: Option<String>,
     pub imm: ImmHandling,
 }
 
@@ -280,6 +284,16 @@ impl BadIsa {
     }
 }
 
+/// Parse portable register indices for fixed-destination copy groups.
+fn register_group<const N: usize>(indices: &str) -> [u8; N] {
+    indices
+        .split(',')
+        .map(|s| s.parse().expect("register index"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("wrong number of fixed registers")
+}
+
 /// One ISA row: fields 1.. are `"target:reg-form|imm-form"` lowerings; a
 /// trailing `"sym"` marks ops that take a label/symbol operand;
 /// `"roles d1,u2,…"` declares operand roles; `"clobbers r0, r1"`
@@ -315,6 +329,15 @@ fn parse_isa_row(
         // form on the LAST `|` (`-` = immediates illegal on this target).
         if let Some((target, forms)) = field.split_once(':') {
             let (order, forms) = match forms.split_once(' ') {
+                Some(("@tied", tail)) => (InputOrder::Tied, tail),
+                Some((tag, tail)) if tag.starts_with("@parallel=") => (
+                    InputOrder::Parallel(register_group(&tag["@parallel=".len()..])),
+                    tail,
+                ),
+                Some((tag, tail)) if tag.starts_with("@pair=") => (
+                    InputOrder::Pair(register_group(&tag["@pair=".len()..])),
+                    tail,
+                ),
                 Some(("@commute", tail)) => (InputOrder::Commute, tail),
                 Some(("@ordered", tail)) => (InputOrder::Ordered, tail),
                 Some((tag, tail)) if tag.starts_with("@accumulate=") => (
@@ -350,7 +373,12 @@ fn parse_isa_row(
                 Some((r, i)) => (r.to_string(), ImmHandling::Form(i.to_string())),
                 None => (forms.to_string(), ImmHandling::Shared),
             };
+            let (reg_form, alternate) = match reg_form.split_once('~') {
+                Some((normal, tied)) => (normal.to_owned(), Some(tied.to_owned())),
+                None => (reg_form, None),
+            };
             lowerings.push(BadIsaLowering {
+                alternate,
                 order,
                 target: target.trim().to_string(),
                 reg_form,

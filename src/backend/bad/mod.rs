@@ -840,6 +840,82 @@ mod tests {
     }
 
     #[test]
+    fn fixed_arguments_route_cycles_after_consuming_number_register() {
+        for (target, args, expected) in [
+            (
+                "x86_64",
+                "r4, r5, r0",
+                "movq %rax, %rdx\nmovq %rsi, %rax\nmovq %rdi, %rsi\nmovq %rax, %rdi\nmovq $1, %rax",
+            ),
+            (
+                "aarch64",
+                "x1, x2, x0",
+                "mov x8, x1\nmov x1, x2\nmov x2, x0\nmov x0, x8\nmov x8, #64",
+            ),
+            (
+                "riscv64",
+                "a1, a0, a7",
+                "mv a2, a7\nmv a7, a1\nmv a1, a0\nmv a0, a7\nli a7, 64",
+            ),
+            ("riscv64", "r1, r2, r2", "mv a0, a1\nmv a1, a2\nli a7, 64"),
+        ] {
+            let asm = lower_ok(&format!("f:\n    syscall write, {args}\n    ret\n"), target);
+            assert!(asm.contains(expected), "{asm}");
+        }
+    }
+
+    #[test]
+    fn port_io_consumes_both_widths_before_overwrite() {
+        for (op, expected) in [
+            (
+                "outb r2, r0",
+                "xchgb %al, %dl\nmovb %ah, %dh\noutb %al, %dx",
+            ),
+            ("outb rdx, port", "xchgb %al, %dl\nmovb %ah, %dh"),
+            ("outb rcx, rax", "movw %ax, %dx\nmovb %cl, %al"),
+            ("outb r0, r0", "movw %ax, %dx\noutb %al, %dx"),
+            ("inb rax, rdx", "movw %ax, %dx\ninb %dx, %al\nmovb %al, %dl"),
+        ] {
+            let asm = lower_ok(
+                &format!("alias port = r0\nf:\n    {op}\n    ret\n"),
+                "x86_64",
+            );
+            assert!(asm.contains(expected), "{asm}");
+        }
+    }
+
+    #[test]
+    fn tied_scalar_arithmetic_keeps_source_order_and_restores_left() {
+        for op in ["add", "sub", "mul", "div"] {
+            let src = format!("f:\n    f{op} f1, f0, xmm1\n    ret\n");
+            let asm = lower_ok(&src, "x86_64");
+            let expected = format!(
+                "movlhps %xmm0, %xmm1\n{op}sd %xmm1, %xmm0\nmovsd %xmm0, %xmm1\nmovhlps %xmm1, %xmm0"
+            );
+            assert!(asm.contains(&expected), "{asm}");
+            let equal = lower_ok(&src.replace("f0", "f1"), "x86_64");
+            assert!(
+                !equal.contains("movlhps") && equal.contains(&format!("{op}sd %xmm1, %xmm1")),
+                "{equal}"
+            );
+        }
+        let arm = lower_ok("f:\n    fsub f1, f0, f1\n    ret\n", "aarch64");
+        assert!(arm.contains("fsub d1, d0, d1"), "{arm}");
+    }
+
+    #[test]
+    fn scalar_and_thread_instructions_do_not_grant_vector_capabilities() {
+        let (isa, regs) = registries();
+        assert_eq!(regs.resolve("f0", "x86_64"), Some("%xmm0"));
+        assert!(isa.lookup("rdtid", "ptx").is_some());
+        assert!(isa.lookup("rdtid", "x86_64").is_none());
+        for target in ["x86_64", "aarch64", "riscv64", "ptx"] {
+            assert!(regs.resolve("v0", target).is_none());
+            assert!(isa.lookup("vadd", target).is_none());
+        }
+    }
+
+    #[test]
     fn outb_lowers_to_x86_port_io() {
         let src = "_start:\n    let port = 0x3F8\n    let c = 65\n    outb c, port\n    halt\n";
         let x86 = lower_ok(src, "x86_64");

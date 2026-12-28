@@ -1,3 +1,10 @@
+## 2026-12-28 — BAD fixed argument copies and scalar arithmetic lost inputs
+
+Sequential argument moves could destroy a later syscall argument. Loading
+al before dx could also corrupt the port in ax. SSE2 copy-then-operate
+templates overwrote a tied right input. The [parallel input plan](docs/plans/2026-12-28-162951-bad-parallel-inputs.md)
+covers the target alternatives and execution checks.
+
 ## 2026-12-28 — BAD recipes overwrote live registers outside the allocator
 
 AArch64 remainder wrote x9 before reading both inputs for the subtraction.

@@ -15,6 +15,7 @@
 // To undo: delete this module with the rest of src/backend/bad/.
 
 mod liveness;
+mod parallel;
 
 use super::comptime;
 use super::contracts;
@@ -1507,7 +1508,10 @@ impl<'a> Lowerer<'a> {
             }
         };
         let (has_imm, copies) = self.prepare_inputs(instr, env, &lowering)?;
-        let template = lowering.select(has_imm).template;
+        let chosen = self.overlap_recipe(instr, env, &lowering)?;
+        let template = chosen
+            .as_deref()
+            .unwrap_or(lowering.select(has_imm).template);
         let internal = self.template_scratch(template, instr, env)?;
         let count = copies.len() + usize::from(internal.is_some());
         if self.graph.is_some() {
@@ -1917,7 +1921,8 @@ impl<'a> Lowerer<'a> {
         order: super::registry::InputOrder,
     ) -> Result<(), String> {
         use super::registry::InputOrder;
-        if matches!(order, InputOrder::Independent) || instr.operands.len() != 3 {
+        if !matches!(order, InputOrder::Commute | InputOrder::Ordered) || instr.operands.len() != 3
+        {
             return Ok(());
         }
         let token = |n| {
@@ -2065,7 +2070,10 @@ impl<'a> Lowerer<'a> {
         let tok = match width {
             Some(w) => {
                 let canonical = self.aliases.get(name).map(String::as_str).unwrap_or(name);
-                self.regs.resolve_w(canonical, &self.family, w)
+                self.regs.resolve_w(canonical, &self.family, w).or_else(|| {
+                    let (base, _) = self.regs.resolve_alias(canonical, &self.family)?;
+                    self.regs.resolve_w(&base, &self.family, w)
+                })
             }
             None => self.resolve_register(name),
         };

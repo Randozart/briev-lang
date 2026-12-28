@@ -717,6 +717,15 @@ fn lowering_info(lowering: &BadIsaLowering, target: Option<&TargetInfo>) -> Lowe
             "register {register_instructions} instructions plus one copy only if operand 3 remains literal after commutation"
         );
     }
+    if let Some(alternate) = &lowering.alternate {
+        let _ = write!(expansion, " (overlap alternative: {alternate})");
+    }
+    if let InputOrder::Parallel([_, _, _, n]) = lowering.order {
+        let _ = write!(
+            expansion,
+            " (parallel copies, omit identities, break cycles via r{n} before loading the number)"
+        );
+    }
     LoweringInfo {
         target: lowering.target.clone(),
         input_order: input_order_label(lowering.order),
@@ -862,6 +871,9 @@ fn target_sort_key(family: &str) -> (u8, String) {
 fn input_order_label(order: InputOrder) -> String {
     match order {
         InputOrder::Independent => "independent".into(),
+        InputOrder::Tied => "@tied".into(),
+        InputOrder::Parallel([a, b, c, n]) => format!("@parallel={a},{b},{c},{n}"),
+        InputOrder::Pair([a, b]) => format!("@pair={a},{b}"),
         InputOrder::Value(n) => format!("@value={n}"),
         InputOrder::Count(r) => format!("@count={r}"),
         InputOrder::Accumulate(r) => format!("@accumulate={r}"),

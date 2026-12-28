@@ -249,7 +249,32 @@ for x9 and t0 is retired. Live scratch conflicts are checked on both edges.
 named (`syscall write, r5, r4, r2`) — numbers differ per target
 (x86_64 write=1, aarch64/riscv64 write=64) and resolve through the
 `syscall_nums` rows; the templates route the number and args into each
-target's syscall ABI. Register operands only.
+target's syscall ABI. In `syscall write, r1, r0, r8` on AArch64,
+the compiler first saves the old x8 argument into x2. It can then use x8
+to exchange x0 and x1 before loading 64 into x8. The same scheduler
+handles repeated sources and three-way cycles on RV64 and x86-64.
+The number register is already clobbered, so cycles need no extra scratch.
+The ledger lists all possible fixed clobbers across targets.
+
+On x86-64, `outb r2, r0` needs the old dl as data and the old ax as
+port. Exchanging al and dl provides the low bytes. Copying ah to dh
+completes the port without modifying ah. `inb` stages the port first.
+
+In `fsub f1, f0, f1`, SSE2 saves the old low half of xmm0 in the high
+half of xmm1. It subtracts the old xmm1 value from xmm0, copies the
+result to xmm1 and restores xmm0. This preserves operand order, including
+the choice of NaN payload when both inputs are NaNs. The destination's
+upper bits are outside the scalar contract. No extra register is needed.
+
+**SIMD inventory.** `f0` through `f15` hold scalar doubles. An XMM binding
+alone supplies no packed operation. PTX `rdtid` and `rdctaid` read execution
+coordinates. Raw target blocks may use native vectors under the author's
+own feature and clobber contract. Portable vector classes, masks, lane
+order, alias rules, alignment, tail behaviour and feature selection are
+still [planned work](../plans/2026-12-19-190939-bad-low-level-coverage.md).
+The first proposed check compares a saturating byte add against a scalar
+reference on x86-64 and AArch64, including odd lengths and overlapping
+buffers where supported.
 
 Universal lowerings live in `config/bad-isa.dbvl` — one row per op,
 per-target `"target:reg-form|imm-form"` fields:

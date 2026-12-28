@@ -10,6 +10,9 @@
 // @count=N reserves rN for variable counts. @accumulate=N commutes a product into rN.
 // @protect-right=A,B copies input 3 before a template overwrites rA or rB.
 // The immediate form is selected only for an immediate right operand.
+// @parallel=A,B,C,N schedules three ABI moves before loading number rN.
+// @pair=A,B reorders two moves, using the ~ alternate on a cycle.
+// @tied selects the ~ alternate when output aliases only input 3.
 // Row shape (quoted mode):
 //   Op: "<arity>"; "target:reg-form|imm-form"; ...; "roles d1,u2,u3"; "clobbers r0, r1";
 //
@@ -111,7 +114,7 @@ int: "1"; "x86_64:int $1"; "roles u1";
 // illegal): immediates load into a register first.
 // The number loads LAST — when an arg register IS the number source
 // (syscall exit, r0, r0, r0), arg routing must read it pre-clobber.
-syscall: "4"; "x86_64:movq $2, %rdi; movq $3, %rsi; movq $4, %rdx; movq $1#, %rax; syscall|-"; "aarch64:mov x0, $2; mov x1, $3; mov x2, $4; mov x8, $1#; svc #0|-"; "riscv64:mv a0, $2; mv a1, $3; mv a2, $4; li a7, $1#; ecall|-"; "roles u1,u2,u3,u4"; "clobbers r0, r1, r2, r4, r5, r9";
+syscall: "4"; "x86_64:@parallel=5,4,2,0 movq $2, %rdi; movq $3, %rsi; movq $4, %rdx; movq $1#, %rax; syscall|-"; "aarch64:@parallel=0,1,2,8 mov x0, $2; mov x1, $3; mov x2, $4; mov x8, $1#; svc #0|-"; "riscv64:@parallel=0,1,2,7 mv a0, $2; mv a1, $3; mv a2, $4; li a7, $1#; ecall|-"; "roles u1,u2,u3,u4"; "clobbers r0, r1, r2, r4, r5, r7, r8, r9";
 halt: "0"; "thumb:wfi"; "x86_64:hlt"; "aarch64:wfi"; "riscv64:wfi"; "roles";
 
 // ── Application-grade ISA (2026-09-21, application-grade plan) ───────
@@ -189,10 +192,10 @@ fstore: "2"; "x86_64:movsd $1, ($2)"; "aarch64:str $1, [$2]"; "riscv64:fsd $1, 0
 // fmov imm: pool label on every target — x86_64 rip-relative, aarch64
 // adrp+ldr and riscv64 lla+fld use $tmp, a live-safe integer scratch.
 fmov: "2"; "x86_64:movsd $2, $1|movsd $2!(%rip), $1"; "aarch64:mov $1, $2|adrp $tmp, $2; add $tmp, $tmp, :lo12:$2; ldr $1, [$tmp]"; "riscv64:fmv.d $1, $2|lla $tmp, $2; fld $1, 0($tmp)"; "ptx:mov.f64 $1, $2"; "roles d1,u2";
-fadd: "3"; "x86_64:movsd $2, $1; addsd $3, $1|-"; "aarch64:fadd $1, $2, $3|-"; "riscv64:fadd.d $1, $2, $3|-"; "ptx:add.f64 $1, $2, $3|-"; "roles d1,u2,u3";
-fsub: "3"; "x86_64:movsd $2, $1; subsd $3, $1|-"; "aarch64:fsub $1, $2, $3|-"; "riscv64:fsub.d $1, $2, $3|-"; "ptx:sub.f64 $1, $2, $3|-"; "roles d1,u2,u3";
-fmul: "3"; "x86_64:movsd $2, $1; mulsd $3, $1|-"; "aarch64:fmul $1, $2, $3|-"; "riscv64:fmul.d $1, $2, $3|-"; "ptx:mul.f64 $1, $2, $3|-"; "roles d1,u2,u3";
-fdiv: "3"; "x86_64:movsd $2, $1; divsd $3, $1|-"; "aarch64:fdiv $1, $2, $3|-"; "riscv64:fdiv.d $1, $2, $3|-"; "ptx:div.f64 $1, $2, $3|-"; "roles d1,u2,u3";
+fadd: "3"; "x86_64:@tied movsd $2, $1; addsd $3, $1~movlhps $2, $1; addsd $1, $2; movsd $2, $1; movhlps $1, $2|-"; "aarch64:fadd $1, $2, $3|-"; "riscv64:fadd.d $1, $2, $3|-"; "ptx:add.f64 $1, $2, $3|-"; "roles d1,u2,u3";
+fsub: "3"; "x86_64:@tied movsd $2, $1; subsd $3, $1~movlhps $2, $1; subsd $1, $2; movsd $2, $1; movhlps $1, $2|-"; "aarch64:fsub $1, $2, $3|-"; "riscv64:fsub.d $1, $2, $3|-"; "ptx:sub.f64 $1, $2, $3|-"; "roles d1,u2,u3";
+fmul: "3"; "x86_64:@tied movsd $2, $1; mulsd $3, $1~movlhps $2, $1; mulsd $1, $2; movsd $2, $1; movhlps $1, $2|-"; "aarch64:fmul $1, $2, $3|-"; "riscv64:fmul.d $1, $2, $3|-"; "ptx:mul.f64 $1, $2, $3|-"; "roles d1,u2,u3";
+fdiv: "3"; "x86_64:@tied movsd $2, $1; divsd $3, $1~movlhps $2, $1; divsd $1, $2; movsd $2, $1; movhlps $1, $2|-"; "aarch64:fdiv $1, $2, $3|-"; "riscv64:fdiv.d $1, $2, $3|-"; "ptx:div.f64 $1, $2, $3|-"; "roles d1,u2,u3";
 // Parentheses keep the sign-bit immediate distinct from numbered slots.
 // Integer bit edits preserve signed zero and NaN payloads even in place.
 fneg: "2"; "x86_64:movq $2, $tmp; btcq $(63), $tmp; movq $tmp, $1|-"; "aarch64:fneg $1, $2|-"; "riscv64:fneg.d $1, $2|-"; "ptx:neg.f64 $1, $2|-"; "roles d1,u2";
@@ -231,7 +234,7 @@ mret: "0"; "riscv64:mret"; "roles opaque";
 // both (clobbers %al/%dx — the row author's contract, like the CR writes).
 // The port rides a register (the `outb %al, $imm8` immediate form only
 // reaches 8-bit ports, so the generic register form is the safe one).
-outb: "2"; "x86_64:movb $1.w8, %al; movw $2.w16, %dx; outb %al, %dx"; "roles u1,u2"; "clobbers r0, r2";
+outb: "2"; "x86_64:@pair=0,2 movb $1.w8, %al; movw $2.w16, %dx; outb %al, %dx~xchgb %al, %dl; movb %ah, %dh; outb %al, %dx"; "roles u1,u2"; "clobbers r0, r2";
 inb: "2"; "x86_64:movw $1.w16, %dx; inb %dx, %al; movb %al, $2.w8"; "roles u1,d2"; "clobbers r0, r2";
 
 // ── PTX-family-only rows (2026-10-01, bad-ptx-family plan M2) ──────────

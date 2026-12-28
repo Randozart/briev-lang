@@ -5930,6 +5930,22 @@ independently of the numeric CSR selector. For AArch64 and Thumb remainder,
 separate temporary. Literal inputs and recipe temporaries are allocated
 together. A distinct output is legal even with `--scratch=none`.
 
+The three arguments of `syscall` are read from one pre-instruction
+snapshot. `@parallel=A,B,C,N` assigns them to rA, rB, rC, consuming
+old rN before using rN to break a cycle. The syscall number loads last.
+rN must be distinct from the argument destinations. These fixed registers
+remain available to the recipe under `--scratch=none`. For `outb`,
+`@pair=A,B` orders the two fixed moves to preserve unread inputs.
+A cycle uses the target alternate after `~`. `inb` reads the port before
+writing the result byte. Fixed clobbers are a conservative cross-target union.
+
+For x86-64 scalar `fadd`, `fsub`, `fmul` and `fdiv`, `@tied` selects the
+alternate after `~` when only the right input aliases the destination.
+The operation retains left/right order even for addition and multiplication.
+Only the low 64 bits of a portable floating register are defined. The
+destination's high lane may change. These scalar operations and PTX
+thread identifiers provide no portable packed vector or mask semantics.
+
 A missing target row,
 register binding, feature or operand constraint is a compile error: `.bad`
 never silently falls back or remaps. Declared rewrites (such as low-product
