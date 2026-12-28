@@ -7,6 +7,7 @@
 //
 // Prefix a destructive template with @commute to put a tied input first,
 // or @ordered to reject destructive right overlap. Both take d1,u2,u3.
+// @count=N reserves rN for variable counts. @accumulate=N commutes a product into rN.
 // @protect-right=A,B copies input 3 before a template overwrites rA or rB.
 // The immediate form is selected only for an immediate right operand.
 // Row shape (quoted mode):
@@ -135,9 +136,9 @@ xor: "3"; "thumb:eors $1, $2, $3"; "x86_64:@commute movq $2, $1; xorq $3, $1"; "
 // Shifts: x86 variable-count shifts require %cl (= r1's low byte) — the
 // reg-form template discloses the rcx clobber. aarch64 `lsl` takes a
 // register or #imm in one spelling (shared).
-shl: "3"; "thumb:lsls $1, $2, $3"; "x86_64:movq $2, $1; movq $3, %rcx; shlq %cl, $1|movq $2, $1; shlq $3, $1"; "aarch64:lsl $1, $2, $3"; "riscv64:sll $1, $2, $3|slli $1, $2, $3"; "ptx:shl.b64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r1";
-shr: "3"; "thumb:lsrs $1, $2, $3"; "x86_64:movq $2, $1; movq $3, %rcx; shrq %cl, $1|movq $2, $1; shrq $3, $1"; "aarch64:lsr $1, $2, $3"; "riscv64:srl $1, $2, $3|srli $1, $2, $3"; "ptx:shr.u64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r1";
-sar: "3"; "thumb:asrs $1, $2, $3"; "x86_64:movq $2, $1; movq $3, %rcx; sarq %cl, $1|movq $2, $1; sarq $3, $1"; "aarch64:asr $1, $2, $3"; "riscv64:sra $1, $2, $3|srai $1, $2, $3"; "ptx:shr.s64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r1";
+shl: "3"; "thumb:lsls $1, $2, $3"; "x86_64:@count=1 movq $2, $1; movq $3, %rcx; shlq %cl, $1|movq $2, $1; shlq $3, $1"; "aarch64:lsl $1, $2, $3"; "riscv64:sll $1, $2, $3|slli $1, $2, $3"; "ptx:shl.b64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r1";
+shr: "3"; "thumb:lsrs $1, $2, $3"; "x86_64:@count=1 movq $2, $1; movq $3, %rcx; shrq %cl, $1|movq $2, $1; shrq $3, $1"; "aarch64:lsr $1, $2, $3"; "riscv64:srl $1, $2, $3|srli $1, $2, $3"; "ptx:shr.u64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r1";
+sar: "3"; "thumb:asrs $1, $2, $3"; "x86_64:@count=1 movq $2, $1; movq $3, %rcx; sarq %cl, $1|movq $2, $1; sarq $3, $1"; "aarch64:asr $1, $2, $3"; "riscv64:sra $1, $2, $3|srai $1, $2, $3"; "ptx:shr.s64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r1";
 // Unary (arity 2 everywhere so the portable arity stays uniform; x86
 // copies first because its not/neg are 1-operand encodings).
 zextb: "2"; "thumb:uxtb $1, $2|-"; "x86_64:movzbq $2.w8, $1|-"; "aarch64:uxtb $1.w, $2.w|-"; "riscv64:andi $1, $2, 255|-"; "ptx:and.b64 $1, $2, 255|-"; "roles d1,u2 unary-int";
@@ -153,8 +154,8 @@ neg: "2"; "thumb:negs $1, $2|-"; "x86_64:movq $2, $1; negq $1|-"; "aarch64:neg $
 mod: "3"; "thumb:sdiv $1, $2, $3; muls $1, $1, $3; subs $1, $2, $1|-"; "x86_64:@protect-right=0,2 movq $2, %rax; cqto; idivq $3; movq %rdx, $1|movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rdx, $1"; "aarch64:sdiv x9, $2, $3; msub $1, x9, $3, $2|-"; "riscv64:rem $1, $2, $3|-"; "roles d1,u2,u3"; "clobbers r0, r1, r2, r8, r9";
 // High-multiplies (fixed-point workhorse): smulh/umulh/riscv mulh(u);
 // x86 = 128-bit imul/mul, high half in %rdx (rax/rdx clobber disclosed).
-mulhi: "3"; "x86_64:movq $2, %rax; imulq $3; movq %rdx, $1"; "aarch64:smulh $1, $2, $3|-"; "riscv64:mulh $1, $2, $3|-"; "ptx:mul.hi.s64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r0, r2";
-mulhiu: "3"; "x86_64:movq $2, %rax; mulq $3; movq %rdx, $1"; "aarch64:umulh $1, $2, $3|-"; "riscv64:mulhu $1, $2, $3|-"; "ptx:mul.hi.u64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r0, r2";
+mulhi: "3"; "x86_64:@accumulate=0 movq $2, %rax; imulq $3; movq %rdx, $1|-"; "aarch64:smulh $1, $2, $3|-"; "riscv64:mulh $1, $2, $3|-"; "ptx:mul.hi.s64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r0, r2";
+mulhiu: "3"; "x86_64:@accumulate=0 movq $2, %rax; mulq $3; movq %rdx, $1|-"; "aarch64:umulh $1, $2, $3|-"; "riscv64:mulhu $1, $2, $3|-"; "ptx:mul.hi.u64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r0, r2";
 // Compare-into-register (flags-free on riscv): x86 setcc through %al
 // (rax clobber disclosed), aarch64 cset, riscv slt(u)/slti(u).
 slt: "3"; "x86_64:cmpq $3, $2; setl %al; movzbq %al, $1"; "aarch64:cmp $2, $3; cset $1, lt"; "riscv64:slt $1, $2, $3|slti $1, $2, $3"; "ptx:setp.lt.s64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1"; "roles d1,u2,u3"; "clobbers r0";

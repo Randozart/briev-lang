@@ -220,6 +220,20 @@ before the constant overwrites r1. The declared clobbers still apply.
 Signed division uses hardware truncation toward zero and retains x86
 divide errors for zero divisors and minimum signed integer divided by −1.
 
+On x86-64, `shl r1, r2, r0` needs r1 for the count. The compiler copies
+r2 to a temporary, loads r0 into r1, shifts the temporary by cl and moves
+the result to r1. It also stages a result when the first move would
+destroy the count, as in `shr r4, r1, r4`. Immediate counts bypass cl.
+A literal value with a register count still uses cl. Under pressure,
+`shl r1, r8, r9` can shift r8 in place when its old value is dead on
+all paths. A later read of r8 prevents this reuse.
+
+For `mulhi r2, r1, r0` the compiler keeps r0 in the accumulator and emits
+`imulq %rcx`. Both signed and unsigned high products can exchange inputs.
+A literal can occupy the accumulator directly unless the other input
+needs it. In `mulhiu r4, r0, 9` the compiler loads 9 into a safe temporary.
+These temporaries follow the same liveness and exhaustion rules as division.
+
 Floating point (double precision, `f0`-`f15`): `fmov fadd fsub fmul
 fdiv fneg fabs fcmp fload fstore fjz fjnz fjlt fjle fjgt fjge itof
 ftoi` — the fj family mirrors the integer j-family. Float literals
@@ -295,8 +309,8 @@ scratch/ABI scalars, and the current allocator policy.
 Key contract rules:
 
 - **Strict and deterministic.** With no immediate operand, the reg form is
-  emitted. For `@protect-right` rows only operand 3 selects the immediate
-  form. Otherwise any immediate selects the distinct imm form when the
+  emitted. For `@protect-right` and `@count` rows only operand 3 selects
+  the immediate form. For `@accumulate` this check follows commutation. Otherwise any immediate selects the distinct imm form when the
   row defines one; otherwise the shared reg form when it accepts immediates;
   otherwise each immediate is materialized through `scratch_int` /
   `scratch_int2` and the reg form is emitted. A float immediate in a template

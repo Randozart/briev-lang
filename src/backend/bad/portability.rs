@@ -705,6 +705,18 @@ fn lowering_info(lowering: &BadIsaLowering, target: Option<&TargetInfo>) -> Lowe
         let _ = write!(expansion, " plus a copy if input 3 is r{a} or r{b}");
         immediate_policy = "distinct immediate form for operand 3 only".into();
     }
+    if let InputOrder::Count(r) = lowering.order {
+        let _ = write!(
+            expansion,
+            " (operand 3 selects form, output conflicts with r{r} or the variable count may add a result copy)"
+        );
+    }
+    if let InputOrder::Accumulate(r) = lowering.order {
+        immediate_policy = format!("commute into r{r} when possible, otherwise {immediate_policy}");
+        expansion = format!(
+            "register {register_instructions} instructions plus one copy only if operand 3 remains literal after commutation"
+        );
+    }
     LoweringInfo {
         target: lowering.target.clone(),
         input_order: input_order_label(lowering.order),
@@ -850,6 +862,8 @@ fn target_sort_key(family: &str) -> (u8, String) {
 fn input_order_label(order: InputOrder) -> String {
     match order {
         InputOrder::Independent => "independent".into(),
+        InputOrder::Count(r) => format!("@count={r}"),
+        InputOrder::Accumulate(r) => format!("@accumulate={r}"),
         InputOrder::Commute => "@commute".into(),
         InputOrder::Ordered => "@ordered".into(),
         InputOrder::ProtectRight(a, b) => format!("@protect-right={a},{b}"),
@@ -1425,6 +1439,10 @@ mod tests {
         let shl_x86 = lowering(shl, "x86_64");
         assert!(shl_x86.register_form.contains("shlq"));
         assert_eq!(shl_x86.immediate_policy, "distinct immediate form");
+        assert_eq!(shl_x86.input_order, "@count=1");
+        let high = lowering(op(&ledger, "mulhi"), "x86_64");
+        assert_eq!(high.input_order, "@accumulate=0");
+        assert!(high.materializes_immediate);
         assert!(shl_x86.immediate_form.as_deref().unwrap().contains("shlq"));
         assert!(shl.clobbers.iter().any(|c| c == "r1"));
 

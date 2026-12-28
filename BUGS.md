@@ -1,3 +1,11 @@
+## 2026-12-28 — x86-64 BAD shifts and high products lost aliased inputs
+
+Variable shifts could destroy the count or the value before using cl.
+High products could overwrite a right input in rax or use an invalid
+literal operand. The original compiler failed 225 of 1,080 native
+register cases. The [shift and product plan](docs/plans/2026-12-28-131504-bad-shift-products.md)
+covers the copy and commutation rules.
+
 ## 2026-12-28 — Struct operator result loses its shape in native lowering (open)
 
 In the [spatial example](examples/geometry/spatial.bv) environment, import

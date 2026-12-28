@@ -491,11 +491,11 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `mul` | `riscv64` | independent | `mul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mul` | `thumb` | independent | `muls $1, $2, $3` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mul` | `ptx` | independent | `mul.lo.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `mulhi` | `x86_64` | independent | `movq $2, %rax; imulq $3; movq %rdx, $1` | shared register/immediate form | same as register form | 3 instructions for both forms |
+| `mulhi` | `x86_64` | @accumulate=0 | `movq $2, %rax; imulq $3; movq %rdx, $1` | commute into r0 when possible, otherwise no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one copy only if operand 3 remains literal after commutation |
 | `mulhi` | `aarch64` | independent | `smulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mulhi` | `riscv64` | independent | `mulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mulhi` | `ptx` | independent | `mul.hi.s64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `mulhiu` | `x86_64` | independent | `movq $2, %rax; mulq $3; movq %rdx, $1` | shared register/immediate form | same as register form | 3 instructions for both forms |
+| `mulhiu` | `x86_64` | @accumulate=0 | `movq $2, %rax; mulq $3; movq %rdx, $1` | commute into r0 when possible, otherwise no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one copy only if operand 3 remains literal after commutation |
 | `mulhiu` | `aarch64` | independent | `umulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mulhiu` | `riscv64` | independent | `mulhu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `mulhiu` | `ptx` | independent | `mul.hi.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
@@ -542,7 +542,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `ret` | `riscv64` | independent | `ret` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `ret` | `thumb` | independent | `bx lr` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `ret` | `ptx` | independent | `ret;` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `sar` | `x86_64` | independent | `movq $2, $1; movq $3, %rcx; sarq %cl, $1` | distinct immediate form | `movq $2, $1; sarq $3, $1` | register 3 instructions, immediate 2 instructions |
+| `sar` | `x86_64` | @count=1 | `movq $2, $1; movq $3, %rcx; sarq %cl, $1` | distinct immediate form | `movq $2, $1; sarq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
 | `sar` | `aarch64` | independent | `asr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `sar` | `riscv64` | independent | `sra $1, $2, $3` | distinct immediate form | `srai $1, $2, $3` | register 1 instruction, immediate 1 instruction |
 | `sar` | `thumb` | independent | `asrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
@@ -557,12 +557,12 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `sexth` | `riscv64` | independent | `slli $1, $2, 48; srai $1, $1, 48` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
 | `sexth` | `thumb` | independent | `sxth $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `sexth` | `ptx` | independent | `shl.b64 $1, $2, 48; shr.s64 $1, $1, 48` | no immediate form; scratch materialization | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `shl` | `x86_64` | independent | `movq $2, $1; movq $3, %rcx; shlq %cl, $1` | distinct immediate form | `movq $2, $1; shlq $3, $1` | register 3 instructions, immediate 2 instructions |
+| `shl` | `x86_64` | @count=1 | `movq $2, $1; movq $3, %rcx; shlq %cl, $1` | distinct immediate form | `movq $2, $1; shlq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
 | `shl` | `aarch64` | independent | `lsl $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `shl` | `riscv64` | independent | `sll $1, $2, $3` | distinct immediate form | `slli $1, $2, $3` | register 1 instruction, immediate 1 instruction |
 | `shl` | `thumb` | independent | `lsls $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `shl` | `ptx` | independent | `shl.b64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `shr` | `x86_64` | independent | `movq $2, $1; movq $3, %rcx; shrq %cl, $1` | distinct immediate form | `movq $2, $1; shrq $3, $1` | register 3 instructions, immediate 2 instructions |
+| `shr` | `x86_64` | @count=1 | `movq $2, $1; movq $3, %rcx; shrq %cl, $1` | distinct immediate form | `movq $2, $1; shrq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
 | `shr` | `aarch64` | independent | `lsr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `shr` | `riscv64` | independent | `srl $1, $2, $3` | distinct immediate form | `srli $1, $2, $3` | register 1 instruction, immediate 1 instruction |
 | `shr` | `thumb` | independent | `lsrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |

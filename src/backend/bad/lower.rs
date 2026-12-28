@@ -47,6 +47,11 @@ impl FloatPool {
     }
 }
 
+enum Temporary {
+    Input(usize),
+    Result,
+}
+
 pub struct Lowerer<'a> {
     isa: &'a BadIsa,
     regs: &'a BadRegisters,
@@ -1192,22 +1197,26 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Reserve every input, including aliases. Only a late output may
-    /// double as the temporary. Synthetic names must survive substitution.
+    /// Prefer a free register over reusing an input. A staged count
+    /// shift can run in place on a dead full-width left source because
+    /// its first move becomes a self move. Never overwrite the count.
     fn scratch_candidates(
         &self,
         instr: &BadInstr,
         env: &HashMap<String, Bound>,
         live: u8,
     ) -> Vec<String> {
-        // A protected right input is consumed before operand 1 is written.
+        // These register templates consume both inputs before writing operand 1.
         // Its old destination value can be reused unless also an input.
-        let (operands, live) = match self
+        let order = self
             .isa
             .lookup(&instr.mnemonic, &self.family)
-            .map(|row| row.order)
-        {
-            Some(super::registry::InputOrder::ProtectRight(..)) => (
+            .map(|row| row.order);
+        let (operands, live) = match order {
+            Some(
+                super::registry::InputOrder::ProtectRight(..)
+                | super::registry::InputOrder::Accumulate(_),
+            ) => (
                 &instr.operands[1..],
                 live & !self.scratch_mask(&instr.operands[0], env, true),
             ),
@@ -1216,22 +1225,37 @@ impl<'a> Lowerer<'a> {
         let blocked = operands
             .iter()
             .fold(live, |mask, op| mask | self.scratch_mask(op, env, false));
-        self.scratches()
+        let reusable = match order {
+            Some(super::registry::InputOrder::Count(_)) => {
+                self.scratch_mask(&instr.operands[1], env, true)
+                    & !self.scratch_mask(&instr.operands[2], env, false)
+                    & !live
+            }
+            _ => 0,
+        };
+        let mut candidates: Vec<_> = self
+            .scratches()
             .into_iter()
             .enumerate()
             .filter_map(|(i, name)| {
                 let name = name?;
-                (blocked & (1 << i) == 0
+                (blocked & !reusable & (1 << i) == 0
                     && !env.contains_key(name)
                     && !self.param_env.contains_key(name)
                     && !self.aliases.contains_key(name)
                     && !self.consts.contains_key(name))
-                .then(|| name.to_owned())
+                .then_some((reusable & (1 << i) != 0, name))
             })
+            .collect();
+        candidates.sort_by_key(|(reuse, _)| *reuse);
+        candidates
+            .into_iter()
+            .map(|(_, name)| name.to_owned())
             .collect()
     }
 
-    /// Copy operands that need a temporary before the register template runs.
+    /// Copy inputs before the template. A staged destination instead needs
+    /// a write back after the template has finished using its fixed register.
     /// The scratch names are canonical portable registers, so the normal
     /// register map resolves them. Disclosed clobber.
     fn materialize_operands(
@@ -1239,17 +1263,22 @@ impl<'a> Lowerer<'a> {
         instr: &mut BadInstr,
         env: &HashMap<String, Bound>,
         depth: usize,
-        indices: Vec<usize>,
-    ) -> Result<(), String> {
+        indices: Vec<Temporary>,
+    ) -> Result<Option<BadInstr>, String> {
         if indices.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let live = self
             .scratch_live
             .pop()
             .ok_or("missing scratch liveness for expanded operation")?;
         let mut available = self.scratch_candidates(instr, env, live).into_iter();
-        for idx in indices {
+        let mut write_back = None;
+        for temporary in indices {
+            let idx = match temporary {
+                Temporary::Input(i) => i,
+                Temporary::Result => 0,
+            };
             let op = instr.operands[idx].clone();
             if matches!(op, BadOperand::Float(_)) {
                 return Err(format!(
@@ -1271,17 +1300,22 @@ impl<'a> Lowerer<'a> {
                     scratch
                 );
             }
-            let mov = BadInstr {
+            let mut mov = BadInstr {
                 mnemonic: "mov".to_string(),
                 operands: vec![BadOperand::Name(scratch.clone()), op],
                 contract: None,
                 ack: None,
                 span: instr.span,
             };
-            self.emit_instr(&mov, env, depth)?;
+            if matches!(temporary, Temporary::Result) {
+                mov.operands.reverse();
+                write_back = Some(mov);
+            } else {
+                self.emit_instr(&mov, env, depth)?;
+            }
             instr.operands[idx] = BadOperand::Name(scratch);
         }
-        Ok(())
+        Ok(write_back)
     }
 
     /// Emit one instruction under `env` (defn param bindings). `depth`
@@ -1347,7 +1381,7 @@ impl<'a> Lowerer<'a> {
         if self.graph.is_some() {
             return self.record_step(instr, env, !copies.is_empty());
         }
-        self.materialize_operands(instr, env, depth, copies)?;
+        let write_back = self.materialize_operands(instr, env, depth, copies)?;
 
         let text = self.substitute(
             selection.template,
@@ -1365,6 +1399,9 @@ impl<'a> Lowerer<'a> {
             );
         }
         self.emit_mapped(&text, env);
+        if let Some(mov) = write_back {
+            self.emit_instr(&mov, env, depth)?;
+        }
         Ok(())
     }
 
@@ -1636,43 +1673,23 @@ impl<'a> Lowerer<'a> {
         instr: &mut BadInstr,
         env: &HashMap<String, Bound>,
         lowering: &super::registry::BadIsaLowering,
-    ) -> Result<(bool, Vec<usize>), String> {
+    ) -> Result<(bool, Vec<Temporary>), String> {
         use super::registry::InputOrder;
-        let immediate = |op: &BadOperand| self.operand_is_immediate(op, env, instr);
-        if let InputOrder::ProtectRight(a, b) = lowering.order {
-            let [_, _, right] = instr.operands.as_slice() else {
-                return Err(format!(
-                    "{} requires three operands for @protect-right",
-                    instr.mnemonic
-                ));
-            };
-            // The register template already moves the left value into its
-            // accumulator. An immediate there needs no extra register.
-            if immediate(right) {
-                return Ok((true, Vec::new()));
-            }
-            let token = self.operand_text(
-                instr,
-                Ref {
-                    n: 3,
-                    width: None,
-                    bare: false,
-                    named: false,
-                },
-                env,
-                false,
-            )?;
-            let conflict = [a, b]
-                .iter()
-                .any(|r| self.regs.resolve(&format!("r{r}"), &self.family) == Some(token.as_str()));
-            return Ok((false, if conflict { vec![2] } else { Vec::new() }));
+        if matches!(
+            lowering.order,
+            InputOrder::Count(_) | InputOrder::Accumulate(_) | InputOrder::ProtectRight(..)
+        ) {
+            return self.fixed_inputs(instr, env, lowering.order);
         }
         self.select_input_order(instr, env, lowering.order)?;
         let indices: Vec<_> = instr
             .operands
             .iter()
             .enumerate()
-            .filter_map(|(i, op)| self.operand_is_immediate(op, env, instr).then_some(i))
+            .filter_map(|(i, op)| {
+                self.operand_is_immediate(op, env, instr)
+                    .then_some(Temporary::Input(i))
+            })
             .collect();
         let has_imm = !indices.is_empty();
         let copies = if lowering.select(has_imm).form == LoweringForm::Materialize {
@@ -1681,6 +1698,76 @@ impl<'a> Lowerer<'a> {
             Vec::new()
         };
         Ok((has_imm, copies))
+    }
+
+    /// Fixed templates accept a literal left source in their initial move.
+    fn fixed_inputs(
+        &self,
+        instr: &mut BadInstr,
+        env: &HashMap<String, Bound>,
+        order: super::registry::InputOrder,
+    ) -> Result<(bool, Vec<Temporary>), String> {
+        use super::registry::InputOrder;
+        let [_, left, right] = instr.operands.as_slice() else {
+            return Err(format!("{} requires three operands", instr.mnemonic));
+        };
+        let immediate = self.operand_is_immediate(right, env, instr);
+        let token = |n| {
+            self.operand_text(
+                instr,
+                Ref {
+                    n,
+                    width: None,
+                    bare: false,
+                    named: false,
+                },
+                env,
+                false,
+            )
+        };
+        let fixed = |r| self.regs.resolve(&format!("r{r}"), &self.family);
+        let rhs = token(3)?;
+        match order {
+            InputOrder::Accumulate(r) => {
+                let swap = fixed(r) == Some(&rhs) || (immediate && fixed(r) != Some(&token(2)?));
+                let copy = if swap {
+                    self.operand_is_immediate(left, env, instr)
+                } else {
+                    immediate
+                };
+                if swap {
+                    instr.operands.swap(1, 2);
+                }
+                Ok((
+                    copy,
+                    copy.then_some(Temporary::Input(2)).into_iter().collect(),
+                ))
+            }
+            _ if immediate => Ok((true, vec![])),
+            InputOrder::Count(r) => {
+                let dst = token(1)?;
+                let tied = dst == rhs && dst != token(2)?;
+                let overwritten = fixed(r) == Some(&dst) && dst != rhs;
+                Ok((
+                    false,
+                    (tied || overwritten)
+                        .then_some(Temporary::Result)
+                        .into_iter()
+                        .collect(),
+                ))
+            }
+            InputOrder::ProtectRight(a, b) => {
+                let conflict = [a, b].iter().any(|&r| fixed(r) == Some(&rhs));
+                Ok((
+                    false,
+                    conflict
+                        .then_some(Temporary::Input(2))
+                        .into_iter()
+                        .collect(),
+                ))
+            }
+            _ => unreachable!("fixed input order required"),
+        }
     }
 
     /// Resolve aliases before testing a destructive template's input tie.

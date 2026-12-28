@@ -1611,6 +1611,76 @@ mod appgrade_tests {
     }
 
     #[test]
+    fn fixed_counts_preserve_value_and_count_until_consumed() {
+        for (src, expected) in [
+            (
+                "shl r1, r2, r0",
+                "movq %rdx, %r11\nmovq %rax, %rcx\nshlq %cl, %r11\nmovq %r11, %rcx",
+            ),
+            (
+                "shr r4, rcx, r4",
+                "movq %rcx, %r11\nmovq %rsi, %rcx\nshrq %cl, %r11\nmovq %r11, %rsi",
+            ),
+            (
+                "sar count, 17, r1",
+                "movq $17, %r11\nsarq %cl, %r11\nmovq %r11, %rcx",
+            ),
+            ("shl r1, 17, 3", "movq $17, %rcx\nshlq $3, %rcx"),
+            ("shr r1, rcx, count", "f:\nshrq %cl, %rcx"),
+            ("sar r1, r0, r9", "sarq %cl, %r10\nmovq %r10, %rcx"),
+        ] {
+            let asm = lower_ok(
+                &format!("alias count = r1\nf:\n    {src}\n    ret\n"),
+                "x86_64",
+            );
+            assert!(asm.contains(expected), "{src}: {asm}");
+        }
+    }
+
+    #[test]
+    fn high_products_commute_before_staging_remaining_literals() {
+        for (src, expected) in [
+            ("mulhi r2, r1, rax", "f:\nimulq %rcx"),
+            ("mulhiu r4, r1, 9", "movq $9, %rax\nmulq %rcx"),
+            ("mulhi r4, 9, r0", "movq $9, %r11\nimulq %r11"),
+            ("mulhiu r4, 6, 9", "movq $6, %r11\nmovq $9, %rax\nmulq %r11"),
+        ] {
+            let asm = lower_ok(&format!("f:\n    {src}\n    ret\n"), "x86_64");
+            assert!(asm.contains(expected), "{src}: {asm}");
+        }
+    }
+
+    #[test]
+    fn count_shift_reuses_only_a_dead_value_input_under_pressure() {
+        let src = "f:\n    shl r1, r8, r9\n    mov r0, r1\n    ret\n";
+        let asm = lower_ok(src, "x86_64");
+        assert!(
+            asm.contains("movq %r11, %rcx\nshlq %cl, %r10\nmovq %r10, %rcx"),
+            "{asm}"
+        );
+        let live = src.replace("mov r0, r1", "mov r0, r8");
+        let err = generate(&live, "x86_64").unwrap_err();
+        assert!(err.contains("no free materialization"), "{err}");
+    }
+
+    #[test]
+    fn staged_results_and_product_inputs_respect_live_scratch() {
+        for op in ["shl r1, r2, r0", "mulhi r2, r0, 7"] {
+            let src = format!("f:\n    {op}\n    mov r0, r9\n    ret\n");
+            let asm = lower_ok(&src, "x86_64");
+            assert!(asm.contains("%r10"), "{asm}");
+            let blocked = src.replace("mov r0, r9", "add r0, r9, r8");
+            let err = generate(&blocked, "x86_64").unwrap_err();
+            assert!(err.contains("no free materialization"), "{err}");
+        }
+        let store = lower_ok("f:\n    store 7, r1\n    ret\n", "x86_64");
+        assert!(
+            store.contains("movq $7, %r11\nmovq %r11, (%rcx)"),
+            "{store}"
+        );
+    }
+
+    #[test]
     fn logic_and_shift_ops() {
         let src = "s:\n    and r0, r1, 15\n    xor r2, r2, r2\n    shl r3, r3, 4\n    \
                    shl r4, r4, r5\n    not r6, r7\n    neg r8, r9\n    ret\n";

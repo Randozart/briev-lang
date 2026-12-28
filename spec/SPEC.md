@@ -5900,6 +5900,18 @@ temporary. A full destination written after the last input read may serve
 as that temporary if it holds no input. This protects x86-64 `div` and
 `mod` divisors in r0 or r2. The immediate form reads the dividend before
 overwriting r1. Fixed clobbers and the caller-save convention still apply.
+For `@count=N` rows only operand 3 selects the immediate form. A variable
+shift whose initial move would destroy its count or whose count load would
+destroy its value computes into a safe temporary and copies the result
+back. If no free temporary exists, the shift may use a configured scratch
+that holds the full left input when it is dead afterward and distinct from
+the count. On x86-64 the variable count uses r1 (cl). Count limits are unchanged.
+For `@accumulate=N` rows the compiler commutes the inputs of a high
+product to keep an existing rN input in place or load a literal directly
+into rN. A remaining literal in operand 3 requires a safe temporary.
+Both rules reject temporary exhaustion and preserve the declared clobber
+contract. On x86-64 high products use r0 and overwrite r0 and r2.
+
 A missing target row,
 register binding, feature or operand constraint is a compile error: `.bad`
 never silently falls back or remaps. Declared rewrites (such as low-product

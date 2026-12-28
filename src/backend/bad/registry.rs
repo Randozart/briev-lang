@@ -36,6 +36,10 @@ pub enum InputOrder {
     Ordered,
     /// The right input must survive writes to these fixed registers.
     ProtectRight(u8, u8),
+    /// Commutative product with one implicit accumulator input.
+    Accumulate(u8),
+    /// The variable count is loaded after writing the destination.
+    Count(u8),
 }
 
 /// The concrete form selected for one lowered instruction. This is the
@@ -311,6 +315,16 @@ fn parse_isa_row(
             let (order, forms) = match forms.split_once(' ') {
                 Some(("@commute", tail)) => (InputOrder::Commute, tail),
                 Some(("@ordered", tail)) => (InputOrder::Ordered, tail),
+                Some((tag, tail)) if tag.starts_with("@accumulate=") => (
+                    InputOrder::Accumulate(
+                        tag["@accumulate=".len()..].parse().expect("register index"),
+                    ),
+                    tail,
+                ),
+                Some((tag, tail)) if tag.starts_with("@count=") => (
+                    InputOrder::Count(tag["@count=".len()..].parse().expect("register index")),
+                    tail,
+                ),
                 Some((tag, tail)) if tag.starts_with("@protect-right=") => {
                     let (a, b) = tag["@protect-right=".len()..]
                         .split_once(',')
