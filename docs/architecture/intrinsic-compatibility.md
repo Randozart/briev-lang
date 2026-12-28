@@ -93,9 +93,10 @@ eight-bit target. This checks a combined expression, not device-wide parity.
    illumination function runs in native and WASM fixtures and in the
    [WebGL2 readback test](../../tests/graphics_webgl.mjs). Broader host
    modules and cross-module record types remain outside this subset.
-3. Diagnose the first incompatible operation with the call path, requested
-   target, missing guarantee and a remedy. For example, pass a sampled normal
-   into a shared lighting helper and leave the transfer in the draw.
+3. [Graphics diagnostics](graphics-pipeline.md#diagnostics-and-inspection)
+   trace helper calls through imports and identify the requested profile.
+   WebGL2 checks live interpolation requirements after evaluation. Other
+   dialects and compute backends still need their own compatibility checks.
 4. Exercise one lighting helper on native CPU, browser WASM and an actual GPU.
    Compare exact results where required and use justified tolerances elsewhere.
    Include a rejected shape and a forbidden transfer. Test the draw separately.

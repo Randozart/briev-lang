@@ -10,7 +10,7 @@ use crate::ast::*;
 use math::Shape;
 use plan::{Plan, Rate, Value};
 use source::Module;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, rc::Rc};
 type Scope = BTreeMap<String, Data>;
 
 pub fn is_webgl_build(args: &[String]) -> bool {
@@ -80,7 +80,18 @@ fn lower<'a>(
     source: &str,
     options: &'a [String],
 ) -> Result<(&'a str, Plan, Value, plan::Profile), String> {
-    let (entry, mut rates, profile) = bindings(options)?;
+    let (entry, rates, profile) = bindings(options)?;
+    evaluate(path, source, entry, rates)
+        .map(|(plan, result)| (entry, plan, result, profile))
+        .map_err(|e| format!("{} draw {entry}: {e}", profile.label()))
+}
+
+fn evaluate(
+    path: &Path,
+    source: &str,
+    entry: &str,
+    mut rates: BTreeMap<&str, Rate>,
+) -> Result<(Plan, Value), String> {
     let module = Module::load(path, source)?;
     let function = module
         .functions
@@ -103,8 +114,9 @@ fn lower<'a>(
         stack: vec![],
         budget: 8192,
     }
-    .call(function, &args)?;
-    Ok((entry, plan, result.leaf()?, profile))
+    .call(function, &args, None)
+    .map_err(|e| plan.diagnostic(e))?;
+    Ok((plan, result.leaf()?))
 }
 
 struct Eval<'a> {
@@ -114,12 +126,52 @@ struct Eval<'a> {
     budget: usize,
 }
 impl<'a> Eval<'a> {
-    fn call(&mut self, d: &'a Definition, args: &[Data]) -> Result<Data, String> {
+    fn call(
+        &mut self,
+        d: &'a Definition,
+        args: &[Data],
+        imported: Option<(&str, &Path)>,
+    ) -> Result<Data, String> {
+        let frame = match imported {
+            Some((alias, path)) if alias != d.name => {
+                format!("{alias} ({} in {})", d.name, path.display())
+            }
+            Some((_, path)) => format!("{} ({})", d.name, path.display()),
+            None => d.name.clone(),
+        };
+        let parent = self.plan.origin.clone();
+        let trace = match &parent {
+            Some(prefix) => format!("{prefix} -> {frame}"),
+            None => frame,
+        };
+        self.plan.origin = Some(Rc::from(trace));
+        let result = if imported.is_some() && args.iter().any(|arg| matches!(arg, Data::Record(_)))
+        {
+            Err("records cannot cross graphics modules. Pass individual fields instead.".into())
+        } else {
+            self.evaluate_body(d, args).and_then(|value| match &value {
+                Data::Record(_) if imported.is_some() => Err("records cannot cross graphics modules. Return a scalar, vector or matrix instead.".into()),
+                _ => Ok(value),
+            })
+        };
+        // Keep the deepest frame on failure. Evaluation always stops at the first error.
+        if result.is_ok() {
+            self.plan.origin = parent;
+        }
+        result
+    }
+
+    fn evaluate_body(&mut self, d: &'a Definition, args: &[Data]) -> Result<Data, String> {
         if self.stack.len() >= 32 || self.stack.iter().any(|f| std::ptr::eq(*f, d)) {
             return Err(format!("recursive or too deep graphics call to {}", d.name));
         }
-        if d.contract.explicit
-            || d.variadic_param.is_some()
+        if d.contract.explicit {
+            return Err(format!(
+                "expected plain unconstrained defn {}. Graphics cannot verify this contract. For draw-wide values, keep the checked call on the host and bind its result.",
+                d.name
+            ));
+        }
+        if d.variadic_param.is_some()
             || !d.type_params.is_empty()
             || !d.modifiers.is_empty()
             || d.derivation.is_some()
@@ -127,16 +179,19 @@ impl<'a> Eval<'a> {
             return Err(format!("expected plain unconstrained defn {}", d.name));
         }
         if d.parameters.len() != args.len() {
-            return Err(format!("wrong argument count for {}", d.name));
+            return Err(format!(
+                "wrong argument count for {}. Pass {} arguments, received {}.",
+                d.name,
+                d.parameters.len(),
+                args.len()
+            ));
         }
         let mut scope = Scope::new();
         for ((name, ty), v) in d.parameters.iter().zip(args) {
             self.bind(&mut scope, name, Some(ty), v.clone())?;
         }
         self.stack.push(d);
-        let value = self
-            .body(&d.body, &mut scope)
-            .map_err(|e| format!("{}: {e}", d.name))?;
+        let value = self.body(&d.body, &mut scope)?;
         self.stack.pop();
         match &d.output_type {
             None => Ok(value),
@@ -151,20 +206,17 @@ impl<'a> Eval<'a> {
     }
 
     // Switch lexical environments without resetting the draw's work or recursion budget.
-    fn imported(&mut self, import: &'a source::Helper, args: &[Data]) -> Result<Data, String> {
+    fn imported(
+        &mut self,
+        alias: &str,
+        import: &'a source::Helper,
+        args: &[Data],
+    ) -> Result<Data, String> {
         let function = &import.module.functions[&import.name];
-        if args.iter().any(|arg| matches!(arg, Data::Record(_))) {
-            return Err(format!(
-                "{}: records cannot cross graphics modules",
-                import.name
-            ));
-        }
         let caller = std::mem::replace(&mut self.module, &import.module);
-        let result = self.call(function, args);
+        let result = self.call(function, args, Some((alias, &import.path)));
         self.module = caller;
         result
-            .and_then(|v| v.leaf().map(Data::Leaf))
-            .map_err(|e| format!("{} ({}): {e}", import.name, import.path.display()))
     }
 
     fn bind(
@@ -197,7 +249,17 @@ impl<'a> Eval<'a> {
                 modifiers,
             } = stmt
             else {
-                return Err("only pure let bindings before term are supported".into());
+                let operation = match stmt {
+                    Statement::Assign(..) => "assignment",
+                    Statement::Guarded(..) => "when",
+                    Statement::Wait(..) => "wait",
+                    Statement::Check(..) => "check",
+                    Statement::Expression(Expr::Call(name, ..)) => name,
+                    _ => "statement",
+                };
+                return Err(format!(
+                    "{operation} is unsupported. Use only pure let bindings before term or move this work to the host."
+                ));
             };
             if names.len() > 1 || !modifiers.is_empty() {
                 return Err("expected a simple let binding".into());
@@ -262,29 +324,34 @@ impl<'a> Eval<'a> {
                     .map(|a| self.expr(a, scope))
                     .collect::<Result<Vec<_>, _>>()?;
                 if let Some(d) = self.module.functions.get(name) {
-                    return self.call(d, &values);
+                    return self.call(d, &values, None);
                 }
                 if let Some(import) = self.module.helpers.get(name) {
-                    return self.imported(import, &values);
+                    return self.imported(name, import, &values);
                 }
                 let id = self.module.primitives.get(name).ok_or_else(|| {
-                    format!(
-                        "unknown graphics function {name}, import the intended operation explicitly"
-                    )
+                    if name.ends_with('#') {
+                        format!("intrinsic {name} has no graphics binding. Use a supported graphics wrapper. For draw-wide values, compute on the host and bind the result.")
+                    } else {
+                        format!("unknown graphics function {name}. Import a compatible defn in the file that calls it.")
+                    }
                 })?;
                 if let ("Raster#", [clip, payload]) = (id.as_str(), values.as_slice()) {
                     let clip = clip.leaf()?;
                     return payload.map("payload", &mut |path, v| {
                         self.plan
                             .raster(clip, v, path)
-                            .map_err(|e| format!("{path}: {e}"))
+                            .map_err(|e| format!("{name} (Raster#) {path}: {e}"))
                     });
                 }
                 let leaves = values
                     .iter()
                     .map(Data::leaf)
                     .collect::<Result<Vec<_>, _>>()?;
-                self.plan.primitive(id, &leaves).map(Data::Leaf)
+                self.plan
+                    .primitive(id, &leaves)
+                    .map(Data::Leaf)
+                    .map_err(|e| format!("{name} ({id}): {e}"))
             }
             _ => Err(format!("unsupported graphics expression {e}")),
         }
@@ -302,6 +369,11 @@ pub(crate) fn check_module(path: &str, source: &str) -> Result<bool, String> {
     if !path.ends_with(".abv") || !source::uses_graphics(source) {
         return Ok(false);
     }
+    check_definitions(path, source).map_err(|e| format!("graphics check (unbound) {path}: {e}"))?;
+    Ok(true)
+}
+
+fn check_definitions(path: &str, source: &str) -> Result<(), String> {
     let module = Module::load(Path::new(path), source)?;
     for d in module.functions.values() {
         let mut plan = Plan::default();
@@ -316,7 +388,8 @@ pub(crate) fn check_module(path: &str, source: &str) -> Result<bool, String> {
             stack: vec![],
             budget: 8192,
         }
-        .call(d, &args)?;
+        .call(d, &args, None)
+        .map_err(|e| plan.diagnostic(e))?;
     }
-    Ok(true)
+    Ok(())
 }
