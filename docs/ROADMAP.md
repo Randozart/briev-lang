@@ -7,11 +7,13 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**Compiler `66f822226` · 28 December 2026.** GitHub listed no open issues or pull requests at review. The [qualification record](plans/2026-12-28-102025-reactor-qualification-record.md) covers the native reactor fixes, applications and device limitations. The [current wave](plans/2026-12-28-085350-semantic-transparency-wave.md) includes all 44 runtime checks. Generated LLVM matched the baseline in all 42 modules.
+
 **Guarded binding regressions pass locally.** All four previously ignored [regressions](../tests/guarded_lexical_bindings.rs) are active. Elaboration, checking and both LLVM paths now share a lexical scope mechanism. Durable declaration identity across passes remains H1. The [integration record](plans/2026-12-27-132331-guarded-bindings-and-parallel-qualification.md) tracks tests, application profiles, nightly failures and remaining experiments. Native stability remains open.
 
 | Evidence through this revision | Remaining limit |
 |---|---|
-| Full default workspace passed 5,839 tests with 24 skipped. AST opt-out passed 5,837 with 26 skipped. The 166-program debug and release O0/O2/O3 comparison was on `0b387f528`. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
+| Full default workspace passed 5,900 tests with 26 skipped. An earlier AST opt-out run passed 5,837 with 26 skipped. The 166-program debug and release O0/O2/O3 comparison was on `0b387f528`. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
 | `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) closed as completed on 27 December. GitHub then listed zero open issues and zero open PRs. Native truth tables passed in both modes and Chromium accepted all four application interactions. The rebuilt bundle passed with an inverted expectation as a negative control. Counted fallback still needs P1. |
 | `6734a0874` connected lifetime analysis to final HIR identities, bounded optional proof work and deferred resource summaries until needed. [Regression tests](../tests/allocation_lifetime.rs) cover pointer choice and repeated allocations. | Inconclusive proofs retain tracking. [Lifetime and resource plan](plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md) and [authority boundaries](architecture/hir-authority.md) describe the scope. Shared ownership and task evidence remain incomplete. |
 | The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. 73 of 77 sampled LLVM stacks included register-width harvesting. The [new application probe](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md) measured 19.0 GB parsed for 29.8 MB of LLVM. HTML matched and four browser interactions passed. The [fragment and helper fix](plans/2026-12-27-162533-width-fragment-evidence.md) reduced that to 59.1 MB with identical HTML and four browser checks. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
@@ -45,8 +47,7 @@ benchmark LLVM files were identical. The [qualification and ownership wave](plan
 now shares declaration IDs across roots, checks counter assignments against
 HIR identities and restricts return transfers to actual producer frames.
 The [worktree policy](../AGENTS.md#working-rules) protects the locked
-baseline. Keep AssemBLOCK on its promoted compiler until the new candidate
-qualifies on the current application revision.
+baseline. AssemBLOCK `404e198` passed its browser checks with this candidate. The promoted compiler pin remains unchanged.
 
 Next, prove that a leaf cannot observe or change the current
 region before eliding suspension. Extend declaration identity to individual transition reads and writes. Preserve which contract sides were written before
@@ -96,7 +97,7 @@ The [decision guide](architecture/hir-authority.md) records producers, bypasses 
 | ID | Status | Deliverable | Completion test |
 |---|---|---|---|
 | H1 | Partial | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
-| H2 | Partial | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
+| H2 | Partial · [direction and guard checks](../tests/hir_transition_graph_parity.rs) | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
 | H3 | Partial | Unified transitive effects | Direct calls, callbacks, opaque boundaries and cleanup reach the same summaries |
 | H4 | Partial | Ownership and lifetime evidence | Reclamation, escape diagnostics and task capture consume the same lifetime facts |
 | H5 | Partial | Logical access regions | Strided, nested, partially initialized, aliased and device regions retain their roots and extents |
@@ -195,11 +196,11 @@ The goal is to surpass C across the suite through general improvements. No bench
 
 | ID | Status | Qualification | Required evidence |
 |---|---|---|---|
-| V1 | Partial | Interpreter, native Linux and Windows | Same results, failures, cleanup and observable ordering in supported configurations |
-| V2 | Partial | Wasm, RBV and AssemBLOCK | Bundle validation and actual interaction alongside reduced regressions |
-| V3 | Open | Vulkan, CUDA and OpenCL | Forced device identification, output checks, residency transitions and real shapes |
+| V1 | Partial · six Linux reactor cases in both emission modes | Interpreter, native Linux and Windows | Same results, failures, cleanup and observable ordering in supported configurations |
+| V2 | Partial · AssemBLOCK `404e198` passed 58 browser checks and portrait Academy through Chapter 14 | Wasm, RBV and AssemBLOCK | Bundle validation and actual interaction alongside reduced regressions |
+| V3 | Partial · 12 of 13 local device tests passed, forced Vulkan blocked at initialization | Vulkan, CUDA and OpenCL | Forced device identification, output checks, residency transitions and real shapes |
 | V4 | Open | Embedded and hardware generation | Target ABI, resource and layout checks plus applicable hardware or toolchain evidence |
-| V5 | Open | [Rubedo](plans/2026-12-21-185649-rubedo-inference-qualification.md) | Pinned models, multi-prompt logits, tensor initialization, CPU, mixed and device paths, memory, first-token latency, sustained throughput and soak |
+| V5 | Partial · Rubedo `50d7cb3` passed six reference tests and matched 10,240 Escha QKV partials bit for bit | [Rubedo](plans/2026-12-21-185649-rubedo-inference-qualification.md) | Pinned models, multi-prompt logits, tensor initialization, CPU, mixed and device paths, memory, first-token latency, sustained throughput and soak |
 | V6 | Partial | Deterministic verification | Generated cases within contracts, replay, shrinking, bounded exploration, simulated time, scheduler integration and mutation controls |
 
 ## Research behind the work
