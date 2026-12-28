@@ -380,6 +380,8 @@ impl<'a> Builder<'a> {
             "call"
                 | "addr"
                 | "jmp"
+                | "jeq"
+                | "jne"
                 | "jz"
                 | "jnz"
                 | "jlt"

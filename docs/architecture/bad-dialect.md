@@ -171,7 +171,7 @@ tracking. Blank lines are inert. `//` comments (respecting string literals).
 
 `mov add sub mul div mod mulhi mulhiu and or xor shl shr sar not neg
 slt sltu zextb sextb zexth sexth load store ldb ldub ldh lduh stb sth loadoff storeoff cmp
-jmp jz jnz jlt jle jgt jge jlo jls jhi jhs call ret push pop push2
+jmp jz jnz jeq jne jlt jle jgt jge jlo jls jhi jhs call ret push pop push2
 pop2 nop syscall halt addr`
 
 ### Unpack a sample without naming a target
@@ -283,7 +283,7 @@ For RV64, `add r0, r1, 2047` fits the signed 12-bit field. At 2048 use
 `mov r2, 2048` followed by `add r0, r1, r2` with a free r2. In contrast,
 `sub r0, r1, 2048` fits because the encoded addition uses −2048.
 A `symbol` slot permits a label only in that position. For instance,
-`jz typo, 0, .done` fails even if the local label exists. See
+`jeq typo, 0, .done` fails even if the local label exists. See
 [SPEC §20.1](../../spec/SPEC.md) for all field definitions.
 
 For operands admitted by that signature:
@@ -298,7 +298,7 @@ For operands admitted by that signature:
   emits the reg form. Exhausting both scratches, or a float immediate
   with no float scratch, is a loud error.
 - A trailing **`"sym"`** field marks ops that take a label/symbol operand
-  (`jmp jz jnz call addr`). Everywhere else an unresolvable name is a loud
+  (`jmp jz jnz jeq jne call addr`). Everywhere else an unresolvable name is a loud
   error — `mov r0, msg` on x86 would load MEMORY, not the address; the
   compiler rejects it and points at `addr`.
 - `;` inside a template splits into separate emitted lines (riscv push/pop).
@@ -329,7 +329,16 @@ slots and ABI rules remain in force.
 
 `addr d, sym` is the portable address-of op (`leaq sym(%rip), %rdi` /
 `adr` / `la`). `cmp` has **no riscv64 row** — riscv has no flags; use the
-portable compare-and-branch ops `jz a, b, label` / `jnz a, b, label`.
+portable compare-and-branch ops `jeq a, b, label` / `jne a, b, label`.
+
+Use `jz r0, .empty` or `jnz r0, .ready` to test a register against
+zero. Both read one register and require no scratch. For example RV64
+emits `beq a0, zero, Lentry__empty` in `entry` and AArch64 uses `cbz`.
+For a pair of values write `jeq r0, r1, .same` or `jne r0, 7, .other`.
+Both forms evaluate their own condition. A false condition falls through.
+The former three-operand JZ and JNZ spellings are errors. Friendly aliases
+follow the same split between JumpIfZero and JumpIfEqual, and between
+JumpIfNotZero and JumpIfNotEqual.
 
 Offset access is a first-class op: `loadoff`/`storeoff d, base, imm`.
 Sub-width fields ride `ldb/ldub/ldh/lduh/stb/sth` via `.w8/.w16/.w32`

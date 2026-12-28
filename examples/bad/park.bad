@@ -5,7 +5,7 @@
 // Run:  brievc bad park.bad --run
 //
 // On display: friendly mnemonic aliases (default prelude — raw names
-// like mov/jz always work), universal ';' (a line is a sequence of
+// like mov/jeq always work), universal ';' (a line is a sequence of
 // instructions, anywhere), positional contracts (one group = post, two
 // groups = pre then post), comptime constants, struct layouts, local
 // labels, defns with per-target exceptions, portable named syscalls,
@@ -94,7 +94,7 @@ defn SumSales n
     x86_64 => Xor r1, r1        // same WYSIWYG idiom as the entry
     Move r3, n
 .loop:
-    JumpIfZero r3, 0, .done
+    JumpIfZero r3, .done
     Add r1, r1, r3; Subtract r3, r3, 1
     Jump .loop
 .done:

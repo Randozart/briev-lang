@@ -333,7 +333,7 @@ mod tests {
         let items = instrs(&prog, "f");
         assert_eq!(
             mnems(&items),
-            vec!["mov", "jnz", "jmp", "mov", "mov", "ret"]
+            vec!["mov", "jne", "jmp", "mov", "mov", "ret"]
         );
         assert_eq!(ops_of(items[1]), vec!["r5", "7", ".bf_0"]);
         assert_eq!(labels(&items), vec!["bf_0", "be_1"]);
@@ -412,7 +412,7 @@ mod tests {
         let src = "defn f(a: Int) { when a == 0 { a = 1; } else { a = 2; } }";
         let p = lower_ok(src);
         let items = instrs(&p, "f");
-        assert_eq!(mnems(&items), vec!["jnz", "mov", "jmp", "mov"]);
+        assert_eq!(mnems(&items), vec!["jne", "mov", "jmp", "mov"]);
         assert_eq!(labels(&items), vec!["whe_0", "whend_1"]);
     }
 

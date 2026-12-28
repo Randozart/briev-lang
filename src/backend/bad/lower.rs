@@ -1147,6 +1147,23 @@ impl<'a> Lowerer<'a> {
     /// Arity + sym-position checks for a core-op call.
     fn check_call_shape(&self, instr: &BadInstr) -> Result<(), String> {
         let arity = self.isa.arity(&instr.mnemonic).unwrap_or(0);
+        if let [lhs, rhs, label] = instr.operands.as_slice()
+            && let Some(compare) = self.isa.comparison(&instr.mnemonic)
+        {
+            let op = &instr.mnemonic;
+            let left = op_debug_name(lhs);
+            let dest = op_debug_name(label);
+            let replacement =
+                if matches!(rhs, BadOperand::Int(0)) && matches!(lhs, BadOperand::Name(_)) {
+                    format!("{op} {left}, {dest}")
+                } else {
+                    format!("{compare} {left}, {}, {dest}", op_debug_name(rhs))
+                };
+            return Err(format!(
+                "line {}: `{op}` now tests one register against zero - use `{replacement}`",
+                instr.span.line
+            ));
+        }
         if instr.operands.len() != arity {
             return Err(format!(
                 "core op `{}` takes {} operand(s), got {} at line {} - fix the call",

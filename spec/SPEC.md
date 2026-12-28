@@ -5985,9 +5985,9 @@ final SASS is `ptxas`-defined. No external optimizing adapter such as
 
 This section defines the intended language. The [delivery plan](../docs/plans/2026-12-28-102317-bad-portable-branches.md)
 tracks implementation. Use the [current ledger](../docs/architecture/bad-portability-ledger.md)
-for availability. In particular, today's three-operand `jz` and `jnz` mean
-equality and inequality. The new spellings and options below are design
-requirements until qualified.
+for availability. Integer equality uses three operands in `jeq` and
+`jne`. Register tests against zero use two operands in `jz` and `jnz`.
+These forms are implemented. Indexed bit tests remain proposed.
 
 **Observable behavior.** Each operation must specify operand roles and
 classes, legal widths, signed interpretation, overflow, faults, reads,
@@ -6014,8 +6014,9 @@ no prior flag producer. A label occupies only the final operand position.
 General comparisons accept a register or integer immediate on the right.
 Reject an invalid bit index without wrapping. During migration diagnose
 `jz r0, 7, L` with “use `jeq r0, 7, L`” and `jnz r0, 0, L` with
-“use `jnz r0, L`”. Migrate friendly zero aliases and equality aliases
-with their expansions. Retire the old arities without a compatibility mode.
+“use `jnz r0, L`”. The friendly aliases `JumpIfZero` and `JumpIfNotZero` take a
+register and a label. `JumpIfEqual` and `JumpIfNotEqual` take two values
+and a label. The old three-operand zero spellings are errors.
 Keep flag-based `cmp` separate and capability checked.
 
 **Values.** Three-operand `seq sne slt sltu sle sleu sgt sgtu sge sgeu`

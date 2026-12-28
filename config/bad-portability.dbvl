@@ -39,9 +39,11 @@ store: "category memory"; "contract Store one target-word value to the address i
 
 jmp: "category control"; "contract Unconditional control transfer to a named label or symbol; writes no register."; "flags none";
 
-jz: "category control"; "contract Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written."; "flags none";
+jz: "category control"; "contract Branch to the label if the register equals zero, otherwise fall through."; "flags no portable flag result";
+jnz: "category control"; "contract Branch to the label if the register differs from zero, otherwise fall through."; "flags no portable flag result";
+jeq: "category control"; "contract Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written."; "flags none";
 
-jnz: "category control"; "contract Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written."; "flags none";
+jne: "category control"; "contract Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written."; "flags none";
 
 cmp: "category control"; "contract Target flag-setting comparison; unavailable on riscv64. A following raw or target instruction owns the condition flags."; "flags target condition flags";
 

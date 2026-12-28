@@ -21,7 +21,7 @@ bootstrap bad Reset_Handler() [true] {
     mov r3, 0
     .p1:
     ldub r4, r1
-    jz r4, r3, .d1
+    jeq r4, r3, .d1
     store r4, r2
     add r1, r1, 1
     jmp .p1
@@ -39,7 +39,7 @@ kernel:
     mov r3, 0
     .p2:
     ldub r4, r1
-    jz r4, r3, .d2
+    jeq r4, r3, .d2
     store r4, r2
     add r1, r1, 1
     jmp .p2

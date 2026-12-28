@@ -1604,11 +1604,33 @@ mod appgrade_tests {
     }
 
     #[test]
+    fn equality_migration_keeps_both_inputs_and_zero_uses_no_scratch() {
+        for (old, fix) in [
+            ("jz r0, 7, L", "jeq r0, 7, L"),
+            ("jnz r0, 0, L", "jnz r0, L"),
+            ("jnz r0, r1, L", "jne r0, r1, L"),
+            ("JumpIfZero r0, 0, L", "jz r0, L"),
+        ] {
+            let src = format!("alias JumpIfZero = jz\nL:\n    {old}\n");
+            let err = generate(&src, "riscv64").unwrap_err();
+            assert!(err.contains(&format!("use `{fix}`")), "{err}");
+        }
+        let src = "L:\n    jz r10, L\n    jnz r11, L\n    ret\n";
+        let rv = lower_ok(src, "riscv64");
+        assert!(
+            rv.contains("beq t2, zero, L") && rv.contains("bne t3, zero, L"),
+            "{rv}"
+        );
+        assert!(!rv.contains("li "), "{rv}");
+        assert!(generate("L:\n    jeq r0, L\n", "x86_64").is_err());
+    }
+
+    #[test]
     fn riscv_branch_immediates_preserve_inputs_and_order() {
         // r8 is t0. The old immediate templates overwrote it before comparison.
         for (op, branch) in [
-            ("jz", "beq t0, t2"),
-            ("jnz", "bne t0, t2"),
+            ("jeq", "beq t0, t2"),
+            ("jne", "bne t0, t2"),
             ("jlt", "blt t0, t2"),
             ("jle", "ble t0, t2"),
             ("jgt", "bgt t0, t2"),
@@ -1636,7 +1658,7 @@ mod appgrade_tests {
             ("value", "t2", "t3"),
             ("r11", "t3", "t2"),
         ] {
-            let src = format!("alias value = r10\nl:\n    jz {input}, 0, l\n    ret\n");
+            let src = format!("alias value = r10\nl:\n    jeq {input}, 0, l\n    ret\n");
             let asm = lower_ok(&src, "riscv64");
             let expected = format!("li {scratch}, 0\nbeq {reg}, {scratch}, l");
             assert!(asm.contains(&expected), "{input}: {asm}");
@@ -1645,7 +1667,7 @@ mod appgrade_tests {
 
     #[test]
     fn branch_materialization_proves_only_a_fixed_frame() {
-        let src = "f: [frame: 0]\n    jz r10, 3, .done\n.done:\n    ret\n";
+        let src = "f: [frame: 0]\n    jeq r10, 3, .done\n.done:\n    ret\n";
         let asm = lower_ok(src, "riscv64");
         assert!(asm.contains("li t3, 3"), "{asm}");
         let preserve = src.replace("frame: 0", "r11 preserved");
@@ -1663,7 +1685,7 @@ mod appgrade_tests {
             "    ret\n.done:\n    mov r0, t2\n    ret",
             "    ret\n.done:\n    jmp read\nread:\n    mov r0, r10\n    ret",
         ] {
-            let src = format!("alias saved = r10\nf:\n    jz r0, 3, .done\n{tail}\n");
+            let src = format!("alias saved = r10\nf:\n    jeq r0, 3, .done\n{tail}\n");
             let asm = lower_ok(&src, "riscv64");
             assert!(asm.contains("li t3, 3\nbeq a0, t3"), "{asm}");
         }
@@ -1671,7 +1693,7 @@ mod appgrade_tests {
 
     #[test]
     fn scratch_liveness_reaches_loop_header_and_stops_at_overwrite() {
-        let src = "f:\n.loop:\n    add r0, r0, r10\n    jnz r0, 3, .loop\n    ret\n";
+        let src = "f:\n.loop:\n    add r0, r0, r10\n    jne r0, 3, .loop\n    ret\n";
         assert!(lower_ok(src, "riscv64").contains("li t3, 3"));
         let src = "f:\n    mul r0, r1, 5\n    mov r10, 4\n    add r0, r10, r11\n    ret\n";
         assert!(lower_ok(src, "riscv64").contains("li t2, 5"));
@@ -1683,7 +1705,7 @@ mod appgrade_tests {
             "    mov r0, r10\n    ret\n.done:\n    mov r0, r11\n    ret",
             "    ret\n.done:\n    jmp unknown",
         ] {
-            let src = format!("f:\n    jz r0, 3, .done\n{tail}\n");
+            let src = format!("f:\n    jeq r0, 3, .done\n{tail}\n");
             let error = generate(&src, "riscv64").unwrap_err();
             assert!(
                 error.contains("no free materialization")
@@ -2214,7 +2236,7 @@ mod phase_b_tests {
 
     #[test]
     fn local_labels_scope_and_resolve() {
-        let src = "foo:\n.loop:\n    jnz r0, 1, .loop\n    ret\n\nbar:\n.loop:\n    jnz \
+        let src = "foo:\n.loop:\n    jne r0, 1, .loop\n    ret\n\nbar:\n.loop:\n    jne \
                    r1, 1, .loop\n    ret\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("Lfoo__loop:"), "{}", x86);
@@ -2386,7 +2408,7 @@ mod phase_d_tests {
         // text must actually assemble — the dialect's hardware-verification
         // doctrine, degraded to a documented skip when clang is absent.
         let src = "section .text\nglobal _start\n_start:\n    mov r0, 1\n    \
-                   add r1, r0, r0\n    jz r1, r0, .done\n    mov r2, 99\n    \
+                   add r1, r0, r0\n    jeq r1, r0, .done\n    mov r2, 99\n    \
                    .done:\n    halt\n";
         let asm = generate(src, "thumbv7m-none-eabi").unwrap();
         assert!(asm.contains("ldr r0, =1"), "{asm}");
@@ -2461,7 +2483,7 @@ mod phase_d_tests {
 
     #[test]
     fn cross_target_branch_graph_is_identical() {
-        let src = "_start:\n    jz r0, 1, .exit\n    jmp .mid\n.mid:\n    jlt r1, 2, .exit\n    \
+        let src = "_start:\n    jeq r0, 1, .exit\n    jmp .mid\n.mid:\n    jlt r1, 2, .exit\n    \
                    ret\n.exit:\n    ret\n";
         let g1 = branch_graph(&generate(src, "x86_64").unwrap());
         let g2 = branch_graph(&generate(src, "aarch64").unwrap());
@@ -2714,7 +2736,7 @@ mod hygiene_tests {
     fn local_labels_inside_defns_are_hygienic_across_calls() {
         // ChargeGuest-style defn invoked twice — the same .full label
         // must materialize twice without collision.
-        let src = "defn twice x\n.loop:\n    sub x, x, 1\n    jnz x, 1, .loop\n\n\
+        let src = "defn twice x\n.loop:\n    sub x, x, 1\n    jne x, 1, .loop\n\n\
                    _start:\n    twice r3\n    twice r4\n    ret\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("Ltwice__1__loop:"), "{}", x86);
@@ -2763,7 +2785,7 @@ mod alias_tests {
 
     #[test]
     fn user_alias_overrides_the_sheet() {
-        let src = "alias Jump = jz
+        let src = "alias Jump = jeq
 
 _start:
     Jump r0, r1, .done
@@ -2771,7 +2793,7 @@ _start:
     jmp .done
 ";
         let asm = lower_ok(src, "x86_64");
-        // Jump = jz: compare-and-branch (3 operands) wins over jmp;
+        // Jump = jeq: compare-and-branch (3 operands) wins over jmp;
         // line breaks in the output join with "; " in the assertion.
         let joined = asm.replace('\n', "; ");
         assert!(

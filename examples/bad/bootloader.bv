@@ -36,7 +36,7 @@ core: [r2 valid]
     mov r3, 0
     .loop:
     ldub r1, r4
-    jz r1, r3, .done
+    jeq r1, r3, .done
     mov r0, r1
     call putc
     add r4, r4, 1

@@ -1,3 +1,10 @@
+## 2026-12-28 — BAD equality mnemonics obscured the second input
+
+Three-operand JZ and JNZ meant equality and inequality even for nonzero
+right inputs. The [branch migration](docs/plans/2026-12-28-182310-bad-equality-branches.md)
+separates JEQ and JNE from register tests against zero and diagnoses old
+calls with replacement source.
+
 ## 2026-12-28 — BAD emitted unencodable immediates and misplaced symbols
 
 `add r0, r1, 2048` produced an illegal RV64 addi. A symbolic branch target

@@ -14,7 +14,7 @@
 memcpy: [frame: 0] [r0 valid]
     mov r3, r0
 .loop:
-    jz r2, 0, .done
+    jz r2, .done
     ldb r5, r1
     stb r5, r0
     add r0, r0, 1
@@ -29,7 +29,7 @@ memcpy: [frame: 0] [r0 valid]
 memset: [frame: 0] [r0 valid]
     mov r3, r0
 .loop:
-    jz r2, 0, .done
+    jz r2, .done
     stb r1, r0
     add r0, r0, 1
     sub r2, r2, 1
@@ -43,7 +43,7 @@ strlen: [frame: 0]
     mov r1, r0
 .loop:
     ldb r2, r0
-    jz r2, 0, .done
+    jz r2, .done
     add r0, r0, 1
     jmp .loop
 .done:
@@ -57,8 +57,8 @@ strcmp: [frame: 0]
     ldb r2, r0
     ldb r3, r1
     sub r4, r2, r3
-    jnz r4, 0, .done
-    jz r2, 0, .done
+    jnz r4, .done
+    jz r2, .done
     add r0, r0, 1
     add r1, r1, 1
     jmp .loop

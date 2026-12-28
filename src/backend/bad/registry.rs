@@ -164,6 +164,7 @@ pub struct OpRoles {
 
 #[derive(Debug, Clone)]
 pub struct BadIsaOp {
+    pub comparison: Option<String>,
     pub arity: usize,
     pub lowerings: Vec<BadIsaLowering>,
     /// Rows marked `"sym"` take a label/symbol operand — unresolvable
@@ -202,8 +203,11 @@ impl BadIsa {
             };
             let (lowerings, sym, roles, clobbers) = parse_isa_row(&db, &key);
             ops.insert(
-                key,
+                key.clone(),
                 BadIsaOp {
+                    comparison: db
+                        .field_string(&key, 1)
+                        .and_then(|s| s.strip_prefix("compare ").map(str::to_owned)),
                     arity,
                     lowerings,
                     sym,
@@ -228,6 +232,11 @@ impl BadIsa {
     /// Whether the op is a core ISA mnemonic at all (vs a defn call or typo).
     pub fn is_core(&self, op: &str) -> bool {
         self.ops.contains_key(op)
+    }
+
+    /// The two-value counterpart of a zero predicate, for migration diagnostics.
+    pub fn comparison(&self, op: &str) -> Option<&str> {
+        self.ops.get(op)?.comparison.as_deref()
     }
 
     pub fn arity(&self, op: &str) -> Option<usize> {
@@ -1052,8 +1061,11 @@ mod tests {
         // store value, addr — no defs, both uses
         assert!(defs("store").is_empty());
         assert_eq!(uses("store"), vec![0, 1]);
-        // jz a, b, label — two uses (the label is neither)
-        assert_eq!(uses("jz"), vec![0, 1]);
+        // jeq a, b, label — two uses (the label is neither)
+        for op in ["jz", "jnz"] {
+            assert_eq!(uses(op), vec![0]);
+            assert_eq!(uses(isa.comparison(op).unwrap()), vec![0, 1]);
+        }
         // inb port, dst — use[0], def[1] (a non-leading destination)
         assert_eq!(defs("inb"), vec![1]);
         assert_eq!(uses("inb"), vec![0]);

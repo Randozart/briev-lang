@@ -23,7 +23,7 @@ _start:
     mov r1, 66
 .loop:
     ldub r2, r0
-    jz r2, r1, .done
+    jeq r2, r1, .done
     store r2, r0
     add r0, r0, 1
     jmp .loop

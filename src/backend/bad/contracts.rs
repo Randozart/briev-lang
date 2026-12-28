@@ -486,7 +486,19 @@ fn frame_error(bound: i64, ctx: &Ctx, reason: &str) -> String {
 fn portable_branch(instr: &BadInstr) -> bool {
     matches!(
         instr.mnemonic.as_str(),
-        "jmp" | "jz" | "jnz" | "jlt" | "jle" | "jgt" | "jge" | "jlo" | "jls" | "jhi" | "jhs"
+        "jmp"
+            | "jeq"
+            | "jne"
+            | "jz"
+            | "jnz"
+            | "jlt"
+            | "jle"
+            | "jgt"
+            | "jge"
+            | "jlo"
+            | "jls"
+            | "jhi"
+            | "jhs"
     ) && matches!(instr.operands.last(), Some(BadOperand::Name(label)) if label.starts_with('.'))
 }
 

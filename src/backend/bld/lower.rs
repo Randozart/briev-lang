@@ -2153,8 +2153,8 @@ impl<'a> BldLowerer<'a> {
             return self.cond_const(Lowered::truthy(k), target, when_true);
         }
         let br = match (when_true, v.class == VClass::Float) {
-            (true, false) => "jnz",
-            (false, false) => "jz",
+            (true, false) => "jne",
+            (false, false) => "jeq",
             (true, true) => "fjnz",
             (false, true) => "fjz",
         };
@@ -2816,8 +2816,8 @@ fn count_name(items: &[BadBodyItem], name: &str) -> usize {
 
 fn branch_op(op: BinaryOpKind, when_true: bool, is_float: bool) -> Option<&'static str> {
     let (i, f) = match op {
-        BinaryOpKind::Eq => ("jz", "fjz"),
-        BinaryOpKind::Neq => ("jnz", "fjnz"),
+        BinaryOpKind::Eq => ("jeq", "fjz"),
+        BinaryOpKind::Neq => ("jne", "fjnz"),
         BinaryOpKind::Lt => ("jlt", "fjlt"),
         BinaryOpKind::Gt => ("jgt", "fjgt"),
         BinaryOpKind::Le => ("jle", "fjle"),
@@ -2834,8 +2834,8 @@ fn branch_op(op: BinaryOpKind, when_true: bool, is_float: bool) -> Option<&'stat
 
 fn dual(br: &str) -> Option<&'static str> {
     match br {
-        "jz" => Some("jnz"),
-        "jnz" => Some("jz"),
+        "jeq" => Some("jne"),
+        "jne" => Some("jeq"),
         "jlt" => Some("jge"),
         "jge" => Some("jlt"),
         "jle" => Some("jgt"),

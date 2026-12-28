@@ -81,14 +81,17 @@ load: "2"; "thumb:[g base] ldr $1, [$2]"; "x86_64:[g base] movq ($2), $1"; "aarc
 store: "2"; "thumb:[g/word32 base/word32] str $1, [$2]|-"; "x86_64:[g/int base/int] movq $1, ($2)|-"; "aarch64:[g/int base/int] str $1, [$2]|-"; "riscv64:[g/int base/int] sd $1, 0($2)|-"; "ptx:[g/int base/int] st.global.u64 [$2], $1|-"; "roles u1,u2";
 
 // ── Control flow ─────────────────────────────────────────────────────
-// Branches are compare-and-branch (3 operands) so they port to riscv64,
+// Branches test one register or compare two values directly on riscv64,
 // which has no flags. RV64 takes registers only. Use the shared materializer
 // so a temporary never overwrites the value being compared (r8 maps to t0).
 jmp: "1"; "thumb:[symbol] b $1"; "x86_64:[symbol] jmp $1"; "aarch64:[symbol] b $1"; "riscv64:[symbol] j $1"; "sym"; "ptx:[symbol] bra $1"; "roles jump";
-jz: "3"; "thumb:[g g/mod32 symbol] cmp $1, $2; beq $3"; "x86_64:[g g/s32 symbol] cmpq $2, $1; je $3"; "aarch64:[g g/add12 symbol] cmp $1, $2; b.eq $3"; "riscv64:[g/int g/int symbol] beq $1, $2, $3|-"; "sym"; "ptx:[g g/int symbol] setp.eq.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
-jnz: "3"; "thumb:[g g/mod32 symbol] cmp $1, $2; bne $3"; "x86_64:[g g/s32 symbol] cmpq $2, $1; jne $3"; "aarch64:[g g/add12 symbol] cmp $1, $2; b.ne $3"; "riscv64:[g/int g/int symbol] bne $1, $2, $3|-"; "sym"; "ptx:[g g/int symbol] setp.ne.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+// Zero predicates carry the replacement mnemonic for retired three-slot syntax.
+jz: "2"; "compare jeq"; "thumb:[g symbol] cmp $1, #0; beq $2"; "x86_64:[g symbol] testq $1, $1; je $2"; "aarch64:[g symbol] cbz $1, $2"; "riscv64:[g symbol] beq $1, zero, $2"; "sym"; "ptx:[g symbol] setp.eq.s64 %p1, $1, 0; @%p1 bra $2"; "roles u1 branch";
+jnz: "2"; "compare jne"; "thumb:[g symbol] cmp $1, #0; bne $2"; "x86_64:[g symbol] testq $1, $1; jne $2"; "aarch64:[g symbol] cbnz $1, $2"; "riscv64:[g symbol] bne $1, zero, $2"; "sym"; "ptx:[g symbol] setp.ne.s64 %p1, $1, 0; @%p1 bra $2"; "roles u1 branch";
+jeq: "3"; "thumb:[g g/mod32 symbol] cmp $1, $2; beq $3"; "x86_64:[g g/s32 symbol] cmpq $2, $1; je $3"; "aarch64:[g g/add12 symbol] cmp $1, $2; b.eq $3"; "riscv64:[g/int g/int symbol] beq $1, $2, $3|-"; "sym"; "ptx:[g g/int symbol] setp.eq.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
+jne: "3"; "thumb:[g g/mod32 symbol] cmp $1, $2; bne $3"; "x86_64:[g g/s32 symbol] cmpq $2, $1; jne $3"; "aarch64:[g g/add12 symbol] cmp $1, $2; b.ne $3"; "riscv64:[g/int g/int symbol] bne $1, $2, $3|-"; "sym"; "ptx:[g g/int symbol] setp.ne.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2 branch";
 // cmp is flag-based; riscv64 has no flags, so it has NO riscv64 row —
-// using cmp under a riscv64 target is a loud capability error. Use jz/jnz.
+// using cmp under a riscv64 target is a loud capability error. Use jeq/jne.
 cmp: "2"; "thumb:[g g/mod32] cmp $1, $2"; "x86_64:[g g/s32] cmpq $2, $1"; "aarch64:[g g/add12] cmp $1, $2"; "roles u1,u2";
 call: "1"; "thumb:[symbol] bl $1"; "x86_64:[symbol] call $1"; "aarch64:[symbol] bl $1"; "riscv64:[symbol] call $1"; "sym"; "roles call";
 ret: "0"; "thumb:[] bx lr"; "x86_64:[] ret"; "aarch64:[] ret"; "riscv64:[] ret"; "ptx:[] ret;"; "roles return";

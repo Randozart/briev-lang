@@ -6,7 +6,7 @@ _start:
     mov r1, 0x300000
     mov r2, 64
 .loop:
-    jz r2, 0, .done
+    jz r2, .done
     load r3, r1
     store r3, r0
     add r0, r0, 1

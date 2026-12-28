@@ -21,7 +21,7 @@ bootstrap bad Reset_Handler() [true] {
     mov r3, 0
     .loop:
     ldub r4, r1
-    jz r4, r3, .done
+    jeq r4, r3, .done
     store r4, r2
     add r1, r1, 1
     jmp .loop

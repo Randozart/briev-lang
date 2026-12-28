@@ -223,6 +223,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `int` | system | 1 | `x86_64` | u1 | none | x86 BIOS software interrupt with immediate vector; other targets have no row and fail loudly. | target-defined |
 | `invlpg` | system | 1 | `x86_64` | u1 | none | x86_64-only invalidate the TLB entry for the memory operand address. | target-defined |
 | `itof` | conversion | 2 | `x86_64`, `aarch64`, `riscv64` | d1, u2 | none | Convert a signed target-word integer to IEEE-754 double in an FP register. | none |
+| `jeq` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written. | none |
 | `jge` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is greater than or equal to rhs. | none |
 | `jgt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is greater than rhs. | none |
 | `jhi` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Unsigned compare-and-branch when lhs is higher than rhs. | none |
@@ -232,8 +233,9 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `jls` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Unsigned compare-and-branch when lhs is lower than or equal to rhs. | none |
 | `jlt` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Signed compare-and-branch when lhs is less than rhs. | none |
 | `jmp` | control | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | jump, sym | none | Unconditional control transfer to a named label or symbol; writes no register. | none |
-| `jnz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written. | none |
-| `jz` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written. | none |
+| `jne` | control | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, branch, sym | none | Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written. | none |
+| `jnz` | control | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, branch, sym | none | Branch to the label if the register differs from zero, otherwise fall through. | no portable flag result |
+| `jz` | control | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, branch, sym | none | Branch to the label if the register equals zero, otherwise fall through. | no portable flag result |
 | `ldb` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one byte at address and sign-extend it to target word width into destination. | none |
 | `ldh` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one target-order 16-bit halfword and sign-extend it to target word width. | none |
 | `ldub` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one byte at address and zero-extend it to target word width into destination. | none |
@@ -396,6 +398,11 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `itof` | `x86_64` | `fp g/int` | independent | `cvtsi2sdq $2, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `itof` | `aarch64` | `fp g/int` | independent | `scvtf $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `itof` | `riscv64` | `fp g/int` | independent | `fcvt.d.l $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jeq` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jeq` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jeq` | `riscv64` | `g/int g/int symbol` | independent | `beq $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jeq` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; beq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jeq` | `ptx` | `g g/int symbol` | independent | `setp.eq.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jge` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jge` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.ge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jge` | `riscv64` | `g/int g/int symbol` | independent | `bge $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
@@ -441,16 +448,21 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `jmp` | `riscv64` | `symbol` | independent | `j $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `jmp` | `thumb` | `symbol` | independent | `b $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `jmp` | `ptx` | `symbol` | independent | `bra $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `jnz` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jnz` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jnz` | `riscv64` | `g/int g/int symbol` | independent | `bne $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jnz` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jnz` | `ptx` | `g g/int symbol` | independent | `setp.ne.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `riscv64` | `g/int g/int symbol` | independent | `beq $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jz` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; beq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `ptx` | `g g/int symbol` | independent | `setp.eq.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jne` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jne` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jne` | `riscv64` | `g/int g/int symbol` | independent | `bne $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jne` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jne` | `ptx` | `g g/int symbol` | independent | `setp.ne.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jnz` | `x86_64` | `g symbol` | independent | `testq $1, $1; jne $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jnz` | `aarch64` | `g symbol` | independent | `cbnz $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jnz` | `riscv64` | `g symbol` | independent | `bne $1, zero, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jnz` | `thumb` | `g symbol` | independent | `cmp $1, #0; bne $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jnz` | `ptx` | `g symbol` | independent | `setp.ne.s64 %p1, $1, 0; @%p1 bra $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jz` | `x86_64` | `g symbol` | independent | `testq $1, $1; je $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jz` | `aarch64` | `g symbol` | independent | `cbz $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jz` | `riscv64` | `g symbol` | independent | `beq $1, zero, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jz` | `thumb` | `g symbol` | independent | `cmp $1, #0; beq $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jz` | `ptx` | `g symbol` | independent | `setp.eq.s64 %p1, $1, 0; @%p1 bra $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `ldb` | `x86_64` | `g base` | independent | `movsbq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `ldb` | `aarch64` | `g base` | independent | `ldrsb $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `ldb` | `riscv64` | `g base` | independent | `lb $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
