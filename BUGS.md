@@ -8,6 +8,34 @@ remains unknown. Removing or swapping any of the four declaration uses in
 a counted update defeats the loop fact. These were HIR defects. The tests
 do not establish a native miscompile. See the [plan](docs/plans/2026-12-28-104630-hir-alias-provenance.md).
 
+## 2026-12-28 — BAD immediate expansion lost live register values
+
+The RV64 branch correction protected the compared input. A later read
+could still see the constant instead of its original value. Saving 42 in
+r10, comparing r0 against 3 and returning r10 on fall-through produced 3.
+Expanded control-flow liveness now excludes such registers. Constants
+passed through defn parameters also participate in immediate selection.
+RV64 remainder and narrow stores previously used fixed temporaries that
+could alias a dividend or address. Their immediate forms now use the same
+selection mechanism. See the [scope and tests](docs/plans/2026-12-28-112803-bad-scratch-liveness.md).
+
+## 2026-12-28 — RV64 comparison destroyed its own input
+
+With seven in r8, the old three-operand `jz r8, 0, done` took the
+branch. All ten integer comparison templates loaded the immediate into
+t0, which also holds r8. The assembler accepted a comparison of t0 with
+itself. The shared materializer now uses t2 or t3, avoiding the input
+including physical names and aliases. The symbolic allocator previously
+allowed both configured temporaries as homes despite the documented
+reservation. It now excludes them from homes and spill reloads on all
+configured targets. Raw register code must still respect those clobbers.
+
+The [portability plan](docs/plans/2026-12-28-102317-bad-portable-branches.md)
+tracks the remaining fixed-register audit, raw liveness and immediate
+validation. In particular AArch64 `jz r0, 99999, done` can still emit an
+unencodable compare, and the branch symbol permission can admit an
+unknown name in a value position.
+
 ## 2026-12-28 — Folded reactor changed observable iteration counts
 
 With a runtime seed of four, `[i > 0]` and `i = i - 1` printed nothing.

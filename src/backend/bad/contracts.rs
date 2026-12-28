@@ -241,6 +241,38 @@ fn writes(instr: &BadInstr, reg: &str, ctx: &Ctx) -> bool {
         })
 }
 
+// A local comparison can materialize an integer through a plain register
+// move without a stack adjustment. This proves no register preservation.
+// Check both candidates because alias overlap can force the second one.
+fn stack_free_branch_load(instr: &BadInstr, ctx: &Ctx) -> bool {
+    if !portable_branch(instr)
+        || !matches!(
+            instr.operands.as_slice(),
+            [BadOperand::Name(_), BadOperand::Int(_), BadOperand::Name(_)]
+        )
+        || ctx.aliases.contains_key("mov")
+    {
+        return false;
+    }
+    let Some(mov) = ctx.isa.lookup("mov", ctx.family) else {
+        return false;
+    };
+    if mov.select(true).form == super::registry::LoweringForm::Materialize {
+        return false;
+    }
+    [
+        ctx.regs.scratch_int(ctx.family),
+        ctx.regs.scratch_int2(ctx.family),
+    ]
+    .into_iter()
+    .all(|candidate| {
+        candidate.is_some_and(|name| {
+            !ctx.aliases.contains_key(name)
+                && ctx.regs.property(name, ctx.family) == Some(RegProp::Caller)
+        })
+    })
+}
+
 fn check_instruction(instr: &BadInstr, ctx: &Ctx) -> Result<(), String> {
     let op = instr.mnemonic.as_str();
     if ctx.aliases.contains_key(op) || ctx.isa.arity(op) != Some(instr.operands.len()) {
@@ -260,6 +292,7 @@ fn check_instruction(instr: &BadInstr, ctx: &Ctx) -> Result<(), String> {
             .operands
             .iter()
             .any(|operand| matches!(operand, BadOperand::Int(_) | BadOperand::Float(_)))
+        && !stack_free_branch_load(instr, ctx)
     {
         return Err(format!(
             "implicit operand materialization at line {} is unproven",

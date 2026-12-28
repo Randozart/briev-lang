@@ -240,9 +240,16 @@ per-target `"target:reg-form|imm-form"` fields:
   error — `mov r0, msg` on x86 would load MEMORY, not the address; the
   compiler rejects it and points at `addr`.
 - `;` inside a template splits into separate emitted lines (riscv push/pop).
-- Templates may name physical registers directly (x86 `div` clobbers
-  `%rax`/`%rdx`; riscv branch-imm borrows `t0`) — the row author's
-  contract, disclosed here.
+- Templates may name physical registers directly. For example, x86 `div`
+  clobbers `%rax` and `%rdx`. The row author must disclose fixed clobbers.
+- RV64 integer branches compare registers. An immediate uses the shared
+  materializer. Comparing `r8` (`t0`) with three prefers `r10` (`t2`).
+  If either path reads `r10` before replacing it, the comparison needs
+  `r11` (`t3`) instead. If both are needed, load the constant explicitly
+  into another free register. Register-only comparisons use neither
+  temporary. A local comparison with a direct scratch load can retain
+  a fixed zero-frame proof. This grants no preservation proof across
+  control flow.
 
 `addr d, sym` is the portable address-of op (`leaq sym(%rip), %rdi` /
 `adr` / `la`). `cmp` has **no riscv64 row** — riscv has no flags; use the
@@ -297,7 +304,8 @@ Key contract rules:
   verified `.bad` → IR lowering exists.
 - **Portable allocator window.** The assembly+ allocator uses the portable
   `r0`–`r15` and `f0`–`f15` rows that exist on the target, excluding return
-  registers `r0`/`f0`, reserved ABI parameters and declared clobbers, and
+  registers `r0`/`f0`, reserved ABI parameters, declared clobbers and both
+  configured integer materialization registers. The allocator
   reserves up to two spill scratches per class from the callee-saved tail. It
   does not automatically select target-only architectural registers.
 
@@ -468,9 +476,8 @@ properties (`caller` / `callee` / `ro`):
   yet; use a `raw <target>` block or a width template ref.
 - `scratch_int` / `scratch_int2` name the caller-saved registers used to
   materialize immediates for `|-` rows (`%r11`/`%r10`, `x10`/`x11`,
-  `t2`/`t3`, `r12`/`r3`). They are disclosed clobbers: raw code must not
-  keep a live value there across such an instruction; the symbolic
-  allocator reserves them.
+  `t2`/`t3`, `r12`/`r3`). The symbolic allocator reserves them. Explicit
+  code can use them subject to liveness and the calling convention.
 - The `imm` row holds each target's immediate prefix (`$` / `#` / empty);
   the `comment` row its GAS comment prefix.
 
@@ -489,9 +496,21 @@ div:  "3"; …; "roles d1,u2,u3"; "clobbers r0, r1, r2";
 
 - **`roles dN`/`uN`** (1-based) — operand N is a destination (`d`) or a
   read (`u`). The allocator builds liveness and spill decisions from
-  these. `"roles"` with no indices marks a no-virtual op (e.g. `ret`) as
-  known; a symbolic use of an op with **no** roles row is a loud error
-  (raw code in physical registers still works).
+  these. A no-operand instruction still needs an effects declaration.
+- **Control flow** defaults to the next instruction. A `branch` follows
+  both the final operand and fall-through, a `jump` only its destination,
+  a `call` its target and continuation. A `return` ends the path.
+  An `opaque` operation, a selected raw block or an unresolved transfer
+  conservatively needs both temporaries. The ledger exposes `roles.flow`.
+- **Scratch selection** follows the expanded program, including hygienic
+  local labels and loops. A read before a full overwrite on any reachable
+  successor rules out that register. A partial write cannot prove the whole
+  value dead. The compiler considers only the two configured registers
+  and never introduces a spill here. They remain caller-saved. A callee
+  can overwrite them even when a caller reads them after returning.
+  This analysis covers shared immediate expansion, including RV64 remainder
+  and byte/halfword stores on RV64, AArch64 and Thumb. Fixed registers in
+  other target templates still require separate auditing.
 - **`clobbers r0, r1`** — physical registers a template writes besides
   its operand destinations (portable names). The allocator keeps live
   values and spill scratches out of them. Templates that name physical

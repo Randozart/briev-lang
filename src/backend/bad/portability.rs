@@ -93,6 +93,7 @@ pub struct RolesInfo {
     pub defs: Vec<usize>,
     pub uses: Vec<usize>,
     pub unary_int: bool,
+    pub flow: &'static str,
 }
 
 /// One emitted-template pair for a specific operation and target.
@@ -644,6 +645,7 @@ fn build_op_info(
         defs: r.defs.iter().map(|idx| idx + 1).collect(),
         uses: r.uses.iter().map(|idx| idx + 1).collect(),
         unary_int: r.unary_int,
+        flow: r.flow.label(),
     });
     let roles_text = roles_text(op);
     OpInfo {
@@ -863,6 +865,9 @@ fn roles_text(op: &BadIsaOp) -> String {
     if let Some(roles) = &op.roles {
         parts.extend(roles.defs.iter().map(|i| format!("d{}", i + 1)));
         parts.extend(roles.uses.iter().map(|i| format!("u{}", i + 1)));
+        if roles.flow != super::registry::Flow::Next {
+            parts.push(roles.flow.label().to_string());
+        }
         if roles.unary_int {
             parts.push("unary-int".to_string());
         }
@@ -1133,6 +1138,7 @@ fn render_addressing(out: &mut String, _ledger: &PortabilityLedger) {
          - Float pool: portable `f0`–`f15` rows that exist on the target.\n\
          - `r0` and `f0` are excluded as return registers; parameters reserved by the recipe \
          and registers named in an operation's `clobbers` are excluded.\n\
+         - Configured integer materialization registers are excluded from homes and spill scratches.\n\
          - Up to two spill scratches per class are reserved from the callee-saved tail.\n\
          - When a class runs out of registers, values spill to frame slots; a requirement that \
          needs a scratch but leaves none is a compile error.\n\

@@ -14,6 +14,8 @@
 //
 // To undo: delete this module with the rest of src/backend/bad/.
 
+mod liveness;
+
 use super::comptime;
 use super::contracts;
 use super::registry::{BadIsa, BadRegisters, LoweringForm};
@@ -81,6 +83,8 @@ pub struct Lowerer<'a> {
     /// happens during substitution (&self path), so the map is a RefCell;
     /// the pool block is appended after pass 2.
     float_pool: std::cell::RefCell<FloatPool>,
+    graph: Option<liveness::Graph>,
+    scratch_live: Vec<u8>,
     out: String,
     errors: Vec<String>,
     trace: bool,
@@ -144,6 +148,8 @@ impl<'a> Lowerer<'a> {
             visited: std::collections::HashSet::new(),
             emit_items: Vec::new(),
             float_pool: std::cell::RefCell::new(FloatPool::default()),
+            graph: None,
+            scratch_live: Vec::new(),
             out: String::new(),
             errors: Vec::new(),
             trace: false,
@@ -233,6 +239,16 @@ impl<'a> Lowerer<'a> {
         // acknowledged with `^`/`^^`/`^^^`. Recorded, never silent; they
         // do not block emission.
         self.collect_notices(&emit_items);
+        // Reuse expansion and label hygiene for analysis. No template or
+        // synthetic load is emitted until the successor masks are known.
+        self.graph = Some(liveness::Graph::default());
+        self.emit_pass(&emit_items);
+        if !self.errors.is_empty() {
+            return Err(self.errors.join("\n"));
+        }
+        self.scratch_live = self.graph.take().unwrap().solve();
+        self.defn_calls.clear();
+        self.current_label = None;
         self.emit_pass(&emit_items);
 
         self.flush_float_pool();
@@ -399,6 +415,10 @@ impl<'a> Lowerer<'a> {
     /// its code — the aarch64/thumb uart_init blocks open with sections).
     fn emit_raw_block(&mut self, b: &BadRawBlock) {
         if !self.family.starts_with(&b.target) {
+            return;
+        }
+        if let Some(graph) = &mut self.graph {
+            graph.opaque();
             return;
         }
         let Some(name) = &b.name else {
@@ -930,7 +950,7 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             })
             .collect();
-        self.push_line(&format!("{}:", self.canonical_label(&l.name)));
+        self.emit_symbol(&self.canonical_label(&l.name));
         let ctx = contracts::Ctx {
             regs: self.regs,
             isa: self.isa,
@@ -954,7 +974,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 BadBodyItem::Local(local) => {
-                    self.push_line(&self.local_label_name(&l.name, &local.name));
+                    self.emit_symbol(&format!("L{}__{}", l.name, local.name));
                 }
                 BadBodyItem::Site(site) => {
                     if let Err(e) = self.emit_site(site) {
@@ -1011,11 +1031,13 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// Local label `.name` inside global label `parent` → unique symbol.
-    /// The same mapping applies at REFERENCE sites (sym operands starting
-    /// with `.` inside the same parent), so `.loop` and `jnz .loop` meet.
-    fn local_label_name(&self, parent: &str, name: &str) -> String {
-        format!("L{parent}__{name}:")
+    /// Definitions and references share the scoped symbol on both passes.
+    fn emit_symbol(&mut self, symbol: &str) {
+        if let Some(graph) = &mut self.graph {
+            graph.label(symbol);
+        } else {
+            self.push_line(&format!("{symbol}:"));
+        }
     }
 
     /// The `Arg d, n` routine — uniform across targets, driven entirely
@@ -1161,65 +1183,40 @@ impl<'a> Lowerer<'a> {
     ) -> bool {
         match op {
             BadOperand::Int(_) | BadOperand::Float(_) => true,
-            BadOperand::Name(name) => {
-                self.consts.contains_key(name) || matches!(env.get(name), Some(Bound::Imm(_)))
-            }
+            BadOperand::Name(name) => match env.get(name).or_else(|| self.param_env.get(name)) {
+                Some(Bound::Imm(_)) => true,
+                Some(Bound::Token(token)) => self.consts.contains_key(token),
+                None => self.consts.contains_key(name),
+            },
             BadOperand::Expr(e) => self.eval_operand_expr(e, env, instr).is_ok(),
         }
     }
 
-    /// Would materializing into `scratch` clobber a register operand?
-    fn scratch_conflicts(
+    /// Reserve all inputs and outputs, including aliases. A synthetic
+    /// register must also survive parameter and alias substitution intact.
+    fn scratch_candidates(
         &self,
-        scratch: &str,
         instr: &BadInstr,
         env: &HashMap<String, Bound>,
-    ) -> bool {
-        let Some(token) = self.resolve_register(scratch) else {
-            return false;
-        };
-        for op in &instr.operands {
-            let BadOperand::Name(name) = op else { continue };
-            if let Some(Bound::Token(t)) = env.get(name) {
-                if self.resolve_register(t) == Some(token) {
-                    return true;
-                }
-            }
-            if self.resolve_register(name) == Some(token) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn pick_scratch(
-        &mut self,
-        instr: &BadInstr,
-        env: &HashMap<String, Bound>,
-        used: &[String],
-    ) -> Result<String, String> {
-        let mut candidates = Vec::new();
-        if let Some(s) = self.regs.scratch_int(&self.family) {
-            candidates.push(s);
-        }
-        if let Some(s) = self.regs.scratch_int2(&self.family) {
-            candidates.push(s);
-        }
-        for cand in candidates {
-            if used.iter().any(|u| u == cand) {
-                continue;
-            }
-            if self.scratch_conflicts(cand, instr, env) {
-                continue;
-            }
-            return Ok(cand.to_string());
-        }
-        Err(format!(
-            "`{}` (line {}) has immediate operand(s) with no free materialization \
-             scratch on `{}` - free one of the scratch registers or load the value \
-             into a register yourself",
-            instr.mnemonic, instr.span.line, self.family
-        ))
+        live: u8,
+    ) -> Vec<String> {
+        let blocked = instr
+            .operands
+            .iter()
+            .fold(live, |mask, op| mask | self.scratch_mask(op, env, false));
+        self.scratches()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, name)| {
+                let name = name?;
+                (blocked & (1 << i) == 0
+                    && !env.contains_key(name)
+                    && !self.param_env.contains_key(name)
+                    && !self.aliases.contains_key(name)
+                    && !self.consts.contains_key(name))
+                .then(|| name.to_owned())
+            })
+            .collect()
     }
 
     /// Replace every immediate operand with a scratch register holding it.
@@ -1241,7 +1238,11 @@ impl<'a> Lowerer<'a> {
         if indices.is_empty() {
             return Ok(());
         }
-        let mut used: Vec<String> = Vec::new();
+        let live = self
+            .scratch_live
+            .pop()
+            .ok_or("missing scratch liveness for expanded operation")?;
+        let mut available = self.scratch_candidates(instr, env, live).into_iter();
         for idx in indices {
             let op = instr.operands[idx].clone();
             if matches!(op, BadOperand::Float(_)) {
@@ -1251,8 +1252,10 @@ impl<'a> Lowerer<'a> {
                     instr.mnemonic, instr.span.line, self.family
                 ));
             }
-            let scratch = self.pick_scratch(instr, env, &used)?;
-            used.push(scratch.clone());
+            let scratch = available.next().ok_or_else(|| format!(
+                "`{}` (line {}) has immediate operand(s) with no free materialization scratch on `{}` ({} live, occupied or unavailable) - free a scratch or load the value into a register yourself",
+                instr.mnemonic, instr.span.line, self.family, self.scratches().into_iter().flatten().collect::<Vec<_>>().join(", ")
+            ))?;
             if self.trace {
                 eprintln!(
                     "trace: `{}` (line {}) immediate #{} materialized in `{}`",
@@ -1339,6 +1342,9 @@ impl<'a> Lowerer<'a> {
             .iter()
             .any(|op| self.operand_is_immediate(op, env, instr));
         let selection = lowering.select(has_imm);
+        if self.graph.is_some() {
+            return self.record_step(instr, env, selection.form == LoweringForm::Materialize);
+        }
         if selection.form == LoweringForm::Materialize {
             // Predictable ceremony: materialize each immediate through
             // the configured caller-saved scratch, then use the reg form.
@@ -1484,7 +1490,7 @@ impl<'a> Lowerer<'a> {
                 }
                 BadBodyItem::Local(local) => {
                     let s = self.local_scope.clone().unwrap_or_default();
-                    self.push_line(&format!("{}__{}:", s, local.name));
+                    self.emit_symbol(&format!("{}__{}", s, local.name));
                 }
                 BadBodyItem::Site(site) => {
                     self.emit_site_in_defn(site, env, depth)?;
@@ -1548,6 +1554,10 @@ impl<'a> Lowerer<'a> {
     /// resolved through the env/register table with boundary replacement
     /// inside composite operand text.
     fn emit_raw_instr(&mut self, instr: &BadInstr, env: &HashMap<String, Bound>) {
+        if let Some(graph) = &mut self.graph {
+            graph.opaque();
+            return;
+        }
         // Raw bodies are target-owned, but friendly mnemonics still
         // canonicalize (the sheet is active grammar, not decoration).
         let mnemonic = self.canonical_mnemonic(&instr.mnemonic);
@@ -1974,6 +1984,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn push_line(&mut self, line: &str) {
+        if self.graph.is_some() {
+            return;
+        }
         self.out.push_str(line);
         self.out.push('\n');
     }

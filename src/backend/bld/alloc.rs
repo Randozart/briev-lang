@@ -27,7 +27,8 @@
 // 4. POOLS — allocatable registers come from the registry (r0-r15/f0-f15
 //    that resolve on the family) minus the ABI argument registers, the
 //    return registers (r0/f0), and every register an op's `clobbers` row
-//    names. Two scratch registers per class are reserved up front for
+//    names. Materialization registers cannot hold values or spill reloads.
+//    Two scratch registers per class are reserved up front for
 //    spill reload/stores. Callee-saved registers are push/pop-saved in
 //    the prologue and restored in the epilogue — C-ABI callers own those
 //    registers.
@@ -485,11 +486,15 @@ impl Pools {
         // ABI argument registers are usable as temporaries unless a
         // parameter actually lives there (`reserved`). Call walls force
         // live values to callee-saved/spill across calls.
+        // Immediate expansion runs after allocation. A value live across
+        // the instruction need not be one of its visible operands.
+        let materialization = [regs.scratch_int(family), regs.scratch_int2(family)];
         let mut int_pool: Vec<String> = (0..=15)
             .map(|i| format!("r{i}"))
             .filter(|r| {
                 regs.resolve(r, family).is_some()
                     && r != "r0"
+                    && !materialization.contains(&Some(r.as_str()))
                     && !reserved.contains(r)
                     && !clobbers.contains(r)
             })
@@ -933,6 +938,23 @@ mod tests {
             .chain(p.scratch_int.iter())
             .chain(p.scratch_float.iter())
             .collect()
+    }
+
+    #[test]
+    fn materialization_registers_are_neither_homes_nor_spill_scratches() {
+        let regs = BadRegisters::load();
+        for family in ["riscv64", "aarch64", "thumb", "x86_64"] {
+            let pools = Pools::load(&regs, family, &[], &Default::default());
+            let primary = regs.scratch_int(family).unwrap();
+            let secondary = regs.scratch_int2(family).unwrap();
+            let available = all(&pools);
+            assert!(
+                available
+                    .iter()
+                    .all(|r| r.as_str() != primary && r.as_str() != secondary),
+                "{family}: {available:?}"
+            );
+        }
     }
 
     #[test]
