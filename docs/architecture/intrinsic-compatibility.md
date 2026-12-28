@@ -76,13 +76,46 @@ inputs and intermediate overflow or underflow, including squared lengths.
 No bitwise parity or matching NaN handling is promised.
 
 [Native](../../examples/geometry/native.bv) and [browser](../../examples/geometry/browser.rbv)
-run the [same eleven checks](../../examples/geometry/spatial.bv). Zero means
+run the [same fifteen checks](../../examples/geometry/spatial.bv). Zero means
 success. The [shader](../../examples/geometry/surface.abv) is a separate
 WebGL2 example. Bind clip and a per vertex and b per draw. For constant
 a = (0.3, 0.4, 0) and b = (0, 1, 0), expect RGB near (77, 8, 0) on an
 eight-bit target. This checks a combined expression, not device-wide parity.
 
-## Remaining rollout
+## Lighting conformance
+
+[illumination](../../examples/geometry/lighting.bv) with ambient 0.25
+reduces to 0.625 + 0.375 × cosine. Host checks 11–15 and the
+[shared draw](../../examples/geometry/shared.abv) use independent references.
+
+| Input cosine | Expected intensity | Host check |
+|---|---|---|
+| 0.5 | 0.8125 | 11 |
+| −1 | 0.25 | 12 |
+| 0 | 0.625 | 13 |
+| 1 | 1 | 14 |
+| 4/5 from normal (3,4,0) and light (0,1,0) | 0.925 | 15 |
+
+The first four host results must be exact binary fractions. For the oblique
+host case and all floating-point shader samples, allow absolute error 0.000002
+(about 17 Float32 spacings at one). This fixture budget allows rounding in
+normalisation, dot and lighting on well-conditioned unit-scale inputs.
+It excludes NaN and infinity. It gives no general bound for arbitrary
+vectors, devices or interpolation. Compare each backend to the same reference.
+
+A separate triangle tests evaluation order. At pixel centre (8.5, 8.5)
+in a 16×16 viewport, the base has weight 15/32 and the apex 17/32.
+Using (17,0,0) at both base vertices and (0,15,0) at the apex produces
+equal x and y after interpolation. Normalising then gives a y component
+of 1/√2. Normalising only at the vertices gives 17/32 instead.
+
+On 28 December 2026 both SwiftShader and an RTX 3060 through ANGLE Vulkan
+returned 0.5 for the separate lighting and surface probes. Their eight-bit
+red channels were 128 and 127 respectively. The midpoint 127.5 has two
+equally near integers. Use [float readback](graphics-pipeline.md#lighting-conformance)
+to distinguish arithmetic errors from output conversion.
+
+## Rollout
 
 1. Establish contracts for vector and matrix arithmetic, dot and cross products,
    length, normalisation and reflection. Prefer library definitions where existing
@@ -97,11 +130,10 @@ eight-bit target. This checks a combined expression, not device-wide parity.
    trace helper calls through imports and identify the requested profile.
    WebGL2 checks live interpolation requirements after evaluation. Other
    dialects and compute backends still need their own compatibility checks.
-4. Exercise one lighting helper on native CPU, browser WASM and an actual GPU.
-   Compare exact results where required and use justified tolerances elsewhere.
-   Include a rejected shape and a forbidden transfer. Test the draw separately.
-   For silicon or electronics interpretations, verify the corresponding timing
-   or physical constraints instead of assuming numerical parity.
+4. The lighting fixture covers native CPU, browser WASM and WebGL2.
+   [Graphics plan tests](../../tests/graphics_plan.rs) reject mismatched
+   shapes and unsupported screen-linear interpolation. Silicon timing and
+   electronics constraints remain separate verification obligations.
 
 Ars Mutandi's camera, picking and chamber lighting provide a first application.
 Only share calculations whose contracts survive the move. A visible change in

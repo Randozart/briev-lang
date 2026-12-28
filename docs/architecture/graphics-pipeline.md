@@ -437,3 +437,22 @@ illustrates transitive restrictions on reusable functions.
 [WGSL interpolation](https://www.w3.org/TR/WGSL/#interpolation) and
 [GLSL variable rules](https://github.com/KhronosGroup/GLSL/blob/main/chapters/variables.adoc)
 motivate explicit checks of interpolation and provoking-vertex conventions.
+
+## Lighting conformance
+
+Run from the repository root with a release compiler, native linker,
+browser WASM toolchain and Playwright Chromium. These modes also require
+WebGL2 renderer identification and `EXT_color_buffer_float`.
+
+```sh
+node tests/graphics_webgl.mjs target/release/brievc software
+node tests/graphics_webgl.mjs target/release/brievc hardware
+```
+
+Both modes run the native executable, check the offline browser page for
+WASM success and sample the generated draw into an RGBA32F framebuffer.
+See the [reference values](intrinsic-compatibility.md#lighting-conformance).
+Software mode requires SwiftShader. Hardware mode requests ANGLE Vulkan
+and fails on software fallback or an unrecognised renderer. Record the
+printed device name alongside the results. Omitting the mode retains the
+original SwiftShader draw checks without the additional host requirements.

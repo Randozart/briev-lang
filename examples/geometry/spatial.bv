@@ -32,5 +32,12 @@ defn spatial_checks() -> Int {
     when !near(transform(compose(shift, rotate), p), vec3(1.0, 1.0, 1.0)) { term 9; };
     when !near(transform(compose(rotate, shift), p), vec3(0.0, 2.0, 1.0)) { term 10; };
     when illumination(0.5, 0.25) != 0.8125 { term 11; };
+    // Same inputs as the shared WebGL draw. Exact binary fractions first.
+    when illumination(dot(z, scale(z, -1.0)), 0.25) != 0.25 { term 12; };
+    when illumination(dot(z, x), 0.25) != 0.625 { term 13; };
+    when illumination(dot(z, z), 0.25) != 1.0 { term 14; };
+    // A positive bounded check also rejects NaN.
+    let oblique = illumination(dot(normalize(v), y), 0.25);
+    when !(oblique >= 0.924998 && oblique <= 0.925002) { term 15; };
     term 0;
 };
