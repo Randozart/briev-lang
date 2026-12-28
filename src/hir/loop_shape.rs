@@ -63,7 +63,7 @@ pub fn build_loop_shapes(
         if bp.var != inc.var {
             continue;
         }
-        let Some(txn) = txns.get(&node.name) else {
+        let Some(txn) = txns.get(&node.name).filter(|t| t.id == node.callable) else {
             continue;
         };
         shapes.insert(
@@ -91,7 +91,7 @@ pub fn program_convergence(
             && !graph
                 .nodes
                 .iter()
-                .any(|n| n.name == t.name && n.bounded_pre.is_some() && n.increments.is_some())
+                .any(|n| n.callable == t.id && n.bounded_pre.is_some() && n.increments.is_some())
     });
     if has_persistent_txn {
         return ProgramConvergence {
@@ -100,11 +100,11 @@ pub fn program_convergence(
         };
     }
     let mut counter_ge_bounds: Vec<(String, BoundExpr)> = Vec::new();
-    for (name, t) in &txns {
+    for t in txns.values() {
         if !t.is_reactive {
             continue;
         }
-        let Some(node) = graph.nodes.iter().find(|n| n.name == *name) else {
+        let Some(node) = graph.nodes.iter().find(|n| n.callable == t.id) else {
             continue;
         };
         let (Some(bp), Some(inc)) = (&node.bounded_pre, &node.increments) else {

@@ -6,7 +6,7 @@
 //! `IncrementInfo` value types so consumers cannot drift.
 
 use super::expr::{HirExpr, HirExprKind, HirLiteral};
-use super::ids::NodeId;
+use super::ids::{DefId, NodeId};
 use super::program::{HirCallable, HirCallableKind, HirProgram};
 use super::stmt::{HirStmt, HirStmtKind};
 use crate::analysis::transition_graph::{BoundedPre, ConvergeDirection, IncrementInfo};
@@ -15,6 +15,7 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub struct HirReactorNode {
+    pub callable: DefId,
     pub name: String,
     pub is_reactive: bool,
     pub precondition: HirExpr,
@@ -96,6 +97,7 @@ fn build_node(txn: &HirCallable, state_fields: &HashSet<String>) -> HirReactorNo
     let write_set = extract_write_set(&simplified_body, state_fields);
     let lexicographic_vars = detect_lexicographic_ranking(&precondition, &simplified_body);
     HirReactorNode {
+        callable: txn.id,
         name: txn.name.clone(),
         is_reactive: txn.is_reactive,
         precondition,
@@ -602,8 +604,25 @@ pub fn simplify_body(body: &[HirStmt]) -> Vec<HirStmt> {
     current
 }
 
+// 2026-12-28: the guard sees the entry scope. Once a top-level let
+// shadows a binding, its updates cannot witness progress in that scope.
+// Keep the original body for liveness and emission.
+fn outer_updates(body: &[HirStmt]) -> impl Iterator<Item = &HirStmt> {
+    let mut locals = HashSet::new();
+    body.iter().filter(move |stmt| match &stmt.kind {
+        HirStmtKind::Let { name, names, .. } => {
+            locals.insert(name.as_str());
+            locals.extend(names.iter().map(String::as_str));
+            false
+        }
+        HirStmtKind::Assign(lhs, _) => matches!(&lhs.kind,
+            HirExprKind::Identifier(name) if !locals.contains(name.as_str())),
+        _ => false,
+    })
+}
+
 fn detect_increments(body: &[HirStmt]) -> Option<IncrementInfo> {
-    for stmt in body {
+    for stmt in outer_updates(body) {
         let HirStmtKind::Assign(lhs, expr) = &stmt.kind else {
             continue;
         };
@@ -655,8 +674,8 @@ fn self_increment_of(name: &str, expr: &HirExpr) -> Option<IncrementInfo> {
     })
 }
 
-/// `x = (x + K1) - K2` (net positive) or `x = (x + K1) - K2` with K2 absent
-/// (single-step). Mirrors the AST detector's nested-shape arm.
+/// `x = (x + K1) - K2` (net positive) requires two proven constants.
+/// Mirrors the AST detector's nested-shape arm.
 fn net_increment_of(name: &str, expr: &HirExpr) -> Option<IncrementInfo> {
     let HirExprKind::Binary {
         op: BinaryOpKind::Sub,
@@ -677,28 +696,15 @@ fn net_increment_of(name: &str, expr: &HirExpr) -> Option<IncrementInfo> {
     if !matches!(&lhs2.kind, HirExprKind::Identifier(v) if *v == name) {
         return None;
     }
-    let r1 = lit_int(rhs2);
-    let r2 = lit_int(rhs);
-    if let (Some(r1_val), Some(r2_val)) = (r1, r2) {
-        let net = r1_val - r2_val;
-        if net > 0 {
-            return Some(IncrementInfo {
-                var: name.to_string(),
-                delta: net,
-            });
-        }
-    }
-    if r1.map_or(false, |v| v >= 1) && r2.is_none() {
-        return Some(IncrementInfo {
-            var: name.to_string(),
-            delta: 1,
-        });
-    }
-    None
+    let delta = lit_int(rhs2)?.checked_sub(lit_int(rhs)?)?;
+    (delta > 0).then(|| IncrementInfo {
+        var: name.into(),
+        delta,
+    })
 }
 
 fn detect_popcount_decay(body: &[HirStmt]) -> Option<IncrementInfo> {
-    for stmt in body {
+    for stmt in outer_updates(body) {
         let HirStmtKind::Assign(lhs, expr) = &stmt.kind else {
             continue;
         };
@@ -746,7 +752,7 @@ fn popcount_of(name: &str, expr: &HirExpr) -> Option<IncrementInfo> {
 
 fn detect_all_increments(body: &[HirStmt]) -> Vec<IncrementInfo> {
     let mut results = Vec::new();
-    for stmt in body {
+    for stmt in outer_updates(body) {
         let HirStmtKind::Assign(lhs, expr) = &stmt.kind else {
             continue;
         };
@@ -766,7 +772,7 @@ fn detect_lexicographic_ranking(pre: &HirExpr, body: &[HirStmt]) -> Vec<String> 
     if vars.len() < 2 {
         return Vec::new();
     }
-    let decremented: HashSet<String> = body.iter().filter_map(decrement_name).collect();
+    let decremented: HashSet<String> = outer_updates(body).filter_map(decrement_name).collect();
     vars.retain(|v| decremented.contains(v));
     if vars.len() < 2 { Vec::new() } else { vars }
 }

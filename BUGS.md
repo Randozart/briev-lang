@@ -1,3 +1,17 @@
+## 2026-12-28 — Forwarded writes and shadowed progress
+
+The [HIR effect tests](src/hir/fact_layer.rs) reproduced a stale range
+after an argument passed through two helpers in different positions.
+Callee parameter numbers were copied into the caller's summary. Writes
+now follow each call's substitutions, preserving an unaffected sibling.
+
+The previous counter fix defeated a late loop fact while the earlier
+transition graph still predicted natural exit for a local increment.
+Both graph producers now exclude shadowed updates from progress and
+require a known positive net step for nested subtraction. These were
+incorrect analysis results. No specific emitted miscompilation was
+demonstrated. See the [batch record](docs/plans/2026-12-28-073614-proof-driven-native-batch.md).
+
 ## 2026-12-27 — AssemBLOCK 512-instruction browser timeout on 10d98d4cb
 
 Reproduced and corrected in the compiler. On AssemBLOCK `ed4fc43`, the unmodified Chromium smoke suite

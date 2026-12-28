@@ -1,6 +1,6 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 27 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
+**Current delivery status and priorities · 28 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
 Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
@@ -20,6 +20,14 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Next batch
 
+[28 December integration](plans/2026-12-28-073614-proof-driven-native-batch.md)
+starts at `9907e8edb`, with no open GitHub issues or PRs at review.
+H1–H3 now carry callable identity into reactor nodes, refuse shadowed
+progress earlier, and translate parameter writes through direct calls.
+The independent checks remain necessary for conditional flow, opaque
+storage and aliases. The remaining assignments below are open unless
+supported by dated evidence.
+
 [Reusable ownership evidence and worktree lifecycle](plans/2026-12-27-215124-reusable-evidence-and-worktree-lifecycle.md)
 records the [HIR lifetime solver](architecture/hir-authority.md#allocation-lifetime-certificates)
 and its differential checks. Across three provisional application comparisons,
@@ -33,8 +41,7 @@ baseline. Keep AssemBLOCK on its promoted compiler until the new candidate
 qualifies on the current application revision.
 
 Next, prove that a leaf cannot observe or change the current
-region before eliding suspension. Carry resolved declaration IDs into
-transition analysis. Preserve which contract sides were written before
+region before eliding suspension. Extend declaration identity to individual transition reads and writes. Preserve which contract sides were written before
 enabling asymmetric delimiters across parsing, formatting and verification.
 Keep proof replay revision-bound.
 

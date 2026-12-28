@@ -578,8 +578,10 @@ fn vars_match(a: &Expr, b: &Expr) -> bool {
 fn simplify_stmt(stmt: &Statement) -> Statement {
     match stmt {
         Statement::Assign(lhs, expr) => Statement::Assign(lhs.clone(), simplify_expr(expr)),
-        Statement::Let { name, expr, .. } => Statement::Let {
-            names: vec![],
+        Statement::Let {
+            name, names, expr, ..
+        } => Statement::Let {
+            names: names.clone(),
             name: name.clone(),
             ty: None,
             expr: expr.as_ref().map(|e| simplify_expr(e)),
@@ -614,8 +616,24 @@ fn get_int(e: &Expr) -> Option<i64> {
     }
 }
 
+// 2026-12-28: the guard sees the entry scope. Once a top-level let
+// shadows a binding, its updates cannot witness progress in that scope.
+// Keep the original body for liveness and emission.
+fn outer_updates(body: &[Statement]) -> impl Iterator<Item = &Statement> {
+    let mut locals = HashSet::new();
+    body.iter().filter(move |stmt| match stmt {
+        Statement::Let { name, names, .. } => {
+            locals.insert(name.as_str());
+            locals.extend(names.iter().map(String::as_str));
+            false
+        }
+        Statement::Assign(Expr::Identifier(name), _) => !locals.contains(name.as_str()),
+        _ => false,
+    })
+}
+
 fn detect_increments(body: &[Statement]) -> Option<IncrementInfo> {
-    for stmt in body {
+    for stmt in outer_updates(body) {
         if let Statement::Assign(lhs, expr) = stmt {
             let Some(name) = lhs.as_var_name() else {
                 continue;
@@ -654,21 +672,13 @@ fn detect_increments(body: &[Statement]) -> Option<IncrementInfo> {
                 if let Expr::BinaryOp(BinaryOpKind::Add, lhs, rhs2) = inner.as_ref() {
                     let is_self_add = matches!(lhs.as_ref(), Expr::Identifier(v) if *v == name);
                     if is_self_add {
-                        let r1 = get_int(rhs2);
-                        let r2 = get_int(rhs);
-                        if let (Some(r1_val), Some(r2_val)) = (r1, r2) {
-                            let net = r1_val - r2_val;
-                            if net > 0 {
-                                return Some(IncrementInfo {
-                                    var: name.to_string(),
-                                    delta: net,
-                                });
-                            }
-                        }
-                        if r1.map_or(false, |v| v >= 1) && r2.is_none() {
+                        let net = get_int(rhs2)
+                            .zip(get_int(rhs))
+                            .and_then(|(a, b)| a.checked_sub(b));
+                        if let Some(delta) = net.filter(|n| *n > 0) {
                             return Some(IncrementInfo {
                                 var: name.to_string(),
-                                delta: 1,
+                                delta,
                             });
                         }
                     }
@@ -680,7 +690,7 @@ fn detect_increments(body: &[Statement]) -> Option<IncrementInfo> {
 }
 
 fn detect_popcount_decay(body: &[Statement]) -> Option<IncrementInfo> {
-    for stmt in body {
+    for stmt in outer_updates(body) {
         if let Statement::Assign(lhs, expr) = stmt {
             let name = match lhs {
                 Expr::Identifier(n) => n.clone(),
@@ -729,7 +739,7 @@ fn detect_popcount_decay(body: &[Statement]) -> Option<IncrementInfo> {
 /// ops = ops+1 (the actual bounded counter).
 fn detect_all_increments(body: &[Statement]) -> Vec<IncrementInfo> {
     let mut results = Vec::new();
-    for stmt in body {
+    for stmt in outer_updates(body) {
         if let Statement::Assign(lhs, expr) = stmt {
             let Some(name) = lhs.as_var_name() else {
                 continue;
@@ -806,8 +816,7 @@ fn detect_lexicographic_ranking(pre: &Expr, body: &[Statement]) -> Vec<String> {
         return Vec::new();
     }
 
-    let decremented: HashSet<String> = body
-        .iter()
+    let decremented: HashSet<String> = outer_updates(body)
         .filter_map(|stmt| {
             if let Statement::Assign(lhs, expr) = stmt {
                 let name = match lhs {

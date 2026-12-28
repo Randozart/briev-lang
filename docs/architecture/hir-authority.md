@@ -273,3 +273,25 @@ writes also contribute defeat terms. This check covers the current
 top-level increment recognizer. Extending it to other control flow requires
 corresponding identity evidence. Transition analysis still uses names and
 the check alone does not establish progress on every path.
+
+### Call substitutions and transition identity · 28 December 2026
+
+A parameter write in a direct callee belongs to that callee's parameter
+list. During local effect collection the analyzer records distinct argument
+storage lists for each resolved target. At the fixed point it translates
+each parameter write through every list, including recursive permutations.
+Parameter and global roots retain their declaration identity. Missing slots,
+computed expressions and locals without a storage proof yield an unknown
+write. An unknown write prevents precise argument preservation. Reads retain
+their existing conservative provenance for LLVM attribute decisions.
+This summarizes potential effects. It does not change parameter passing.
+
+Each HIR reactor node carries its callable ID. Convergence joins on this
+identity and the shape builder checks it before using the named transaction.
+The AST and HIR progress scans preserve statement order and exclude direct
+assignments after a local declaration of the same name, including the
+individual names of destructuring declarations. Both require checked
+constant subtraction before attributing a positive net step to a nested
+addition and subtraction. The independent assignment-version check remains
+in the fact layer. A candidate step alone does not establish termination,
+absence of interference or permission to replace a reactive loop.

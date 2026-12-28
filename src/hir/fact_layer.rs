@@ -811,7 +811,9 @@ struct LocalEffect {
     observable: bool,
     may_escape: bool,
     unknown_effect_sites: BTreeSet<NodeId>,
-    callees: BTreeSet<DefId>,
+    // 2026-12-28: effects on parameters are relative to the declaring
+    // callable. Preserve each distinct substitution, including self calls.
+    callees: BTreeMap<DefId, BTreeSet<Vec<MemoryAccess>>>,
 }
 
 impl Default for LocalEffect {
@@ -822,7 +824,7 @@ impl Default for LocalEffect {
             observable: false,
             may_escape: false,
             unknown_effect_sites: BTreeSet::new(),
-            callees: BTreeSet::new(),
+            callees: BTreeMap::new(),
         }
     }
 }
@@ -2014,7 +2016,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         for arg in args {
             self.visit_expr(arg);
         }
-        self.resolve_call(node, callee);
+        self.resolve_call(node, callee, args);
         match self.layer.calls.get(&node).copied() {
             Some(CallTarget::Unknown) => self.escape_arguments(args),
             Some(CallTarget::Callable(target)) => self.apply_callee_effects(target, args),
@@ -2290,7 +2292,21 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         }
     }
 
-    fn resolve_call(&mut self, call: NodeId, callee: &str) {
+    fn argument_storage(&self, arg: &HirExpr) -> MemoryAccess {
+        let HirExprKind::Identifier(name) = &arg.kind else {
+            return MemoryAccess::Unknown;
+        };
+        if let Some(HirValueKey::Param { callable, index }) = self.state.lookup(name) {
+            return MemoryAccess::Param { callable, index };
+        }
+        // A local may alias an incoming argument. Without a storage proof
+        // we cannot turn its write into a private, non-escaping effect.
+        self.lookup_global_declaration(name)
+            .map(|declaration| MemoryAccess::Global { declaration })
+            .unwrap_or(MemoryAccess::Unknown)
+    }
+
+    fn resolve_call(&mut self, call: NodeId, callee: &str, args: &[HirExpr]) {
         // Only an unshadowed spelling that the backend will lower as a
         // direct user call may inherit one callee summary.  Intrinsics,
         // constructors, foreign/asm names and local/param/global values are
@@ -2303,7 +2319,15 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 if callables.len() == 1 {
                     let target = callables[0];
                     self.layer.calls.insert(call, CallTarget::Callable(target));
-                    self.state.effect.callees.insert(target);
+                    if self.effects.is_none() {
+                        let actuals = args.iter().map(|arg| self.argument_storage(arg)).collect();
+                        self.state
+                            .effect
+                            .callees
+                            .entry(target)
+                            .or_default()
+                            .insert(actuals);
+                    }
                     return;
                 }
             }
@@ -2825,19 +2849,38 @@ fn merged_with_callees(
     summaries: &BTreeMap<DefId, EffectSummary>,
 ) -> EffectSummary {
     let mut merged = summaries.get(&id).cloned().unwrap_or_default();
-    for callee in &effect.callees {
-        merge_callee_summary(&mut merged, summaries.get(callee));
+    for (callee, sites) in &effect.callees {
+        merge_callee_summary(&mut merged, *callee, sites, summaries.get(callee));
     }
     merged
 }
 
-fn merge_callee_summary(merged: &mut EffectSummary, callee: Option<&EffectSummary>) {
+fn merge_callee_summary(
+    merged: &mut EffectSummary,
+    target: DefId,
+    sites: &BTreeSet<Vec<MemoryAccess>>,
+    callee: Option<&EffectSummary>,
+) {
     let Some(callee) = callee else {
         merged.unknown_effect_sites.insert(NodeId(0));
         return;
     };
     merged.reads.extend(callee.reads.iter().cloned());
-    merged.writes.extend(callee.writes.iter().cloned());
+    for write in &callee.writes {
+        let MemoryAccess::Param { callable, index } = write else {
+            merged.writes.insert(write.clone());
+            continue;
+        };
+        if *callable != target {
+            merged.writes.insert(MemoryAccess::Unknown);
+            continue;
+        }
+        merged.writes.extend(sites.iter().map(|args| {
+            args.get(*index as usize)
+                .cloned()
+                .unwrap_or(MemoryAccess::Unknown)
+        }));
+    }
     merged.observable |= callee.observable;
     merged.may_escape |= callee.may_escape;
     merged
@@ -2854,7 +2897,7 @@ fn insert_effect_records(
         let key = FactKey::Effects { callable: *id };
         let premises = effect
             .callees
-            .iter()
+            .keys()
             .map(|callee| {
                 FactPremise::Fact(FactId::new(
                     FactKey::Effects { callable: *callee },
@@ -2897,7 +2940,10 @@ fn build_loop_domain(program: &HirProgram, layer: &mut HirFactLayer) {
         let Some(callable) = unique_loop_callable(&callables_by_name, &node.name) else {
             continue;
         };
-        if !matches!(callable.kind, HirCallableKind::Transaction) || !node.is_reactive {
+        if callable.id != node.callable
+            || !matches!(callable.kind, HirCallableKind::Transaction)
+            || !node.is_reactive
+        {
             continue;
         }
         let status = build_loop_status(
@@ -3755,6 +3801,106 @@ mod tests {
             FactStatus::Defeated(terms)
                 if terms.contains(&DefeatTerm::AddressEscape(x_key.clone()))
         ));
+    }
+
+    #[test]
+    fn forwarded_parameter_writes_follow_actuals_through_calls() {
+        let program = lower(
+            "defn bump(p: Int) -> Int { p = p + 1; term p; };
+             defn relay(a: Int, b: Int) -> Int { term bump(b); };
+             defn outer(x: Int, y: Int) -> Int { term relay(y, x); };
+             defn caller() -> Int {
+                 let left: Int = 1; let right: Int = 2;
+                 term outer(left, right);
+             };",
+        );
+        let view = FactView::new(&program);
+        let left = let_key(&program, "caller", 0, 0);
+        let right = let_key(&program, "caller", 1, 0);
+        assert!(
+            matches!(view.range_at_current(&left), FactStatus::Defeated(terms)
+            if terms.contains(&DefeatTerm::AddressEscape(left.clone())))
+        );
+        assert!(view.range_at_current(&right).is_proven());
+        for (name, index) in [("bump", 0), ("relay", 1), ("outer", 0)] {
+            let callable = callable_id(&program, name);
+            let FactStatus::Proven(record) = view.effects_for_callable(callable) else {
+                panic!("missing effects for {name}");
+            };
+            assert_eq!(
+                record.value().unwrap().writes,
+                BTreeSet::from([MemoryAccess::Param { callable, index }]),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn convergence_requires_the_increment_to_reach_the_guard_binding() {
+        for (body, expected) in [
+            ("count = count + 1;", true),
+            ("let count: Int = 0; count = count + 1;", false),
+            ("let other: Int = 0; count = count + 1;", true),
+            ("count = (count + 1) - step;", false),
+            ("count = (count + 3) - 2;", true),
+        ] {
+            let src = format!(
+                "let step: Int = 1; let count: Int = 0; node tick [count < 8][true] {{ {body} term; }};"
+            );
+            let items = crate::parser::Parser::new(crate::lexer::tokenize(&src).unwrap(), &src)
+                .parse_program()
+                .unwrap();
+            let ast = crate::analysis::transition_graph::ReactorTransitionGraph::build(
+                &items,
+                &None,
+                &[],
+            );
+            assert_eq!(ast.nodes[0].bounded_pre.is_some(), expected, "{body}");
+            let program = crate::hir::lower_program(&items);
+            let graph = HirReactorTransitionGraph::build(&program, None, &[]);
+            assert_eq!(graph.nodes.len(), 1);
+            let convergence = crate::hir::loop_shape::program_convergence(&program, &graph, false);
+            assert_eq!(convergence.has_natural_exit, expected, "{body}");
+            assert_eq!(
+                build_loop_shapes(&program, &graph, 1).contains_key("tick"),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn forwarded_writes_union_repeated_calls_and_recursive_permutations() {
+        let program = lower(
+            "let shared: Int = 0;
+             defn bump(p: Int) -> Int { p = p + 1; term p; };
+             defn both(a: Int, b: Int) -> Int { let n: Int = bump(b); term bump(a); };
+             defn rotate(a: Int, b: Int) -> Int { a = 1; term rotate(b, a); };
+             defn save() -> Int { term bump(shared); };
+             defn opaque(a: Int) -> Int { term bump(a + 1); };",
+        );
+        let view = FactView::new(&program);
+        let writes = |name| {
+            let FactStatus::Proven(record) = view.effects_for_callable(callable_id(&program, name))
+            else {
+                panic!("missing effects for {name}");
+            };
+            record.value().unwrap().writes.clone()
+        };
+        for name in ["both", "rotate"] {
+            let callable = callable_id(&program, name);
+            assert_eq!(
+                writes(name),
+                BTreeSet::from([0, 1].map(|index| MemoryAccess::Param { callable, index }))
+            );
+        }
+        assert_eq!(
+            writes("save"),
+            BTreeSet::from([MemoryAccess::Global {
+                declaration: program.globals[0].node
+            }])
+        );
+        assert_eq!(writes("opaque"), BTreeSet::from([MemoryAccess::Unknown]));
     }
 
     #[test]
