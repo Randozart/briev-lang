@@ -295,3 +295,28 @@ constant subtraction before attributing a positive net step to a nested
 addition and subtraction. The independent assignment-version check remains
 in the fact layer. A candidate step alone does not establish termination,
 absence of interference or permission to replace a reactive loop.
+
+## Reactor progress and exit comparisons, 28 December 2026
+
+The two transition graphs expose expression structure to a shared
+counter analysis. A positive magnitude alone cannot distinguish addition
+from subtraction. The analysis matches the update direction to a guard,
+checks the original statement tree for competing direct writes and carries
+the comparison's complement through `BoundedPre`, `LoopFact`, `Convergence`
+and `ProgramConvergence.counter_exits`. Descriptor parity checks the exit
+operator, counter and bound. In particular `i <= n` exits on `i > n`.
+A bit-clearing step reduces the number of set bits. Its rank change
+cannot stand in for an arithmetic unit step.
+
+The standalone folded loop supplies its own strict comparison and unit
+increment. An additional guard must be retained unless it follows from
+the induction range. For example, with a nonnegative literal seed and
+unit increments, `i < n` implies `n > 0`. Other guards go through the
+reactor that evaluates the original predicate. Modulo dispatch has a
+separate partition check. The shared HIR assignment walker also serves
+web commits and enum representation analysis.
+
+This is structural evidence. Shadowed names can conservatively block a
+fold. The assignment walk alone establishes neither absence of indirect
+writes nor full path coverage, arithmetic range safety or termination.
+See the [integration plan](../plans/2026-12-28-085350-semantic-transparency-wave.md).

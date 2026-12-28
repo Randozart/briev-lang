@@ -13,7 +13,7 @@
 
 use super::expr::{HirExpr, HirExprKind};
 use super::program::{HirCallable, HirCallableKind, HirProgram};
-use super::stmt::HirStmtKind;
+use super::walk::walk_assign_targets;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
@@ -100,33 +100,6 @@ fn root_name(expr: &HirExpr) -> Option<&str> {
         HirExprKind::Identifier(name) => Some(name),
         HirExprKind::Field { receiver: base, .. } | HirExprKind::Index(base, _) => root_name(base),
         _ => None,
-    }
-}
-
-fn walk_assign_targets(body: &[super::stmt::HirStmt], f: &mut dyn FnMut(&HirExpr)) {
-    for stmt in body {
-        walk_one_assign_target(stmt, f);
-    }
-}
-
-fn walk_one_assign_target(stmt: &super::stmt::HirStmt, f: &mut dyn FnMut(&HirExpr)) {
-    match &stmt.kind {
-        HirStmtKind::Assign(lhs, _) => f(lhs),
-        HirStmtKind::ArrowAssign {
-            target: Some(t), ..
-        } => f(t),
-        HirStmtKind::Guarded(_, inner)
-        | HirStmtKind::Block(inner)
-        | HirStmtKind::SyncBlock(inner)
-        | HirStmtKind::Defer(inner)
-        | HirStmtKind::Mutex(inner)
-        | HirStmtKind::Foreach { body: inner, .. } => walk_assign_targets(inner, f),
-        HirStmtKind::Match { arms, .. } => {
-            for arm in arms {
-                walk_assign_targets(&arm.body, f);
-            }
-        }
-        _ => {}
     }
 }
 

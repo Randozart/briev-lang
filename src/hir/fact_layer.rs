@@ -289,8 +289,9 @@ pub enum LoopBound {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopFact {
+    pub exit_op: crate::ast::BinaryOpKind,
     pub counter: Option<HirValueKey>,
     pub bound: LoopBound,
     pub direction: LoopDirection,
@@ -3038,7 +3039,11 @@ fn build_loop_status(
         globals,
         &mut terms,
     );
+    let Some(bp) = &node.bounded_pre else {
+        return FactStatus::Defeated(defeated_loop_terms(node, callable.id));
+    };
     let fact = LoopFact {
+        exit_op: bp.exit_op,
         counter,
         bound,
         direction: loop_direction(shape.direction),
@@ -3706,6 +3711,37 @@ mod tests {
         assert_eq!(exit.value, carried.value);
         assert_ne!(exit, carried);
         assert!(!layer.range(exit).is_proven());
+    }
+
+    #[test]
+    fn progress_requires_one_update_toward_the_guard_bound() {
+        for (guard, update, expected) in [
+            ("count < 8", "count = count + 1;", true),
+            ("count > 0", "count = count - 2;", true),
+            ("count < 8", "count = count - 1;", false),
+            ("count > 0", "count = count + 1;", false),
+            ("count < 8", "count = count + 1; count = 0;", false),
+            ("count < 8", "count = 0; count = count + 1;", false),
+            (
+                "count < 8",
+                "count = count + 1; when count > 6 { count = 0; };",
+                false,
+            ),
+            ("count != 1", "count = count - 2;", false),
+            ("count >= 0", "count = count & (count - 1);", false),
+            ("count != 0", "count = count & (count - 1);", true),
+        ] {
+            let program = lower(&format!(
+                "let count: Int = 4; node tick [{guard}][true] {{ {update} term; }};"
+            ));
+            let view = FactView::new(&program);
+            let fact = view.loop_fact(callable_id(&program, "tick"));
+            assert_eq!(
+                matches!(fact, FactStatus::Proven(_)),
+                expected,
+                "{guard} {update} {fact:?}"
+            );
+        }
     }
 
     #[test]

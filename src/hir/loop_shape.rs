@@ -81,7 +81,7 @@ pub fn program_convergence(
 ) -> ProgramConvergence {
     if has_explicit_exit {
         return ProgramConvergence {
-            counter_ge_bounds: Vec::new(),
+            counter_exits: Vec::new(),
             has_natural_exit: false,
         };
     }
@@ -95,11 +95,11 @@ pub fn program_convergence(
     });
     if has_persistent_txn {
         return ProgramConvergence {
-            counter_ge_bounds: Vec::new(),
+            counter_exits: Vec::new(),
             has_natural_exit: false,
         };
     }
-    let mut counter_ge_bounds: Vec<(String, BoundExpr)> = Vec::new();
+    let mut counter_exits: Vec<(String, BoundExpr, crate::ast::BinaryOpKind)> = Vec::new();
     for t in txns.values() {
         if !t.is_reactive {
             continue;
@@ -115,13 +115,13 @@ pub fn program_convergence(
                 Some(n) => BoundExpr::Literal(n),
                 None => BoundExpr::Var(bp.bound_var.clone()),
             };
-            counter_ge_bounds.push((bp.var.clone(), bound));
+            counter_exits.push((bp.var.clone(), bound, bp.exit_op));
         }
     }
-    counter_ge_bounds.sort_by(|a, b| a.0.cmp(&b.0));
-    let has_natural_exit = !counter_ge_bounds.is_empty();
+    counter_exits.sort_by(|a, b| a.0.cmp(&b.0));
+    let has_natural_exit = !counter_exits.is_empty();
     ProgramConvergence {
-        counter_ge_bounds,
+        counter_exits,
         has_natural_exit,
     }
 }
@@ -170,8 +170,9 @@ fn build_shape(
         temp_mediated_float_count,
         has_swan_song: has_swan,
         is_pure,
-        convergence: Convergence::CounterGeBound {
+        convergence: Convergence::CounterExit {
             counter: bp.var.clone(),
+            op: bp.exit_op,
             bound,
         },
     }

@@ -404,7 +404,15 @@ fn is_positive_bound_comparison(expr: &HirExpr, counter: &str, bound: i64) -> bo
 
 /// Parity gate between the typed loop fact and the legacy shape.
 pub(crate) fn fact_matches_shape(program: &HirProgram, fact: &LoopFact, shape: &LoopShape) -> bool {
-    direction_matches(fact.direction.clone(), shape.direction)
+    let crate::analysis::loop_shape::Convergence::CounterExit { counter, bound, op } =
+        &shape.convergence
+    else {
+        return false;
+    };
+    counter == &shape.counter
+        && bound == &shape.bound
+        && *op == fact.exit_op
+        && direction_matches(fact.direction.clone(), shape.direction)
         && fact.counter_only_writes == shape.counter_only_writes
         && fact.is_pure == shape.is_pure
         && fact.has_swan_song == shape.has_swan_song
@@ -599,7 +607,37 @@ mod tests {
             let (program, shapes) = program_and_shapes(&source);
             let descriptors = build_loop_descriptors(&program, &shapes);
             let descriptor = &descriptors["tick"];
-            if matches!(case, "reset" | "surplus" | "volatile") {
+            if matches!(case, "reset" | "surplus") {
+                assert!(!shapes.contains_key("tick"), "{case}");
+                assert!(descriptor.canonical_shape().is_none(), "{case}");
+                // Independently challenge the second check with a stale fact
+                // from the original single-update body. Keep the same IDs.
+                let (mut original, original_shapes) = program_and_shapes(BOUNDED);
+                let good = build_loop_descriptors(&original, &original_shapes);
+                let LoopDescriptorStatus::Proven { fact, parity: true } = &good["tick"].status
+                else {
+                    panic!("expected the original unit loop");
+                };
+                let idx = original
+                    .callables
+                    .iter()
+                    .position(|c| c.id == good["tick"].callable)
+                    .unwrap();
+                assert!(
+                    prove_exact_unit_progress(&original, &original.callables[idx], fact).is_some()
+                );
+                let changed = program
+                    .callables
+                    .iter()
+                    .find(|c| c.id == descriptor.callable)
+                    .unwrap();
+                original.callables[idx].body = changed.body.clone();
+                assert!(
+                    prove_exact_unit_progress(&original, &original.callables[idx], fact).is_none(),
+                    "{case}"
+                );
+            }
+            if case == "volatile" {
                 assert!(
                     descriptor.canonical_shape().is_some(),
                     "{case}: fixture must exercise the extra proof"
@@ -739,6 +777,24 @@ mod tests {
                 .fallback_reason()
                 .is_some_and(|reason| reason.contains("loop-bound-written"))
         );
+    }
+
+    #[test]
+    fn stale_exit_operator_disables_the_descriptor() {
+        let (program, mut shapes) = program_and_shapes(BOUNDED);
+        let shape = shapes.get_mut("tick").unwrap();
+        let crate::analysis::loop_shape::Convergence::CounterExit { op, .. } =
+            &mut shape.convergence
+        else {
+            panic!("expected a counted exit");
+        };
+        assert_eq!(*op, BinaryOpKind::Ge);
+        *op = BinaryOpKind::Gt;
+        let descriptors = build_loop_descriptors(&program, &shapes);
+        let descriptor = &descriptors["tick"];
+        assert!(descriptor.parity_mismatch());
+        assert!(descriptor.canonical_shape().is_none());
+        assert!(descriptor.exact_unit_progress().is_none());
     }
 
     #[test]

@@ -9,7 +9,9 @@ use super::expr::{HirExpr, HirExprKind, HirLiteral};
 use super::ids::{DefId, NodeId};
 use super::program::{HirCallable, HirCallableKind, HirProgram};
 use super::stmt::{HirStmt, HirStmtKind};
-use crate::analysis::transition_graph::{BoundedPre, ConvergeDirection, IncrementInfo};
+use crate::analysis::transition_graph::{
+    BoundedPre, CounterExpr, IncrementInfo, resolve_bounded_pre,
+};
 use crate::ast::{BinaryOpKind, UnaryOpKind};
 use std::collections::HashSet;
 
@@ -49,7 +51,7 @@ impl HirReactorTransitionGraph {
             .callables
             .iter()
             .filter(|c| matches!(c.kind, HirCallableKind::Transaction) && c.owner.is_none())
-            .map(|txn| build_node(txn, &state_fields))
+            .map(|txn| build_node(txn, &state_fields, program))
             .collect();
 
         let mut live_fields = compute_live_fields(exit_condition, out_pragmas, &nodes);
@@ -70,7 +72,11 @@ impl HirReactorTransitionGraph {
 
 /// One reactor node's facts (precondition, simplified body, bounded-pre /
 /// increment proof, purity, write set, lexicographic ranking).
-fn build_node(txn: &HirCallable, state_fields: &HashSet<String>) -> HirReactorNode {
+fn build_node(
+    txn: &HirCallable,
+    state_fields: &HashSet<String>,
+    program: &HirProgram,
+) -> HirReactorNode {
     let precondition = txn
         .contract
         .as_ref()
@@ -89,10 +95,24 @@ fn build_node(txn: &HirCallable, state_fields: &HashSet<String>) -> HirReactorNo
         .cloned()
         .collect();
     let simplified_body = simplify_body(&body_no_term);
-    let increments =
-        detect_increments(&simplified_body).or_else(|| detect_popcount_decay(&simplified_body));
-    let (bounded_pre, increments) =
-        resolve_bounded_pre(&precondition, &simplified_body, increments);
+    let updates = outer_updates(&simplified_body).filter_map(|stmt| {
+        let HirStmtKind::Assign(lhs, rhs) = &stmt.kind else {
+            return None;
+        };
+        Some((lhs.identifier()?, rhs))
+    });
+    let (mut bounded_pre, increments) = resolve_bounded_pre(&precondition, updates, |visit| {
+        super::walk::walk_assign_targets(&txn.body.statements, visit)
+    });
+    if let Some(bp) = &mut bounded_pre {
+        let initial = program
+            .globals
+            .iter()
+            .find(|g| g.name == bp.var && g.modifiers.is_empty())
+            .and_then(|g| g.expr.as_ref())
+            .and_then(lit_int);
+        bp.check_entry_guard(&precondition, initial);
+    }
     let is_pure = is_pure_body(&simplified_body, state_fields, &increments);
     let write_set = extract_write_set(&simplified_body, state_fields);
     let lexicographic_vars = detect_lexicographic_ranking(&precondition, &simplified_body);
@@ -108,25 +128,6 @@ fn build_node(txn: &HirCallable, state_fields: &HashSet<String>) -> HirReactorNo
         is_effectively_pure: false,
         write_set,
         lexicographic_vars,
-    }
-}
-
-/// Bounded-pre proof: prefer the detected increment, else scan all increments
-/// for one the precondition pins.
-fn resolve_bounded_pre(
-    precondition: &HirExpr,
-    body: &[HirStmt],
-    increments: Option<IncrementInfo>,
-) -> (Option<BoundedPre>, Option<IncrementInfo>) {
-    if let Some(bp) = extract_valid_bounded_pre(precondition, &increments) {
-        return (Some(bp), increments);
-    }
-    let matched = detect_all_increments(body).into_iter().find_map(|inc| {
-        extract_valid_bounded_pre(precondition, &Some(inc.clone())).map(|b| (b, inc))
-    });
-    match matched {
-        Some((bp, inc)) => (Some(bp), Some(inc)),
-        None => (None, increments),
     }
 }
 
@@ -199,142 +200,31 @@ fn is_self_identity(a: &HirExpr, b: &HirExpr) -> bool {
     matches!((&a.kind, &b.kind), (HirExprKind::Identifier(n1), HirExprKind::Identifier(n2)) if n1 == n2)
 }
 
-fn extract_bounded_pre(pre: &HirExpr) -> Option<BoundedPre> {
-    match &pre.kind {
-        HirExprKind::Binary {
-            op: BinaryOpKind::Lt | BinaryOpKind::Le,
-            left,
-            right,
-        } => bounded_increasing(left, right),
-        HirExprKind::Binary {
-            op: BinaryOpKind::Gt | BinaryOpKind::Ge,
-            left,
-            right,
-        } => bounded_decreasing(left, right),
-        HirExprKind::Binary {
-            op: BinaryOpKind::Neq,
-            left,
-            right,
-        } => bounded_neq(left, right),
-        HirExprKind::Binary {
-            op: BinaryOpKind::And,
-            left,
-            right,
-        } => bounded_and(left, right),
-        _ => None,
+impl CounterExpr for HirExpr {
+    fn binary(&self) -> Option<(BinaryOpKind, &Self, &Self)> {
+        let HirExprKind::Binary { op, left, right } = &self.kind else {
+            return None;
+        };
+        Some((*op, left, right))
     }
-}
-
-fn lit_bound(var: &str, n: i64, direction: ConvergeDirection) -> BoundedPre {
-    BoundedPre {
-        var: var.to_string(),
-        bound_var: format!("__lit__{}", var),
-        direction,
-        bound_literal: Some(n),
+    fn identifier(&self) -> Option<&str> {
+        let HirExprKind::Identifier(name) = &self.kind else {
+            return None;
+        };
+        Some(name)
     }
-}
-
-/// `x < y` / `x <= y` / `x < N` / `x < -N` / `list.Size < …`.
-fn bounded_increasing(left: &HirExpr, right: &HirExpr) -> Option<BoundedPre> {
-    match (&left.kind, &right.kind) {
-        (HirExprKind::Identifier(var), HirExprKind::Identifier(bound)) => Some(BoundedPre {
-            var: var.clone(),
-            bound_var: bound.clone(),
-            direction: ConvergeDirection::Increasing,
-            bound_literal: None,
-        }),
-        (HirExprKind::Identifier(var), HirExprKind::Literal(HirLiteral::Int(n))) => {
-            Some(lit_bound(var, *n, ConvergeDirection::Increasing))
-        }
-        (
-            HirExprKind::Identifier(var),
-            HirExprKind::Unary {
-                op: UnaryOpKind::Neg,
-                inner,
-            },
-        ) if matches!(inner.kind, HirExprKind::Literal(HirLiteral::Int(_))) => {
-            let n = lit_int(inner).map(|n| -n).unwrap_or(0);
-            Some(lit_bound(var, n, ConvergeDirection::Increasing))
-        }
-        (HirExprKind::Field { receiver, name }, _) if name == "Size" => {
-            expr_name(receiver).map(|name| BoundedPre {
-                var: name,
-                bound_var: "__len_bound".to_string(),
-                direction: ConvergeDirection::Increasing,
-                bound_literal: None,
-            })
-        }
-        _ => None,
+    fn integer(&self) -> Option<i64> {
+        lit_int(self)
     }
-}
-
-/// `x > y` / `x >= y` / `x > N` / `list.Size > 0|N`.
-fn bounded_decreasing(left: &HirExpr, right: &HirExpr) -> Option<BoundedPre> {
-    match (&left.kind, &right.kind) {
-        (HirExprKind::Identifier(var), HirExprKind::Identifier(bound)) => Some(BoundedPre {
-            var: var.clone(),
-            bound_var: bound.clone(),
-            direction: ConvergeDirection::Decreasing,
-            bound_literal: None,
-        }),
-        (HirExprKind::Identifier(var), HirExprKind::Literal(HirLiteral::Int(n))) => {
-            Some(lit_bound(var, *n, ConvergeDirection::Decreasing))
-        }
-        (
-            HirExprKind::Identifier(var),
-            HirExprKind::Unary {
-                op: UnaryOpKind::Neg,
-                inner,
-            },
-        ) if matches!(inner.kind, HirExprKind::Literal(HirLiteral::Int(_))) => {
-            let n = lit_int(inner).map(|n| -n).unwrap_or(0);
-            Some(lit_bound(var, n, ConvergeDirection::Decreasing))
-        }
-        (HirExprKind::Field { receiver, name }, HirExprKind::Literal(HirLiteral::Int(0)))
-            if name == "Size" =>
-        {
-            expr_name(receiver).map(|name| lit_bound(&name, 0, ConvergeDirection::Decreasing))
-        }
-        (HirExprKind::Field { receiver, name }, HirExprKind::Literal(HirLiteral::Int(n)))
-            if name == "Size" && *n > 0 =>
-        {
-            expr_name(receiver).map(|name| lit_bound(&name, *n, ConvergeDirection::Decreasing))
-        }
-        _ => None,
-    }
-}
-
-/// `x != N` — decreasing bound toward the literal.
-fn bounded_neq(left: &HirExpr, right: &HirExpr) -> Option<BoundedPre> {
-    let (HirExprKind::Identifier(var), HirExprKind::Literal(HirLiteral::Int(n))) =
-        (&left.kind, &right.kind)
-    else {
-        return None;
-    };
-    Some(lit_bound(var, *n, ConvergeDirection::Decreasing))
-}
-
-/// Conjunction: prefer a literal-bound side.
-fn bounded_and(left: &HirExpr, right: &HirExpr) -> Option<BoundedPre> {
-    match (extract_bounded_pre(left), extract_bounded_pre(right)) {
-        (Some(lp), Some(rp)) => {
-            if lp.bound_literal.is_some() {
-                Some(rp)
-            } else {
-                Some(lp)
-            }
-        }
-        (Some(lp), None) => Some(lp),
-        (None, Some(rp)) => Some(rp),
-        (None, None) => None,
-    }
-}
-fn extract_valid_bounded_pre(pre: &HirExpr, inc: &Option<IncrementInfo>) -> Option<BoundedPre> {
-    let bp = extract_bounded_pre(pre)?;
-    if inc.as_ref().map_or(false, |i| i.var == bp.var) {
-        Some(bp)
-    } else {
-        None
+    fn negative_literal(&self) -> Option<i64> {
+        let HirExprKind::Unary {
+            op: UnaryOpKind::Neg,
+            inner,
+        } = &self.kind
+        else {
+            return None;
+        };
+        inner.integer()?.checked_neg()
     }
 }
 
@@ -619,151 +509,6 @@ fn outer_updates(body: &[HirStmt]) -> impl Iterator<Item = &HirStmt> {
             HirExprKind::Identifier(name) if !locals.contains(name.as_str())),
         _ => false,
     })
-}
-
-fn detect_increments(body: &[HirStmt]) -> Option<IncrementInfo> {
-    for stmt in outer_updates(body) {
-        let HirStmtKind::Assign(lhs, expr) = &stmt.kind else {
-            continue;
-        };
-        let Some(name) = expr_name(lhs) else {
-            continue;
-        };
-        if let Some(info) = self_increment_of(&name, expr) {
-            return Some(info);
-        }
-        if let Some(info) = net_increment_of(&name, expr) {
-            return Some(info);
-        }
-    }
-    None
-}
-
-/// `x = x + K` / `x = K + x` / `x = x - K` with K > 0.
-fn self_increment_of(name: &str, expr: &HirExpr) -> Option<IncrementInfo> {
-    let HirExprKind::Binary {
-        op,
-        left: a,
-        right: b,
-    } = &expr.kind
-    else {
-        return None;
-    };
-    let (var, delta) = match op {
-        BinaryOpKind::Add => {
-            if let (HirExprKind::Identifier(var), Some(delta)) = (&a.kind, lit_int(b)) {
-                (var, delta)
-            } else if let (HirExprKind::Identifier(var), Some(delta)) = (&b.kind, lit_int(a)) {
-                (var, delta)
-            } else {
-                return None;
-            }
-        }
-        BinaryOpKind::Sub => {
-            if let (HirExprKind::Identifier(var), Some(delta)) = (&a.kind, lit_int(b)) {
-                (var, delta)
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    (var == name && delta > 0).then(|| IncrementInfo {
-        var: name.to_string(),
-        delta,
-    })
-}
-
-/// `x = (x + K1) - K2` (net positive) requires two proven constants.
-/// Mirrors the AST detector's nested-shape arm.
-fn net_increment_of(name: &str, expr: &HirExpr) -> Option<IncrementInfo> {
-    let HirExprKind::Binary {
-        op: BinaryOpKind::Sub,
-        left: inner,
-        right: rhs,
-    } = &expr.kind
-    else {
-        return None;
-    };
-    let HirExprKind::Binary {
-        op: BinaryOpKind::Add,
-        left: lhs2,
-        right: rhs2,
-    } = &inner.kind
-    else {
-        return None;
-    };
-    if !matches!(&lhs2.kind, HirExprKind::Identifier(v) if *v == name) {
-        return None;
-    }
-    let delta = lit_int(rhs2)?.checked_sub(lit_int(rhs)?)?;
-    (delta > 0).then(|| IncrementInfo {
-        var: name.into(),
-        delta,
-    })
-}
-
-fn detect_popcount_decay(body: &[HirStmt]) -> Option<IncrementInfo> {
-    for stmt in outer_updates(body) {
-        let HirStmtKind::Assign(lhs, expr) = &stmt.kind else {
-            continue;
-        };
-        let HirExprKind::Identifier(name) = &lhs.kind else {
-            continue;
-        };
-        if let Some(info) = popcount_of(name, expr) {
-            return Some(info);
-        }
-    }
-    None
-}
-
-/// `x = x & (x - 1)` in either operand order.
-fn popcount_of(name: &str, expr: &HirExpr) -> Option<IncrementInfo> {
-    let HirExprKind::Binary {
-        op: BinaryOpKind::BitAnd,
-        left: a,
-        right: b,
-    } = &expr.kind
-    else {
-        return None;
-    };
-    let self_minus_one = |e: &HirExpr| {
-        matches!(
-            &e.kind,
-            HirExprKind::Binary {
-                op: BinaryOpKind::Sub,
-                left,
-                right
-            } if matches!(&left.kind, HirExprKind::Identifier(v) if *v == name)
-                && matches!(right.kind, HirExprKind::Literal(HirLiteral::Int(1)))
-        )
-    };
-    let a_is_self = matches!(&a.kind, HirExprKind::Identifier(v) if *v == name);
-    let b_is_self = matches!(&b.kind, HirExprKind::Identifier(v) if *v == name);
-    if (a_is_self && self_minus_one(b)) || (b_is_self && self_minus_one(a)) {
-        return Some(IncrementInfo {
-            var: name.to_string(),
-            delta: 1,
-        });
-    }
-    None
-}
-
-fn detect_all_increments(body: &[HirStmt]) -> Vec<IncrementInfo> {
-    let mut results = Vec::new();
-    for stmt in outer_updates(body) {
-        let HirStmtKind::Assign(lhs, expr) = &stmt.kind else {
-            continue;
-        };
-        let Some(name) = expr_name(lhs) else {
-            continue;
-        };
-        if let Some(info) = self_increment_of(&name, expr) {
-            results.push(info);
-        }
-    }
-    results
 }
 
 fn detect_lexicographic_ranking(pre: &HirExpr, body: &[HirStmt]) -> Vec<String> {

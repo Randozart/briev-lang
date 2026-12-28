@@ -189,7 +189,7 @@ program with exit conditions (`[a < N][a == N]`) runs correctly but NEVER
 terminates — prints land, then the loop spins in the
 `__wait_for_trigger__` branch forever. Root cause located:
 `program_convergence` (analysis/loop_shape.rs) produces no
-`counter_ge_bounds` for async txns, so `ctx.exit_condition` stays `None`
+`counter_exits` (formerly `counter_ge_bounds`) for async txns, so `ctx.exit_condition` stays `None`
 and the loop-emission falls into the idle-wait branch. The reactor ticks
 the bodies correctly (values converge — N is reached) but the exit
 predicate is never installed.

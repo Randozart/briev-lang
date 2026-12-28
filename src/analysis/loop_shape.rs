@@ -56,8 +56,12 @@ pub struct VectorGroup {
 /// The structural convergence of a loop's exit.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Convergence {
-    /// counter >= bound is the convergence proof.
-    CounterGeBound { counter: String, bound: Bound },
+    /// The actual complement of the selected guard comparison.
+    CounterExit {
+        counter: String,
+        bound: Bound,
+        op: crate::ast::BinaryOpKind,
+    },
     /// Not provable — a conservative reactor loop must be emitted.
     Unprovable,
 }
@@ -113,7 +117,7 @@ pub struct LoopShape {
 
 /// Backend-neutral exit bound: a literal value or a named state field/const.
 /// 2026-11-05 (H4 slice A): replaces the AST `Expr` in
-/// `ProgramConvergence.counter_ge_bounds` so the HIR analysis returns the
+/// `ProgramConvergence.counter_exits` so the HIR analysis returns the
 /// exact consumer type; the backend rebuilds the expression at emission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoundExpr {
@@ -135,13 +139,13 @@ impl BoundExpr {
 /// Program-level convergence: whether the whole program is guaranteed to exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramConvergence {
-    /// (counter, bound) pairs for every foldable reactive txn, ANDed.
+    /// (counter, bound, exit comparison) triples for every foldable reactive txn, ANDed.
     /// A literal bound (`[ticksA < 3]`) carries its VALUE
     /// (`BoundExpr::Literal(3)`) — a synthetic `__lit__ticksA` name would
     /// emit an undefined `@__lit__ticksA` global in the exit check
     /// (2026-08-08, two-node reactor fix). Empty when the program has an
     /// explicit exit condition or cannot exit.
-    pub counter_ge_bounds: Vec<(String, BoundExpr)>,
+    pub counter_exits: Vec<(String, BoundExpr, crate::ast::BinaryOpKind)>,
     /// True when a natural exit was derived (no explicit #!exit present).
     pub has_natural_exit: bool,
 }
@@ -195,7 +199,7 @@ pub fn program_convergence(
 ) -> ProgramConvergence {
     if has_explicit_exit {
         return ProgramConvergence {
-            counter_ge_bounds: Vec::new(),
+            counter_exits: Vec::new(),
             has_natural_exit: false,
         };
     }
@@ -209,11 +213,11 @@ pub fn program_convergence(
     });
     if has_persistent_txn {
         return ProgramConvergence {
-            counter_ge_bounds: Vec::new(),
+            counter_exits: Vec::new(),
             has_natural_exit: false,
         };
     }
-    let mut counter_ge_bounds: Vec<(String, BoundExpr)> = Vec::new();
+    let mut counter_exits: Vec<(String, BoundExpr, crate::ast::BinaryOpKind)> = Vec::new();
     for (name, t) in &txns {
         if !t.is_reactive {
             continue;
@@ -234,22 +238,22 @@ pub fn program_convergence(
                 Some(n) => BoundExpr::Literal(n),
                 None => BoundExpr::Var(bp.bound_var.clone()),
             };
-            counter_ge_bounds.push((bp.var.clone(), bound));
+            counter_exits.push((bp.var.clone(), bound, bp.exit_op));
         }
     }
     // 2026-09-30 (BUGS.md: async exit-condition order nondeterminism):
     // `txns` comes from `collect_txns` (a HashMap), so this loop pushed
-    // (counter, bound) pairs in hash order and the `.reduce(And)` in
+    // (counter, bound, exit comparison) triples in hash order and the `.reduce(And)` in
     // `emit_toplevel` built the synthetic exit in that random order —
     // the same compiler emitted swapped `gep_exit*` field reads
     // run-to-run (seen in the stage-5 5c IR A/B as
     // `async_counters_idio` instability). The AND is commutative, but
     // emission must be byte-stable (house rule §4): sort by counter
     // name. Undo: remove this sort — the run-to-run .ll drift returns.
-    counter_ge_bounds.sort_by(|a, b| a.0.cmp(&b.0));
-    let has_natural_exit = !counter_ge_bounds.is_empty();
+    counter_exits.sort_by(|a, b| a.0.cmp(&b.0));
+    let has_natural_exit = !counter_exits.is_empty();
     ProgramConvergence {
-        counter_ge_bounds,
+        counter_exits,
         has_natural_exit,
     }
 }
@@ -299,8 +303,9 @@ fn build_shape(
         temp_mediated_float_count,
         has_swan_song: has_swan,
         is_pure,
-        convergence: Convergence::CounterGeBound {
+        convergence: Convergence::CounterExit {
             counter: bp.var.clone(),
+            op: bp.exit_op,
             bound,
         },
     }
@@ -1201,8 +1206,12 @@ node tick [count < total][count == total] {
         let conv = program_convergence(&graph, &items, false);
         assert!(conv.has_natural_exit);
         assert_eq!(
-            conv.counter_ge_bounds,
-            vec![("count".to_string(), BoundExpr::Var("bound".to_string()))]
+            conv.counter_exits,
+            vec![(
+                "count".to_string(),
+                BoundExpr::Var("bound".to_string()),
+                crate::ast::BinaryOpKind::Ge
+            )]
         );
     }
 
@@ -1221,8 +1230,12 @@ node tick [count < total][count == total] {
         let conv = program_convergence(&graph, &items, false);
         assert!(conv.has_natural_exit);
         assert_eq!(
-            conv.counter_ge_bounds,
-            vec![("count".to_string(), BoundExpr::Literal(3))]
+            conv.counter_exits,
+            vec![(
+                "count".to_string(),
+                BoundExpr::Literal(3),
+                crate::ast::BinaryOpKind::Ge
+            )]
         );
     }
 
@@ -1238,7 +1251,7 @@ node tick [count < total][count == total] {
         );
         let conv = program_convergence(&graph, &items, true);
         assert!(!conv.has_natural_exit, "explicit exit suppresses synthesis");
-        assert!(conv.counter_ge_bounds.is_empty());
+        assert!(conv.counter_exits.is_empty());
     }
 
     #[test]
@@ -1255,7 +1268,7 @@ node tick [count < total][count == total] {
         );
         let conv = program_convergence(&graph, &items, false);
         assert!(!conv.has_natural_exit);
-        assert!(conv.counter_ge_bounds.is_empty());
+        assert!(conv.counter_exits.is_empty());
     }
 
     #[test]

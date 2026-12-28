@@ -31,25 +31,6 @@ fn bv_files(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn bp_dbg(
-    bp: &Option<briev_compiler::analysis::transition_graph::BoundedPre>,
-) -> Option<(String, String, String, Option<i64>)> {
-    bp.as_ref().map(|b| {
-        (
-            b.var.clone(),
-            b.bound_var.clone(),
-            format!("{:?}", b.direction),
-            b.bound_literal,
-        )
-    })
-}
-
-fn inc_dbg(
-    inc: &Option<briev_compiler::analysis::transition_graph::IncrementInfo>,
-) -> Option<(String, i64)> {
-    inc.as_ref().map(|i| (i.var.clone(), i.delta))
-}
-
 fn compare_ast_hir(ast: &ReactorNode, hir: &HirReactorNode, label: &str) -> Vec<String> {
     let mut bad = Vec::new();
     let mut check = |cond: bool, what: &str| {
@@ -59,14 +40,8 @@ fn compare_ast_hir(ast: &ReactorNode, hir: &HirReactorNode, label: &str) -> Vec<
     };
     check(ast.name == hir.name, "name");
     check(ast.is_reactive == hir.is_reactive, "is_reactive");
-    check(
-        bp_dbg(&ast.bounded_pre) == bp_dbg(&hir.bounded_pre),
-        "bounded_pre",
-    );
-    check(
-        inc_dbg(&ast.increments) == inc_dbg(&hir.increments),
-        "increments",
-    );
+    check(ast.bounded_pre == hir.bounded_pre, "bounded_pre");
+    check(ast.increments == hir.increments, "increments");
     check(ast.is_pure_body == hir.is_pure_body, "is_pure_body");
     check(ast.write_set == hir.write_set, "write_set");
     check(
@@ -228,4 +203,82 @@ fn corpus_transition_graph_parity() {
         mismatches.join("\n")
     );
     let _ = HashSet::<String>::new();
+}
+
+#[test]
+fn exit_is_the_complement_of_the_matched_guard() {
+    use briev_compiler::ast::BinaryOpKind::*;
+    for (guard, update, exit) in [
+        ("i < 9", "i = 1 + i;", Some(Ge)),
+        ("i <= 9", "i = i + 1;", Some(Gt)),
+        ("i > 0", "i = i - 1;", Some(Le)),
+        ("i >= 0", "i = i - 1;", Some(Lt)),
+        ("i < 9 && i > 0", "i = i + 1;", Some(Ge)),
+        ("i != 0", "i = i & (i - 1);", Some(Eq)),
+        ("i < 9", "i = i - 1;", None),
+        ("i > 0", "i = i + 1;", None),
+        ("i < 9", "i = i + 1; i = 0;", None),
+        ("i < 9", "i = i + 1; when i > 5 { i = 0; };", None),
+    ] {
+        let source = format!("let i: Int = 4; node work [{guard}][true] {{ {update} term; }};");
+        let items = parse(&source);
+        let ast = ReactorTransitionGraph::build(&items, &None, &[]);
+        let program = lower_program(&items);
+        let hir = HirReactorTransitionGraph::build(&program, None, &[]);
+        let actual = briev_compiler::hir::loop_shape::program_convergence(&program, &hir, false);
+        assert_eq!(
+            actual,
+            briev_compiler::analysis::loop_shape::program_convergence(&ast, &items, false),
+            "{source}"
+        );
+        assert_eq!(actual.has_natural_exit, exit.is_some(), "{source}");
+        assert_eq!(actual.counter_exits.first().map(|x| x.2), exit, "{source}");
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn native_reactor_honors_the_guard_and_the_authored_update() {
+    use std::process::Command;
+
+    for (guard, update, start, end, expected) in [
+        ("false && i < 4", "i + 1", "0", 4, ""),
+        ("i > 0", "i - 1", "4", 0, "4\n3\n2\n1\n"),
+        ("i <= 3", "i + 1", "0", 4, "0\n1\n2\n3\n"),
+        ("i >= 1", "i - 2", "5", -1, "5\n3\n1\n"),
+        ("i < 6", "i + 2", "0", 6, "0\n2\n4\n"),
+        ("i < 4", "i + 1", "0", 4, "0\n1\n2\n3\n"),
+    ] {
+        let source = format!(
+            "let i: Int = get_env_int!(\"START\");
+             node work [{guard}][i == {end}] {{ println!(i); i = {update}; term; }};"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("reactor.bv");
+        std::fs::write(&file, &source).unwrap();
+        for mode in ["0", "1"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_brievc"))
+                .env("BRIEV_HIR_EMIT", mode)
+                .arg("build")
+                .arg(&file)
+                .arg("--out")
+                .arg(dir.path())
+                .args(["--optimize-budget", "0"])
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{source} {mode} {build:?}");
+            let run = Command::new("timeout")
+                .arg("5")
+                .arg(dir.path().join("reactor"))
+                .env("START", start)
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{source} {mode} {:?}", run.status);
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                expected,
+                "{source} {mode}"
+            );
+        }
+    }
 }

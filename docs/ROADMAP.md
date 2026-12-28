@@ -20,6 +20,14 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Next batch
 
+The [semantic transparency wave](plans/2026-12-28-085350-semantic-transparency-wave.md)
+starts at `315d524fe`. H1–H3 and native qualification take priority after
+linked probes reproduced a skipped countdown, a truncated inclusive loop
+and observable output under a false guard. The first slice separates
+progress from permission to replace a guard and update. Still open are
+full declaration identity, aliases, control-flow coverage, proof reuse,
+ownership and the staged language and application work listed below.
+
 [28 December integration](plans/2026-12-28-073614-proof-driven-native-batch.md)
 starts at `9907e8edb`, with no open GitHub issues or PRs at review.
 H1–H3 now carry callable identity into reactor nodes, refuse shadowed

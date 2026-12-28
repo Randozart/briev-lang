@@ -4655,12 +4655,14 @@ fn proven_accel_descriptor() -> crate::hir::LoopDescriptor {
         temp_mediated_float_count: 0,
         has_swan_song: false,
         is_pure: true,
-        convergence: Convergence::CounterGeBound {
+        convergence: Convergence::CounterExit {
+            op: crate::ast::BinaryOpKind::Ge,
             counter: "i".to_string(),
             bound: Bound::Literal(16),
         },
     };
     let fact = LoopFact {
+        exit_op: crate::ast::BinaryOpKind::Ge,
         counter: Some(HirValueKey::Global {
             declaration: NodeId(1),
         }),

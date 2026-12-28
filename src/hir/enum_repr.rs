@@ -437,39 +437,12 @@ fn collect_stmt_return_ids(stmt: &super::stmt::HirStmt, out: &mut BTreeSet<Strin
 
 fn reassigned_identifiers(body: &[HirStmt]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    walk_assign_targets(body, &mut |target| {
+    super::walk::walk_assign_targets(body, &mut |target| {
         if let HirExprKind::Identifier(name) = &target.kind {
             out.insert(name.clone());
         }
     });
     out
-}
-
-fn walk_assign_targets(body: &[HirStmt], f: &mut dyn FnMut(&HirExpr)) {
-    for stmt in body {
-        walk_stmt_assign_targets(stmt, f);
-    }
-}
-
-fn walk_stmt_assign_targets(stmt: &super::stmt::HirStmt, f: &mut dyn FnMut(&HirExpr)) {
-    match &stmt.kind {
-        HirStmtKind::Assign(lhs, _) => f(lhs),
-        HirStmtKind::ArrowAssign {
-            target: Some(t), ..
-        } => f(t),
-        HirStmtKind::Guarded(_, inner)
-        | HirStmtKind::Block(inner)
-        | HirStmtKind::SyncBlock(inner)
-        | HirStmtKind::Defer(inner)
-        | HirStmtKind::Mutex(inner)
-        | HirStmtKind::Foreach { body: inner, .. } => walk_assign_targets(inner, f),
-        HirStmtKind::Match { arms, .. } => {
-            for arm in arms {
-                walk_assign_targets(&arm.body, f);
-            }
-        }
-        _ => {}
-    }
 }
 
 fn heap_owned_initializer(

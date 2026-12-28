@@ -7,18 +7,42 @@ pub enum ConvergeDirection {
     Decreasing,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoundedPre {
+    /// Complement of the actual comparison, including strictness.
+    pub exit_op: BinaryOpKind,
+    /// The counted emitter would drop an additional conjunct.
+    pub residual_guard: bool,
     pub var: String,
     pub bound_var: String,
     pub direction: ConvergeDirection,
     pub bound_literal: Option<i64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IncrementInfo {
+    pub direction: ConvergeDirection,
+    /// Clearing a bit reduces a rank, not the numerical counter by one.
+    pub bit_decay: bool,
     pub var: String,
     pub delta: i64,
+}
+
+impl BoundedPre {
+    /// 2026-12-28: the folded SSA latch adds one and tests strict less-than.
+    /// A ranking measure alone cannot replace the authored update. Broaden
+    /// only when the emitter accepts the actual comparison and step.
+    pub(crate) fn supports_unit_latch(&self, step: &IncrementInfo) -> bool {
+        self.var == step.var
+            && self.exit_op == BinaryOpKind::Ge
+            && step.direction == ConvergeDirection::Increasing
+            && !step.bit_decay
+            && step.delta == 1
+    }
+
+    pub(crate) fn supports_standalone_fold(&self, step: &IncrementInfo) -> bool {
+        !self.residual_guard && self.supports_unit_latch(step)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -93,31 +117,31 @@ impl ReactorTransitionGraph {
                 filtered.into_iter().cloned().collect()
             };
             let simplified_body = simplify_body(&body_no_term);
-            let increments = detect_increments(&simplified_body)
-                .or_else(|| detect_popcount_decay(&simplified_body));
-            // 2026-07-17: detect_increments returns the FIRST match,
-            // which may not be the bounded_pre's var (e.g. tail before ops).
-            // If the first increment doesn't match, collect ALL increments
-            // and try each one, updating increments to the matching one.
-            let (bounded_pre, increments) = {
-                let bp = extract_valid_bounded_pre(&txn.contract.pre_condition, &increments);
-                if let Some(ref bp_val) = bp {
-                    (Some(bp_val.clone()), increments)
-                } else {
-                    let all_incs = detect_all_increments(&simplified_body);
-                    let matched = all_incs.iter().find_map(|inc| {
-                        let bp = extract_valid_bounded_pre(
-                            &txn.contract.pre_condition,
-                            &Some(inc.clone()),
-                        );
-                        bp.map(|b| (b, inc.clone()))
-                    });
-                    match matched {
-                        Some((bp_val, inc_val)) => (Some(bp_val), Some(inc_val)),
-                        None => (None, increments),
-                    }
-                }
-            };
+            let (mut bounded_pre, increments) = resolve_bounded_pre(
+                &txn.contract.pre_condition,
+                outer_updates(&simplified_body).filter_map(update_pair),
+                |visit| crate::ast::visit::walk_assign_targets(&txn.body, &mut |lhs| visit(lhs)),
+            );
+            if let Some(bp) = &mut bounded_pre {
+                let initial = items.iter().find_map(|item| {
+                    let TopLevel::Statement(stmt) = item else {
+                        return None;
+                    };
+                    let Statement::Let {
+                        name,
+                        expr,
+                        modifiers,
+                        ..
+                    } = stmt.as_ref()
+                    else {
+                        return None;
+                    };
+                    (name == &bp.var && modifiers.is_empty())
+                        .then_some(expr.as_ref()?)
+                        .and_then(get_int)
+                });
+                bp.check_entry_guard(&txn.contract.pre_condition, initial);
+            }
             // 2026-07-17: Collect state field names from both StateDecl
             // (hand-constructed ASTs in tests) and Statement::Let (parser
             // output for top-level `let name: Type = expr;`).
@@ -209,148 +233,177 @@ impl ReactorTransitionGraph {
     }
 }
 
-fn extract_bounded_pre(pre: &Expr) -> Option<BoundedPre> {
-    match pre {
-        Expr::BinaryOp(BinaryOpKind::Lt, l, r) | Expr::BinaryOp(BinaryOpKind::Le, l, r) => {
-            match (l.as_ref(), r.as_ref()) {
-                (Expr::Identifier(var), Expr::Identifier(bound)) => Some(BoundedPre {
-                    var: var.clone(),
-                    bound_var: bound.clone(),
-                    direction: ConvergeDirection::Increasing,
-                    bound_literal: None,
-                }),
-                (Expr::Identifier(var), Expr::Decimal(n)) => Some(BoundedPre {
-                    var: var.clone(),
-                    bound_var: format!("__lit__{}", var),
-                    direction: ConvergeDirection::Increasing,
-                    bound_literal: Some(*n),
-                }),
-                (Expr::Identifier(var), Expr::UnaryOp(UnaryOpKind::Neg, bn))
-                    if matches!(bn.as_ref(), Expr::Decimal(_)) =>
-                {
-                    let n = match bn.as_ref() {
-                        Expr::Decimal(n) => -n,
-                        _ => 0,
-                    };
-                    Some(BoundedPre {
-                        var: var.clone(),
-                        bound_var: format!("__lit__{}", var),
-                        direction: ConvergeDirection::Increasing,
-                        bound_literal: Some(n),
-                    })
-                }
-                // len(list) < N — list drains toward full
-                (Expr::Field(list, target), _) if target == "Size" => {
-                    if let Some(name) = expr_name(list) {
-                        Some(BoundedPre {
-                            var: name,
-                            bound_var: format!("__len_bound"),
-                            direction: ConvergeDirection::Increasing,
-                            bound_literal: None,
-                        })
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        }
-        Expr::BinaryOp(BinaryOpKind::Gt, l, r) | Expr::BinaryOp(BinaryOpKind::Ge, l, r) => {
-            match (l.as_ref(), r.as_ref()) {
-                (Expr::Identifier(var), Expr::Identifier(bound)) => Some(BoundedPre {
-                    var: var.clone(),
-                    bound_var: bound.clone(),
-                    direction: ConvergeDirection::Decreasing,
-                    bound_literal: None,
-                }),
-                (Expr::Identifier(var), Expr::Decimal(n)) => Some(BoundedPre {
-                    var: var.clone(),
-                    bound_var: format!("__lit__{}", var),
-                    direction: ConvergeDirection::Decreasing,
-                    bound_literal: Some(*n),
-                }),
-                (Expr::Identifier(var), Expr::UnaryOp(UnaryOpKind::Neg, bn))
-                    if matches!(bn.as_ref(), Expr::Decimal(_)) =>
-                {
-                    let n = match bn.as_ref() {
-                        Expr::Decimal(n) => -n,
-                        _ => 0,
-                    };
-                    Some(BoundedPre {
-                        var: var.clone(),
-                        bound_var: format!("__lit__{}", var),
-                        direction: ConvergeDirection::Decreasing,
-                        bound_literal: Some(n),
-                    })
-                }
-                // len(list) > 0 — list drains to empty (bound=0)
-                (Expr::Field(list, target), Expr::Decimal(0)) if target == "Size" => {
-                    if let Some(name) = expr_name(list) {
-                        Some(BoundedPre {
-                            var: name.clone(),
-                            bound_var: format!("__lit__{}", name),
-                            direction: ConvergeDirection::Decreasing,
-                            bound_literal: Some(0),
-                        })
-                    } else {
-                        None
-                    }
-                }
-                // len(list) > N — list drains to N
-                (Expr::Field(list, target), Expr::Decimal(n)) if target == "Size" && *n > 0 => {
-                    if let Some(name) = expr_name(list) {
-                        Some(BoundedPre {
-                            var: name.clone(),
-                            bound_var: format!("__lit__{}", name),
-                            direction: ConvergeDirection::Decreasing,
-                            bound_literal: Some(*n),
-                        })
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        }
-        // reg != N — treat as reg > N (decreasing toward N) or reg < N
-        Expr::BinaryOp(BinaryOpKind::Neq, l, r) => match (l.as_ref(), r.as_ref()) {
-            (Expr::Identifier(var), Expr::Decimal(n)) => Some(BoundedPre {
-                var: var.clone(),
-                bound_var: format!("__lit__{}", var),
-                direction: ConvergeDirection::Decreasing,
-                bound_literal: Some(*n),
-            }),
-            _ => None,
-        },
-        Expr::BinaryOp(BinaryOpKind::And, l, r) => {
-            // 2026-07-17: Try both sides and prefer variable-bound comparison
-            // over literal-bound. For `bound > 0 && ops < bound`, the left
-            // `bound > 0` matches first (Gt + Decimal), but `ops < bound`
-            // (Lt + Identifier) is the real counter loop condition. The
-            // literal-guard side has bound_literal = Some(n); the real
-            // counter loop has bound_literal = None. Prefer the latter so
-            // extract_valid_bounded_pre sees the correct var/inc match.
-            match (extract_bounded_pre(l), extract_bounded_pre(r)) {
-                (Some(lp), Some(rp)) => {
-                    if lp.bound_literal.is_some() {
-                        Some(rp)
-                    } else {
-                        Some(lp)
-                    }
-                }
-                (Some(lp), None) => Some(lp),
-                (None, Some(rp)) => Some(rp),
-                (None, None) => None,
-            }
-        }
-        _ => None,
+// 2026-12-28: expose only the structure needed by the shared proof. The
+// two graphs must not reconstruct direction or strictness independently.
+pub(crate) trait CounterExpr: Sized {
+    fn binary(&self) -> Option<(BinaryOpKind, &Self, &Self)>;
+    fn identifier(&self) -> Option<&str>;
+    fn integer(&self) -> Option<i64>;
+    fn negative_literal(&self) -> Option<i64>;
+}
+
+impl CounterExpr for Expr {
+    fn binary(&self) -> Option<(BinaryOpKind, &Self, &Self)> {
+        let Expr::BinaryOp(op, l, r) = self else {
+            return None;
+        };
+        Some((*op, l, r))
+    }
+    fn identifier(&self) -> Option<&str> {
+        let Expr::Identifier(name) = self else {
+            return None;
+        };
+        Some(name)
+    }
+    fn integer(&self) -> Option<i64> {
+        get_int(self)
+    }
+    fn negative_literal(&self) -> Option<i64> {
+        let Expr::UnaryOp(UnaryOpKind::Neg, inner) = self else {
+            return None;
+        };
+        inner.integer()?.checked_neg()
     }
 }
 
-fn extract_valid_bounded_pre(pre: &Expr, inc: &Option<IncrementInfo>) -> Option<BoundedPre> {
-    let bp = extract_bounded_pre(pre)?;
-    let is_mutated = inc.as_ref().map_or(false, |i| i.var == bp.var);
-    if is_mutated { Some(bp) } else { None }
+impl BoundedPre {
+    // 2026-12-28: only the single-node entry fold starts at the declared
+    // seed. With i initially nonnegative and i < n, n > 0 is redundant.
+    // Every other conjunct needs the ordinary reactor's per-tick evaluation.
+    pub(crate) fn check_entry_guard<E: CounterExpr>(&mut self, pre: &E, initial: Option<i64>) {
+        use BinaryOpKind::*;
+        let Some((And, left, right)) = pre.binary() else {
+            return;
+        };
+        if self.bound_literal.is_some() || !initial.is_some_and(|n| n >= 0) {
+            return;
+        }
+        let positive = |e: &E| {
+            matches!(e.binary(), Some((Gt, n, zero))
+            if n.identifier() == Some(&self.bound_var) && zero.integer() == Some(0))
+        };
+        let counter = |e: &E| {
+            matches!(e.binary(), Some((Lt, i, n))
+            if i.identifier() == Some(&self.var) && n.identifier() == Some(&self.bound_var))
+        };
+        if (positive(left) && counter(right)) || (counter(left) && positive(right)) {
+            self.residual_guard = false;
+        }
+    }
+}
+
+// 2026-07-17: prefer a variable bound over a literal guard (bound > 0
+// && ops < bound), but only after checking each candidate for progress.
+fn matching_bound<E: CounterExpr>(pre: &E, step: &IncrementInfo) -> Option<BoundedPre> {
+    use BinaryOpKind::*;
+    let (op, left, right) = pre.binary()?;
+    if op == And {
+        let a = matching_bound(left, step);
+        let b = matching_bound(right, step);
+        let mut selected = if a.as_ref().is_some_and(|x| x.bound_literal.is_none()) {
+            a
+        } else {
+            b.or(a)
+        }?;
+        selected.residual_guard = true;
+        return Some(selected);
+    }
+    let var = left.identifier()?;
+    if var != step.var || right.identifier() == Some(var) {
+        return None;
+    }
+    let literal = right.integer().or_else(|| right.negative_literal());
+    let bound_var = match literal {
+        Some(_) => format!("__lit__{var}"),
+        None => right.identifier()?.to_owned(),
+    };
+    // A non-equality guard alone supplies neither an ordered starting
+    // side nor divisibility. Clearing one set bit does reach zero.
+    let exit_op = match (op, step.direction, step.bit_decay) {
+        (Lt, ConvergeDirection::Increasing, false) => Ge,
+        (Le, ConvergeDirection::Increasing, false) => Gt,
+        (Gt, ConvergeDirection::Decreasing, false) => Le,
+        (Ge, ConvergeDirection::Decreasing, false) => Lt,
+        (Neq, _, true) if literal == Some(0) => Eq,
+        (Gt, _, true) if literal.is_some_and(|n| n >= 0) => Le,
+        (Ge, _, true) if literal.is_some_and(|n| n > 0) => Lt,
+        _ => return None,
+    };
+    Some(BoundedPre {
+        var: var.to_owned(),
+        bound_var,
+        direction: step.direction,
+        bound_literal: literal,
+        exit_op,
+        residual_guard: false,
+    })
+}
+
+fn step_of<E: CounterExpr>(name: &str, rhs: &E) -> Option<IncrementInfo> {
+    use BinaryOpKind::*;
+    use ConvergeDirection::*;
+    let (op, a, b) = rhs.binary()?;
+    let is_self = |x: &E| x.identifier() == Some(name);
+    let minus_one =
+        |x: &E| matches!(x.binary(), Some((Sub, l, r)) if is_self(l) && r.integer() == Some(1));
+    let (direction, delta) = match op {
+        Add if is_self(a) => (Increasing, b.integer()?),
+        Add if is_self(b) => (Increasing, a.integer()?),
+        Sub if is_self(a) => (Decreasing, b.integer()?),
+        // Interval bounds: (x + R1) - R2 needs two known constants.
+        Sub => {
+            let (Add, x, r1) = a.binary()? else {
+                return None;
+            };
+            if !is_self(x) {
+                return None;
+            }
+            (Increasing, r1.integer()?.checked_sub(b.integer()?)?)
+        }
+        BitAnd if (is_self(a) && minus_one(b)) || (is_self(b) && minus_one(a)) => (Decreasing, 1),
+        _ => return None,
+    };
+    (delta > 0).then(|| IncrementInfo {
+        var: name.to_owned(),
+        delta,
+        direction,
+        bit_decay: op == BitAnd,
+    })
+}
+
+// 2026-07-17: an unrelated increment (e.g. tail before ops) must not
+// mask the real counter. Retain the first update for non-bound consumers.
+// 2026-12-28: an additional write can reset the counter. Count nested
+// writes on the original body before simplification removes exit guards.
+pub(crate) fn resolve_bounded_pre<'a, E: CounterExpr + 'a>(
+    pre: &E,
+    updates: impl Iterator<Item = (&'a str, &'a E)>,
+    targets: impl FnOnce(&mut dyn FnMut(&E)),
+) -> (Option<BoundedPre>, Option<IncrementInfo>) {
+    let mut candidates = updates
+        .filter_map(|(name, rhs)| step_of(name, rhs))
+        .peekable();
+    let Some(first) = candidates.peek().cloned() else {
+        return (None, None);
+    };
+    let mut seen = HashSet::new();
+    let mut repeated = HashSet::new();
+    targets(&mut |target| {
+        if let Some(name) = target.identifier() {
+            if !seen.insert(name.to_owned()) {
+                repeated.insert(name.to_owned());
+            }
+        }
+    });
+    for step in candidates {
+        if repeated.contains(&step.var) {
+            continue;
+        }
+        if let Some(bound) = matching_bound(pre, &step) {
+            return (Some(bound), Some(step));
+        }
+    }
+    (None, Some(first))
 }
 
 fn simplify_expr(expr: &Expr) -> Expr {
@@ -632,152 +685,18 @@ fn outer_updates(body: &[Statement]) -> impl Iterator<Item = &Statement> {
     })
 }
 
+fn update_pair(stmt: &Statement) -> Option<(&str, &Expr)> {
+    let Statement::Assign(lhs, rhs) = stmt else {
+        return None;
+    };
+    Some((lhs.identifier()?, rhs))
+}
+
+#[cfg(test)]
 fn detect_increments(body: &[Statement]) -> Option<IncrementInfo> {
-    for stmt in outer_updates(body) {
-        if let Statement::Assign(lhs, expr) = stmt {
-            let Some(name) = lhs.as_var_name() else {
-                continue;
-            };
-            if let Expr::BinaryOp(BinaryOpKind::Add, a, b) = expr {
-                if let (Expr::Identifier(var), Some(delta)) = (a.as_ref(), get_int(b)) {
-                    if *var == name && delta > 0 {
-                        return Some(IncrementInfo {
-                            var: name.to_string(),
-                            delta,
-                        });
-                    }
-                }
-                if let (Expr::Identifier(var), Some(delta)) = (b.as_ref(), get_int(a)) {
-                    if *var == name && delta > 0 {
-                        return Some(IncrementInfo {
-                            var: name.to_string(),
-                            delta,
-                        });
-                    }
-                }
-            }
-            // Decreasing counter: count = count - delta or count = count - 1
-            if let Expr::BinaryOp(BinaryOpKind::Sub, a, b) = expr {
-                if let (Expr::Identifier(var), Some(delta)) = (a.as_ref(), get_int(b)) {
-                    if *var == name && delta > 0 {
-                        return Some(IncrementInfo {
-                            var: name.to_string(),
-                            delta,
-                        });
-                    }
-                }
-            }
-            // Interval bounds: (x + R1) - R2 where net step R1 - R2 ≥ 1
-            if let Expr::BinaryOp(BinaryOpKind::Sub, inner, rhs) = expr {
-                if let Expr::BinaryOp(BinaryOpKind::Add, lhs, rhs2) = inner.as_ref() {
-                    let is_self_add = matches!(lhs.as_ref(), Expr::Identifier(v) if *v == name);
-                    if is_self_add {
-                        let net = get_int(rhs2)
-                            .zip(get_int(rhs))
-                            .and_then(|(a, b)| a.checked_sub(b));
-                        if let Some(delta) = net.filter(|n| *n > 0) {
-                            return Some(IncrementInfo {
-                                var: name.to_string(),
-                                delta,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn detect_popcount_decay(body: &[Statement]) -> Option<IncrementInfo> {
-    for stmt in outer_updates(body) {
-        if let Statement::Assign(lhs, expr) = stmt {
-            let name = match lhs {
-                Expr::Identifier(n) => n.clone(),
-                _ => continue,
-            };
-            // reg & (reg - 1)
-            if let Expr::BinaryOp(BinaryOpKind::BitAnd, a, b) = expr {
-                let a_is_self = matches!(a.as_ref(), Expr::Identifier(v) if *v == name);
-                let b_is_self_minus =
-                    if let Expr::BinaryOp(BinaryOpKind::Sub, inner, val) = b.as_ref() {
-                        matches!(inner.as_ref(), Expr::Identifier(v) if *v == name)
-                            && matches!(val.as_ref(), Expr::Decimal(1))
-                    } else {
-                        false
-                    };
-                if a_is_self && b_is_self_minus {
-                    return Some(IncrementInfo {
-                        var: name.clone(),
-                        delta: 1,
-                    });
-                }
-                // (reg - 1) & reg
-                let b_is_self = matches!(b.as_ref(), Expr::Identifier(v) if *v == name);
-                let a_is_self_minus =
-                    if let Expr::BinaryOp(BinaryOpKind::Sub, inner, val) = a.as_ref() {
-                        matches!(inner.as_ref(), Expr::Identifier(v) if *v == name)
-                            && matches!(val.as_ref(), Expr::Decimal(1))
-                    } else {
-                        false
-                    };
-                if b_is_self && a_is_self_minus {
-                    return Some(IncrementInfo {
-                        var: name.clone(),
-                        delta: 1,
-                    });
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Collect ALL increment patterns from a body. Unlike detect_increments which
-/// returns the first match, this returns every variable that is self-incremented.
-/// 2026-07-17: Fixes ring_buffer where tail = tail+1 (first match) shadows
-/// ops = ops+1 (the actual bounded counter).
-fn detect_all_increments(body: &[Statement]) -> Vec<IncrementInfo> {
-    let mut results = Vec::new();
-    for stmt in outer_updates(body) {
-        if let Statement::Assign(lhs, expr) = stmt {
-            let Some(name) = lhs.as_var_name() else {
-                continue;
-            };
-            if let Expr::BinaryOp(BinaryOpKind::Add, a, b) = expr {
-                if let (Expr::Identifier(var), Some(delta)) = (a.as_ref(), get_int(b)) {
-                    if *var == name && delta > 0 {
-                        results.push(IncrementInfo {
-                            var: name.to_string(),
-                            delta,
-                        });
-                        continue;
-                    }
-                }
-                if let (Expr::Identifier(var), Some(delta)) = (b.as_ref(), get_int(a)) {
-                    if *var == name && delta > 0 {
-                        results.push(IncrementInfo {
-                            var: name.to_string(),
-                            delta,
-                        });
-                        continue;
-                    }
-                }
-            }
-            if let Expr::BinaryOp(BinaryOpKind::Sub, a, b) = expr {
-                if let (Expr::Identifier(var), Some(delta)) = (a.as_ref(), get_int(b)) {
-                    if *var == name && delta > 0 {
-                        results.push(IncrementInfo {
-                            var: name.to_string(),
-                            delta,
-                        });
-                        continue;
-                    }
-                }
-            }
-        }
-    }
-    results
+    outer_updates(body)
+        .filter_map(update_pair)
+        .find_map(|(name, rhs)| step_of(name, rhs))
 }
 
 fn detect_lexicographic_ranking(pre: &Expr, body: &[Statement]) -> Vec<String> {
@@ -1950,7 +1869,16 @@ mod tests {
             Box::new(Expr::Identifier("count".to_string())),
             Box::new(Expr::Identifier("total".to_string())),
         );
-        let bp = extract_bounded_pre(&pre).unwrap();
+        let step = step_of(
+            "count",
+            &Expr::BinaryOp(
+                BinaryOpKind::Add,
+                Box::new(Expr::Identifier("count".into())),
+                Box::new(Expr::Decimal(1)),
+            ),
+        )
+        .unwrap();
+        let bp = matching_bound(&pre, &step).unwrap();
         assert_eq!(bp.var, "count");
         assert_eq!(bp.bound_var, "total");
     }

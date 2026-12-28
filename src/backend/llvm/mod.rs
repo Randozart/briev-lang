@@ -6665,15 +6665,15 @@ impl LlvmBackend {
             crate::analysis::loop_shape::program_convergence(graph, items, explicit_exit.is_some())
         };
         self.ctx.has_natural_exit = program_conv.has_natural_exit;
-        if explicit_exit.is_none() && !program_conv.counter_ge_bounds.is_empty() {
+        if explicit_exit.is_none() && !program_conv.counter_exits.is_empty() {
             // 2026-08-08 (two-node reactor fix): the bound is already an Expr
             // (Decimal for literal bounds, Identifier for field/const bounds).
             let combined = program_conv
-                .counter_ge_bounds
+                .counter_exits
                 .into_iter()
-                .map(|(counter, bound)| {
+                .map(|(counter, bound, exit_op)| {
                     Expr::BinaryOp(
-                        crate::ast::BinaryOpKind::Ge,
+                        exit_op,
                         Box::new(Expr::Identifier(counter)),
                         Box::new(bound.to_expr()),
                     )
@@ -6745,7 +6745,7 @@ impl LlvmBackend {
             let node = reactive_nodes[0];
             let bp = node.bounded_pre.as_ref().unwrap();
             let inc = node.increments.as_ref().unwrap();
-            if bp.var != inc.var {
+            if !bp.supports_standalone_fold(inc) || node.write_set.contains(&bp.bound_var) {
                 false
             } else {
                 match self.ctx.field_index_map.get(&bp.var) {
@@ -6933,7 +6933,7 @@ impl LlvmBackend {
                             multi_foldable = false;
                             break;
                         };
-                        if inc.var != bp.var {
+                        if !bp.supports_unit_latch(inc) {
                             // The fold drives a counter with `counter + 1`;
                             // a txn that increments a different field than
                             // it counts can't be folded.
@@ -7092,7 +7092,7 @@ impl LlvmBackend {
                                             None
                                         };
                                         let inc = node.increments.as_ref();
-                                        if inc.map_or(false, |i| i.var == bp.var && i.delta > 0) {
+                                        if inc.is_some_and(|i| bp.supports_unit_latch(i)) {
                                             m.insert(txn_name.clone(), FoldParam {
                                             counter_idx: cidx,
                                             bound_field_idx: tidx,
@@ -7814,8 +7814,10 @@ impl LlvmBackend {
                     self.report_lines
                         .push(format!("  Pure body: {}", node.is_pure_body));
                     if let Some(ref inc) = node.increments {
-                        self.report_lines
-                            .push(format!("  Increment: {} += {}", inc.var, inc.delta));
+                        self.report_lines.push(format!(
+                            "  Progress: {} {:?}, rank step {}",
+                            inc.var, inc.direction, inc.delta
+                        ));
                     }
                 }
             }
@@ -9261,7 +9263,7 @@ impl LlvmBackend {
             Some(i) => i,
             None => return None,
         };
-        if bp.var != inc.var {
+        if !bp.supports_unit_latch(inc) {
             return None;
         }
         let counter = &bp.var;

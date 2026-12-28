@@ -1,3 +1,14 @@
+## 2026-12-28 — Folded reactor changed observable iteration counts
+
+With a runtime seed of four, `[i > 0]` and `i = i - 1` printed nothing.
+Starting at zero, `[i <= 3]` printed only 0 through 2. A false conjunct
+before `i < 4` still printed all four values. Linked baseline IR used
+a strict signed less-than and an increment of one in each case.
+Both transition graphs now match direction and reject competing writes.
+The single-node fold requires a compatible guard and step. Other cases
+retain the ordinary reactor. The [native regression](tests/hir_transition_graph_parity.rs)
+runs in both emission modes. See the [wave record](docs/plans/2026-12-28-085350-semantic-transparency-wave.md).
+
 ## 2026-12-28 — Forwarded writes and shadowed progress
 
 The [HIR effect tests](src/hir/fact_layer.rs) reproduced a stale range

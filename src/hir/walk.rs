@@ -6,6 +6,35 @@ use super::expr::{HirExpr, HirExprKind};
 use super::pattern::{HirPattern, HirPatternKind};
 use super::stmt::{HirStmt, HirStmtKind, HirStmtMatchArm};
 
+/// Visit direct and nested assignment targets, including deferred and arrow writes.
+/// Shared by representation, state flushing and reactor progress analysis.
+pub(super) fn walk_assign_targets(body: &[HirStmt], f: &mut dyn FnMut(&HirExpr)) {
+    for stmt in body {
+        walk_stmt_assign_targets(stmt, f);
+    }
+}
+
+fn walk_stmt_assign_targets(stmt: &super::stmt::HirStmt, f: &mut dyn FnMut(&HirExpr)) {
+    match &stmt.kind {
+        HirStmtKind::Assign(lhs, _) => f(lhs),
+        HirStmtKind::ArrowAssign {
+            target: Some(t), ..
+        } => f(t),
+        HirStmtKind::Guarded(_, inner)
+        | HirStmtKind::Block(inner)
+        | HirStmtKind::SyncBlock(inner)
+        | HirStmtKind::Defer(inner)
+        | HirStmtKind::Mutex(inner)
+        | HirStmtKind::Foreach { body: inner, .. } => walk_assign_targets(inner, f),
+        HirStmtKind::Match { arms, .. } => {
+            for arm in arms {
+                walk_assign_targets(&arm.body, f);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn walk_expr_mut<F: FnMut(&mut HirExpr)>(expr: &mut HirExpr, f: &mut F) {
     match &mut expr.kind {
         HirExprKind::Call { args, .. } => walk_exprs_mut(args, f),

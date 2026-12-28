@@ -79,6 +79,20 @@ impl LlvmBackend {
         // 2026-07-31: The bound variable comes from the transition graph's
         // bounded_pre (plan §7.2 fixes ssa.rs:183's hardcoded "total").
         if any_bounded {
+            // Rotation advances a single induction variable by one. Decline
+            // when any case would need its own step or exit comparison.
+            if !reactive_names.iter().all(|n| {
+                node_of(n).is_some_and(|node| {
+                    node.bounded_pre
+                        .as_ref()
+                        .zip(node.increments.as_ref())
+                        .is_some_and(|(bp, step)| {
+                            bp.var == partition.counter && bp.supports_unit_latch(step)
+                        })
+                })
+            }) {
+                return false;
+            }
             let bound_var = match reactive_names.iter().find_map(|n| {
                 node_of(n).and_then(|node| node.bounded_pre.as_ref().map(|bp| bp.bound_var.clone()))
             }) {
