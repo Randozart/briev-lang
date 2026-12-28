@@ -1192,16 +1192,28 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Reserve all inputs and outputs, including aliases. A synthetic
-    /// register must also survive parameter and alias substitution intact.
+    /// Reserve every input, including aliases. Only a late output may
+    /// double as the temporary. Synthetic names must survive substitution.
     fn scratch_candidates(
         &self,
         instr: &BadInstr,
         env: &HashMap<String, Bound>,
         live: u8,
     ) -> Vec<String> {
-        let blocked = instr
-            .operands
+        // A protected right input is consumed before operand 1 is written.
+        // Its old destination value can be reused unless also an input.
+        let (operands, live) = match self
+            .isa
+            .lookup(&instr.mnemonic, &self.family)
+            .map(|row| row.order)
+        {
+            Some(super::registry::InputOrder::ProtectRight(..)) => (
+                &instr.operands[1..],
+                live & !self.scratch_mask(&instr.operands[0], env, true),
+            ),
+            _ => (instr.operands.as_slice(), live),
+        };
+        let blocked = operands
             .iter()
             .fold(live, |mask, op| mask | self.scratch_mask(op, env, false));
         self.scratches()
@@ -1219,22 +1231,16 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
-    /// Replace every immediate operand with a scratch register holding it.
+    /// Copy operands that need a temporary before the register template runs.
     /// The scratch names are canonical portable registers, so the normal
     /// register map resolves them. Disclosed clobber.
-    fn materialize_illegal_imms(
+    fn materialize_operands(
         &mut self,
         instr: &mut BadInstr,
         env: &HashMap<String, Bound>,
         depth: usize,
+        indices: Vec<usize>,
     ) -> Result<(), String> {
-        let indices: Vec<usize> = instr
-            .operands
-            .iter()
-            .enumerate()
-            .filter(|(_, op)| self.operand_is_immediate(op, env, instr))
-            .map(|(i, _)| i)
-            .collect();
         if indices.is_empty() {
             return Ok(());
         }
@@ -1253,12 +1259,12 @@ impl<'a> Lowerer<'a> {
                 ));
             }
             let scratch = available.next().ok_or_else(|| format!(
-                "`{}` (line {}) has immediate operand(s) with no free materialization scratch on `{}` ({} live, occupied or unavailable) - free a scratch or load the value into a register yourself",
+                "`{}` (line {}) has operand(s) with no free materialization scratch on `{}` ({} live, occupied or unavailable) - free a scratch or load the value into a register yourself",
                 instr.mnemonic, instr.span.line, self.family, self.scratches().into_iter().flatten().collect::<Vec<_>>().join(", ")
             ))?;
             if self.trace {
                 eprintln!(
-                    "trace: `{}` (line {}) immediate #{} materialized in `{}`",
+                    "trace: `{}` (line {}) operand #{} materialized in `{}`",
                     instr.mnemonic,
                     instr.span.line,
                     idx + 1,
@@ -1336,20 +1342,12 @@ impl<'a> Lowerer<'a> {
                 ));
             }
         };
-        self.select_input_order(instr, env, lowering.order.clone())?;
-        let has_imm = instr
-            .operands
-            .iter()
-            .any(|op| self.operand_is_immediate(op, env, instr));
+        let (has_imm, copies) = self.prepare_inputs(instr, env, &lowering)?;
         let selection = lowering.select(has_imm);
         if self.graph.is_some() {
-            return self.record_step(instr, env, selection.form == LoweringForm::Materialize);
+            return self.record_step(instr, env, !copies.is_empty());
         }
-        if selection.form == LoweringForm::Materialize {
-            // Predictable ceremony: materialize each immediate through
-            // the configured caller-saved scratch, then use the reg form.
-            self.materialize_illegal_imms(instr, env, depth)?;
-        }
+        self.materialize_operands(instr, env, depth, copies)?;
 
         let text = self.substitute(
             selection.template,
@@ -1629,6 +1627,60 @@ impl<'a> Lowerer<'a> {
         self.check_portable(name, line);
         // Symbol/label or composite text (e.g. `[sp, #-16]!`).
         self.replace_names(name, env)
+    }
+
+    /// Plan copies before recording the graph so analysis and emission
+    /// consume the same live mask even for a register-only instruction.
+    fn prepare_inputs(
+        &self,
+        instr: &mut BadInstr,
+        env: &HashMap<String, Bound>,
+        lowering: &super::registry::BadIsaLowering,
+    ) -> Result<(bool, Vec<usize>), String> {
+        use super::registry::InputOrder;
+        let immediate = |op: &BadOperand| self.operand_is_immediate(op, env, instr);
+        if let InputOrder::ProtectRight(a, b) = lowering.order {
+            let [_, _, right] = instr.operands.as_slice() else {
+                return Err(format!(
+                    "{} requires three operands for @protect-right",
+                    instr.mnemonic
+                ));
+            };
+            // The register template already moves the left value into its
+            // accumulator. An immediate there needs no extra register.
+            if immediate(right) {
+                return Ok((true, Vec::new()));
+            }
+            let token = self.operand_text(
+                instr,
+                Ref {
+                    n: 3,
+                    width: None,
+                    bare: false,
+                    named: false,
+                },
+                env,
+                false,
+            )?;
+            let conflict = [a, b]
+                .iter()
+                .any(|r| self.regs.resolve(&format!("r{r}"), &self.family) == Some(token.as_str()));
+            return Ok((false, if conflict { vec![2] } else { Vec::new() }));
+        }
+        self.select_input_order(instr, env, lowering.order)?;
+        let indices: Vec<_> = instr
+            .operands
+            .iter()
+            .enumerate()
+            .filter_map(|(i, op)| self.operand_is_immediate(op, env, instr).then_some(i))
+            .collect();
+        let has_imm = !indices.is_empty();
+        let copies = if lowering.select(has_imm).form == LoweringForm::Materialize {
+            indices
+        } else {
+            Vec::new()
+        };
+        Ok((has_imm, copies))
     }
 
     /// Resolve aliases before testing a destructive template's input tie.
