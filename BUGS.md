@@ -1,3 +1,13 @@
+## 2026-12-28 — Indirect memory and reactor identity gaps
+
+The [fact layer tests](src/hir/fact_layer.rs) reproduced a missing pointee
+read for `*q` and missing global use identities for a reactor guard.
+Following an index back to a global pointer also credited a write to the
+pointer binding without proving its destination. Indirect storage now
+remains unknown. Removing or swapping any of the four declaration uses in
+a counted update defeats the loop fact. These were HIR defects. The tests
+do not establish a native miscompile. See the [plan](docs/plans/2026-12-28-104630-hir-alias-provenance.md).
+
 ## 2026-12-28 — Folded reactor changed observable iteration counts
 
 With a runtime seed of four, `[i > 0]` and `i = i - 1` printed nothing.

@@ -7,6 +7,8 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[HIR declaration and memory effects](plans/2026-12-28-104630-hir-alias-provenance.md).** Reactor loop facts now check the guard, bound, update read and target against their declarations. Pointer reads keep the address and an unresolved memory access. Proving the actual pointee through calls remains open.
+
 **Compiler `66f822226` · 28 December 2026.** GitHub listed no open issues or pull requests at review. The [qualification record](plans/2026-12-28-102025-reactor-qualification-record.md) covers the native reactor fixes, applications and device limitations. The [current wave](plans/2026-12-28-085350-semantic-transparency-wave.md) includes all 44 runtime checks. Generated LLVM matched the baseline in all 42 modules.
 
 **Guarded binding regressions pass locally.** All four previously ignored [regressions](../tests/guarded_lexical_bindings.rs) are active. Elaboration, checking and both LLVM paths now share a lexical scope mechanism. Durable declaration identity across passes remains H1. The [integration record](plans/2026-12-27-132331-guarded-bindings-and-parallel-qualification.md) tracks tests, application profiles, nightly failures and remaining experiments. Native stability remains open.
@@ -96,9 +98,9 @@ The [decision guide](architecture/hir-authority.md) records producers, bypasses 
 
 | ID | Status | Deliverable | Completion test |
 |---|---|---|---|
-| H1 | Partial | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
+| H1 | Partial · [reactor identities](plans/2026-12-28-104630-hir-alias-provenance.md) | Stable declaration identities | Shadowing, aliases and operator elaboration resolve the same binding throughout |
 | H2 | Partial · [direction and guard checks](../tests/hir_transition_graph_parity.rs) | Versioned values and control flow | Joins distinguish entering, carried, mutated, terminating and skipped paths |
-| H3 | Partial | Unified transitive effects | Direct calls, callbacks, opaque boundaries and cleanup reach the same summaries |
+| H3 | Partial · [indirect accesses](architecture/hir-authority.md#reactor-identities-and-memory-effects) | Unified transitive effects | Direct calls, callbacks, opaque boundaries and cleanup reach the same summaries |
 | H4 | Partial | Ownership and lifetime evidence | Reclamation, escape diagnostics and task capture consume the same lifetime facts |
 | H5 | Partial | Logical access regions | Strided, nested, partially initialized, aliased and device regions retain their roots and extents |
 | H6 | Partial | Interprocedural proof dependencies | A proven chain is usable, a false, cyclic or unresolved premise cannot authorize removal |

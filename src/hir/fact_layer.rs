@@ -1703,12 +1703,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     .insert(lhs.id, version);
             }
             match &key {
-                HirValueKey::Global { .. } => {
+                HirValueKey::Global { declaration } => {
                     self.state.effect.writes.insert(MemoryAccess::Global {
-                        declaration: match key {
-                            HirValueKey::Global { declaration } => declaration,
-                            _ => unreachable!(),
-                        },
+                        declaration: *declaration,
                     });
                     self.state.effect.observable = true;
                 }
@@ -1727,13 +1724,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             return;
         }
         if let Some(declaration) = self.semantics.globals.get(name).copied() {
-            self.layer.value_versions.expression_uses.insert(
-                lhs.id,
-                ValueVersion {
-                    value: HirValueKey::Global { declaration },
-                    generation: 0,
-                },
-            );
+            self.record_global_use(lhs.id, declaration);
             self.state
                 .effect
                 .writes
@@ -1743,6 +1734,18 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         }
         self.state.effect.writes.insert(MemoryAccess::Unknown);
         self.state.effect.observable = true;
+    }
+
+    // 2026-12-28: globals share a declaration identity across callables.
+    // Generation zero is an identity only. Effects govern mutation.
+    fn record_global_use(&mut self, node: NodeId, declaration: NodeId) {
+        self.layer.value_versions.expression_uses.insert(
+            node,
+            ValueVersion {
+                value: HirValueKey::Global { declaration },
+                generation: 0,
+            },
+        );
     }
 
     fn record_composite_assignment(&mut self, lhs: &HirExpr) {
@@ -1764,7 +1767,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn global_root_declaration(&self, expr: &HirExpr) -> Option<NodeId> {
         match &expr.kind {
             HirExprKind::Identifier(name) => self.lookup_global_declaration(name),
-            HirExprKind::Index(base, _) | HirExprKind::Field { receiver: base, .. } => {
+            HirExprKind::Index(base, _) | HirExprKind::Field { receiver: base, .. }
+                if !Self::indirect_base(base) =>
+            {
                 self.global_root_declaration(base)
             }
             _ => None,
@@ -1814,8 +1819,8 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             HirExprKind::Reflect { receiver, name, .. } => {
                 self.visit_reflect_expr(expr.id, receiver, name)
             }
-            HirExprKind::Deref(receiver)
-            | HirExprKind::IsType {
+            HirExprKind::Deref(receiver) => self.visit_deref(receiver),
+            HirExprKind::IsType {
                 inner: receiver, ..
             } => {
                 self.visit_expr(receiver);
@@ -1881,6 +1886,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     }
 
     fn visit_field_expr(&mut self, expr_id: NodeId, receiver: &HirExpr, name: &str) -> ExprInfo {
+        if Self::indirect_base(receiver) {
+            self.state.effect.reads.insert(MemoryAccess::Unknown);
+        }
         if self.atomic_field_access(receiver, name) {
             self.mark_observable_unknown(expr_id);
         }
@@ -1924,9 +1932,28 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         ExprInfo::unknown()
     }
 
+    fn visit_deref(&mut self, receiver: &HirExpr) -> ExprInfo {
+        self.visit_expr(receiver);
+        // 2026-12-28: the binding identifies the address. Retain the
+        // separate read until a proof identifies the memory behind it.
+        self.state.effect.reads.insert(MemoryAccess::Unknown);
+        ExprInfo::unknown()
+    }
+
+    fn indirect_base(base: &HirExpr) -> bool {
+        use crate::ast::Type;
+        matches!(
+            base.ty.as_ref(),
+            None | Some(Type::Ptr(_) | Type::PtrConst(_))
+        )
+    }
+
     fn visit_index_expr(&mut self, expr_id: NodeId, base: &HirExpr, index: &HirExpr) -> ExprInfo {
         self.visit_expr(base);
         self.visit_expr(index);
+        if Self::indirect_base(base) {
+            self.state.effect.reads.insert(MemoryAccess::Unknown);
+        }
         // A Tier-2 collection index inlines its user `op At` body. The body
         // is not a HIR call edge, so an untyped receiver or a user-operator
         // collection defeats the summary.
@@ -2005,6 +2032,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             }
         }
         if let Some(declaration) = self.semantics.globals.get(name).copied() {
+            self.record_global_use(node, declaration);
             self.state
                 .effect
                 .reads
@@ -2688,6 +2716,35 @@ fn build_value_and_effect_domains(
         universe,
     };
     let locals = collect_local_effects(program, &mut scratch, &semantics);
+    // Contracts are visited in the effect pass. Preserve only precondition
+    // identities for reactor checks. Replaying a contract against the body
+    // would apply effects twice and leak scratch generations into later uses.
+    for callable in &program.callables {
+        let Some(contract) = &callable.contract else {
+            continue;
+        };
+        if !callable.is_reactive {
+            continue;
+        }
+        super::walk::walk_expr(&contract.pre, &mut |expr| {
+            let Some(version) = scratch.value_versions.expression_uses.get(&expr.id) else {
+                return;
+            };
+            let entry = match version.value {
+                HirValueKey::Global { .. } => true,
+                HirValueKey::Param {
+                    callable: owner, ..
+                } => owner == callable.id,
+                _ => false,
+            };
+            if entry && version.generation == 0 {
+                layer
+                    .value_versions
+                    .expression_uses
+                    .insert(expr.id, version.clone());
+            }
+        });
+    }
     let summaries = propagate_effect_summaries(&locals);
     register_global_value_facts(program, layer);
     insert_effect_records(layer, &locals, &summaries);
@@ -2866,6 +2923,9 @@ fn merge_callee_summary(
         merged.unknown_effect_sites.insert(NodeId(0));
         return;
     };
+    // 2026-12-28: evaluating actuals already records their reads. Keep
+    // foreign parameter identities until pointee provenance permits
+    // substitution, or LLVM could infer argument-only reads after rebinding.
     merged.reads.extend(callee.reads.iter().cloned());
     for write in &callee.writes {
         let MemoryAccess::Param { callable, index } = write else {
@@ -3021,6 +3081,14 @@ fn build_loop_status(
         terms.insert(DefeatTerm::UnresolvedLoopCounter(callable.id));
     }
     let bound = resolve_loop_bound(&shape.bound, program, callable, globals, &mut terms);
+    if let (Bound::Field(name), LoopBound::Global { declaration }) = (&shape.bound, &bound) {
+        let key = HirValueKey::Global {
+            declaration: *declaration,
+        };
+        if !guard_reads_binding(callable, name, &key, &layer.value_versions) {
+            terms.insert(DefeatTerm::UnresolvedLoopBound(callable.id));
+        }
+    }
     check_loop_bound_write(node, callable.id, &shape.bound, &mut terms);
     if let FactStatus::Proven(effects) = layer.effect_summary_for_callable(callable.id) {
         check_loop_bound_effects(callable.id, &bound, Some(effects), &mut terms);
@@ -3060,9 +3128,38 @@ fn build_loop_status(
     }
 }
 
-// 2026-12-27: transition analysis identifies top-level increments by spelling.
-// Until it carries declaration IDs, require every candidate assignment to
-// resolve to the guard's binding. A body local cannot supply a guard value.
+// 2026-12-27: transition analysis identifies candidates by spelling.
+// 2026-12-28: require the actual guard and RHS occurrences as well as
+// the target to resolve to the entry binding. Missing evidence defeats it.
+fn reads_binding(
+    expr: &HirExpr,
+    name: &str,
+    key: &HirValueKey,
+    versions: &HirValueVersions,
+) -> bool {
+    let mut found = false;
+    let mut valid = true;
+    super::walk::walk_expr(expr, &mut |read| {
+        if matches!(&read.kind, HirExprKind::Identifier(n) if n == name) {
+            found = true;
+            valid &= versions.expression_uses.get(&read.id).map(|v| &v.value) == Some(key);
+        }
+    });
+    found && valid
+}
+
+fn guard_reads_binding(
+    callable: &HirCallable,
+    name: &str,
+    key: &HirValueKey,
+    versions: &HirValueVersions,
+) -> bool {
+    callable
+        .contract
+        .as_ref()
+        .is_some_and(|c| reads_binding(&c.pre, name, key, versions))
+}
+
 fn counter_writes_match(
     callable: &HirCallable,
     name: &str,
@@ -3072,15 +3169,21 @@ fn counter_writes_match(
     if !matches!(key, HirValueKey::Global { .. } | HirValueKey::Param { .. }) {
         return false;
     }
+    if !guard_reads_binding(callable, name, key, versions) {
+        return false;
+    }
     let mut found = false;
     for stmt in &callable.body.statements {
-        let HirStmtKind::Assign(lhs, _) = &stmt.kind else {
+        let HirStmtKind::Assign(lhs, rhs) = &stmt.kind else {
             continue;
         };
         if !matches!(&lhs.kind, HirExprKind::Identifier(target) if target == name) {
             continue;
         }
         if versions.expression_uses.get(&lhs.id).map(|v| &v.value) != Some(key) {
+            return false;
+        }
+        if !reads_binding(rhs, name, key, versions) {
             return false;
         }
         found = true;
@@ -3169,9 +3272,6 @@ fn resolve_loop_value(
     callable: &HirCallable,
     globals: &BTreeMap<String, NodeId>,
 ) -> Option<HirValueKey> {
-    if let Some(declaration) = globals.get(name).copied() {
-        return Some(HirValueKey::Global { declaration });
-    }
     for (index, param) in callable.params.iter().enumerate() {
         if param.name == name {
             return Some(HirValueKey::Param {
@@ -3179,6 +3279,9 @@ fn resolve_loop_value(
                 index: index as u32,
             });
         }
+    }
+    if let Some(declaration) = globals.get(name).copied() {
+        return Some(HirValueKey::Global { declaration });
     }
     find_local_binding(&callable.body.statements, name)
 }
@@ -3496,6 +3599,135 @@ mod tests {
             declaration: global.node
         }));
         assert!(summary.observable);
+    }
+
+    #[test]
+    fn indirect_reads_preserve_pointer_and_pointee_effects() {
+        let program = lower(
+            "let p: Ptr<Int>;
+             defn indirect(q: Ptr<Int>) -> Int { term *q; };
+             defn forwarded() -> Int { term indirect(p); };
+             defn indexed() -> Int { term p[0]; };
+             defn assign() { p[0] = 4; };
+             defn direct(q: Int) -> Int { term q; };",
+        );
+        let view = FactView::new(&program);
+        let pointer = MemoryAccess::Global {
+            declaration: program.globals[0].node,
+        };
+        for name in ["indirect", "forwarded", "indexed", "assign", "direct"] {
+            let id = callable_id(&program, name);
+            let FactStatus::Proven(record) = view.effects_for_callable(id) else {
+                panic!("missing effects for {name}");
+            };
+            let effects = record.value().unwrap();
+            let param = MemoryAccess::Param {
+                callable: id,
+                index: 0,
+            };
+            let binding = if matches!(name, "indirect" | "direct") {
+                &param
+            } else {
+                &pointer
+            };
+            assert!(effects.reads.contains(binding), "{name}: {effects:?}");
+            assert_eq!(
+                effects.reads.contains(&MemoryAccess::Unknown),
+                matches!(name, "indirect" | "forwarded" | "indexed"),
+                "{name}: {effects:?}"
+            );
+            if name == "assign" {
+                assert_eq!(effects.writes, BTreeSet::from([MemoryAccess::Unknown]));
+            }
+        }
+    }
+
+    #[test]
+    fn indirect_reads_survive_rebinding_and_recursive_argument_permutations() {
+        let program = lower(
+            "let p: Ptr<Int>;
+             defn leaf(x: Ptr<Int>) -> Int { term *x; }
+             defn rebound(y: Ptr<Int>) -> Int { y = p; term leaf(y); }
+             defn turn(a: Ptr<Int>, b: Ptr<Int>, stop: Bool) -> Int {
+                 when stop { term rebound(b); }
+                 term turn(b, a, true);
+             }",
+        );
+        let view = FactView::new(&program);
+        let foreign = MemoryAccess::Param {
+            callable: callable_id(&program, "leaf"),
+            index: 0,
+        };
+        let global = MemoryAccess::Global {
+            declaration: program.globals[0].node,
+        };
+        for name in ["rebound", "turn"] {
+            let FactStatus::Proven(record) = view.effects_for_callable(callable_id(&program, name))
+            else {
+                panic!("missing effects for {name}");
+            };
+            let reads = &record.value().unwrap().reads;
+            assert!(
+                reads.contains(&foreign)
+                    && reads.contains(&global)
+                    && reads.contains(&MemoryAccess::Unknown),
+                "{name}: {reads:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reactor_identity_covers_guard_update_and_target() {
+        let program = lower(
+            "let count: Int = 0; let limit: Int = 8;
+            node tick [count < limit][true] { count = count + 1; term; };",
+        );
+        let layer = build_fact_layer(&program, Default::default());
+        let tick = &program.callables[0];
+        let pre = &tick.contract.as_ref().unwrap().pre;
+        let HirExprKind::Binary { left, right, .. } = &pre.kind else {
+            panic!("guard")
+        };
+        let HirStmtKind::Assign(lhs, rhs) = &tick.body.statements[0].kind else {
+            panic!("update")
+        };
+        let HirExprKind::Binary { left: read, .. } = &rhs.kind else {
+            panic!("step")
+        };
+        assert!(matches!(layer.loop_fact(tick.id), FactStatus::Proven(_)));
+        let uses = &layer.value_versions.expression_uses;
+        for (expr, idx) in [
+            (lhs, 0),
+            (left.as_ref(), 0),
+            (read.as_ref(), 0),
+            (right.as_ref(), 1),
+        ] {
+            let value = HirValueKey::Global {
+                declaration: program.globals[idx].node,
+            };
+            assert_eq!(
+                uses.get(&expr.id).map(|v| &v.value),
+                Some(&value),
+                "{expr:?}"
+            );
+            let mut broken = layer.clone();
+            broken.value_versions.expression_uses.remove(&expr.id);
+            build_loop_domain(&program, &mut broken);
+            assert!(
+                matches!(broken.loop_fact(tick.id), FactStatus::Defeated(_)),
+                "missing {expr:?}"
+            );
+            let mut wrong = uses[&expr.id].clone();
+            wrong.value = HirValueKey::Global {
+                declaration: program.globals[1 - idx].node,
+            };
+            broken.value_versions.expression_uses.insert(expr.id, wrong);
+            build_loop_domain(&program, &mut broken);
+            assert!(
+                matches!(broken.loop_fact(tick.id), FactStatus::Defeated(_)),
+                "misbound {expr:?}"
+            );
+        }
     }
 
     #[test]

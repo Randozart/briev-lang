@@ -8,6 +8,25 @@ The parser and AST carry source spelling and spans. [Frontend expansion](../../s
 
 A successful parse or checked AST does not prove a generated comparison has compatible widths. Likewise, a valid LLVM module says nothing about whether it used the right shadowed binding. The two independent checks below address different failures.
 
+### Reactor identities and memory effects
+
+As of 28 December 2026 the [fact layer](../../src/hir/fact_layer.rs) retains
+entry identities from reactive preconditions during effect collection.
+Only generation zero for globals and the callable's own parameters crosses
+that boundary. Global generation zero identifies a declaration across
+callables. It says nothing about whether the value changed. Writes and
+unknown effects remain independent reasons to reject a stable bound.
+The guard counter, global bound, update read and assignment target must
+each have matching identity evidence. A missing occurrence defeats the fact.
+
+Reading a pointer and reading through it are separate effects. A pointer
+index write can affect storage outside the binding. Keep that write unknown
+until provenance proves its destination. A direct array index can still
+resolve to the global array. Evaluating actual arguments records their
+reads. Propagation also retains the callee's parameter identities, so
+reordering or rebinding cannot authorize an argument-only LLVM attribute
+or selective cache retention on its own. See the [disproofs](../plans/2026-12-28-104630-hir-alias-provenance.md).
+
 ### Loop binding boundary
 
 The checker and operator elaborator share loop entry and exit. They
