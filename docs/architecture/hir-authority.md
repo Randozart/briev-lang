@@ -45,6 +45,32 @@ and loop header discovery. Even an overwrite with a known literal cannot
 restore a usable range until the compiler can prove the last alias dead.
 Pointer and aggregate arguments remain conservative.
 
+### Local copies and last use
+
+The [local lifetime proof](../plans/2026-12-28-160722-hir-local-pointer-lifetime.md)
+separates the identity of an argument binding from the formal pointer
+whose value it copied. A direct typed pointer copy carries the latter
+through further copies and reordered direct calls. Assignment to a copy
+or an unresolved binding write defeats precision for the whole callable,
+including earlier uses reachable by a backedge. Public unknown writes
+remain in place.
+
+A separate check accounts for every use of a direct local integer address
+in a straight-line body. It records the last statement that borrows,
+copies or reads through each root. The proof rejects shadowing, pointer
+reassignment, hidden calls, control flow, aggregate storage and casts.
+HIR retirement requires an ordinary definition with trivial predicates
+and no watchdog. Ending the borrow leaves the old generation defeated.
+Only a fresh assignment can establish another range. An alias used later
+keeps the intervening overwrite exposed.
+
+The early [pointer checker](../../src/analysis/pointer_safety.rs) can
+consult the same closed-body proof on a suspected dangling return. Loading
+an integer through a copy can return the contents safely. Returning the
+address, casting it to an integer, or loading another pointer retains
+the original checks. State stores and mutable overlap checks are independent.
+See the [checker tests](../../tests/pointer_slice_mutation.rs).
+
 ### Loop binding boundary
 
 The checker and operator elaborator share loop entry and exit. They
