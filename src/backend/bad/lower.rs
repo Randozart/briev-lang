@@ -14,6 +14,7 @@
 //
 // To undo: delete this module with the rest of src/backend/bad/.
 
+mod constraints;
 mod liveness;
 mod parallel;
 
@@ -1103,8 +1104,10 @@ impl<'a> Lowerer<'a> {
             }
         } else {
             // Stack window: base + (n - reg_args - 1) * 8.
-            let off =
-                self.regs.abi_stack_arg_base(&self.family) + (n as i64 - reg_args as i64 - 1) * 8;
+            let off = (n - reg_args as i64 - 1)
+                .checked_mul(8)
+                .and_then(|offset| offset.checked_add(self.regs.abi_stack_arg_base(&self.family)))
+                .ok_or_else(|| self.bad_arg_index(instr))?;
             BadInstr {
                 mnemonic: "loadoff".to_string(),
                 operands: vec![
@@ -1151,22 +1154,6 @@ impl<'a> Lowerer<'a> {
                 arity,
                 instr.operands.len(),
                 instr.span.line
-            ));
-        }
-        // A sym op's LAST operand is the label/symbol — an immediate
-        // there is always a mistake (`addr r5, 1` wants `mov r5, 1`).
-        if self.isa.is_sym(&instr.mnemonic)
-            && instr
-                .operands
-                .last()
-                .is_some_and(|o| matches!(o, BadOperand::Int(_)))
-        {
-            return Err(format!(
-                "`{mn}` (line {ln}) takes a label or symbol as its last operand - an \
-                 immediate was supplied; use `mov` for values, `addr d, label` for \
-                 addresses",
-                mn = instr.mnemonic,
-                ln = instr.span.line
             ));
         }
         Ok(())
@@ -1507,6 +1494,7 @@ impl<'a> Lowerer<'a> {
                 ));
             }
         };
+        self.check_operands(instr, env, &lowering.operands)?;
         let (has_imm, copies) = self.prepare_inputs(instr, env, &lowering)?;
         let chosen = self.overlap_recipe(instr, env, &lowering)?;
         let template = chosen

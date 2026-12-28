@@ -83,6 +83,7 @@ pub struct LoweringSelection<'a> {
 
 #[derive(Debug, Clone)]
 pub struct BadIsaLowering {
+    pub operands: Vec<String>,
     pub order: InputOrder,
     pub target: String,
     pub reg_form: String,
@@ -180,7 +181,7 @@ pub struct BadIsaOp {
 }
 
 /// config/bad-isa.dbvl — the portable core ISA. `Op: "<arity>";
-/// "target:reg-form|imm-form"; ...` (quoted mode).
+/// "target:[operands] reg-form|imm-form"; ...` (quoted mode).
 #[derive(Debug, Clone)]
 pub struct BadIsa {
     ops: HashMap<String, BadIsaOp>,
@@ -294,7 +295,27 @@ fn register_group<const N: usize>(indices: &str) -> [u8; N] {
         .expect("wrong number of fixed registers")
 }
 
-/// One ISA row: fields 1.. are `"target:reg-form|imm-form"` lowerings; a
+/// Keep operand positions aligned with source arity even on register-only rows.
+fn parse_signature<'a>(
+    forms: &'a str,
+    key: &str,
+    target: &str,
+    db: &crate::dbriev::config_db::ConfigDb,
+) -> (Vec<String>, &'a str) {
+    let (signature, forms) = forms
+        .strip_prefix('[')
+        .and_then(|s| s.split_once("] "))
+        .unwrap_or_else(|| panic!("missing operand signature for {key}/{target}"));
+    let operands: Vec<_> = signature.split_whitespace().map(str::to_owned).collect();
+    assert_eq!(
+        operands.len(),
+        db.field_string(key, 0).unwrap().parse::<usize>().unwrap(),
+        "{key}/{target} signature"
+    );
+    (operands, forms)
+}
+
+/// One ISA row: fields 1.. are `"target:[operands] reg-form|imm-form"` lowerings; a
 /// trailing `"sym"` marks ops that take a label/symbol operand;
 /// `"roles d1,u2,…"` declares operand roles; `"clobbers r0, r1"`
 /// declares physical scratch the templates write.
@@ -328,6 +349,7 @@ fn parse_isa_row(
         // Split the target prefix on the FIRST colon; the optional imm
         // form on the LAST `|` (`-` = immediates illegal on this target).
         if let Some((target, forms)) = field.split_once(':') {
+            let (operands, forms) = parse_signature(forms, key, target, db);
             let (order, forms) = match forms.split_once(' ') {
                 Some(("@tied", tail)) => (InputOrder::Tied, tail),
                 Some((tag, tail)) if tag.starts_with("@parallel=") => (
@@ -378,6 +400,7 @@ fn parse_isa_row(
                 None => (reg_form, None),
             };
             lowerings.push(BadIsaLowering {
+                operands,
                 alternate,
                 order,
                 target: target.trim().to_string(),

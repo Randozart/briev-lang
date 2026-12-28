@@ -5881,6 +5881,32 @@ registers `r0`-`r15`, `sp`, `pc`, `f0`-`f15` map through
 `config/bad-registers.dbvl` with caller/callee/ro proof properties and
 width tokens (`.w8`/`.w16`/`.w32`). A branch `defn` selects a row by target family and inlines it at each call.
 
+**Operand signatures.** Each target recipe starts with one space-separated
+slot per source operand inside brackets. The ledger exposes these slots as
+`operands` in JSON. A slash joins alternatives. Validate after binding
+parameters and evaluating constants, before temporary copies. A slot without
+an immediate alternative rejects literals even with a shared template.
+`arg` is checked by its ABI routine and the resulting move or load.
+
+| Slot | Admissible source |
+|---|---|
+| `g`, `base`, `fp` | Full integer register, integer register including sp, or floating register respectively. Target aliases use the same class. |
+| `symbol`, `csr`, `syscall` | Symbol, assembler CSR name, or configured syscall name. A dotted local must exist in the current scope. Nonlocal symbols can resolve at link time. |
+| `int`, `float` | Signed 64-bit integer expression or floating literal respectively. The selected recipe may use a scratch or literal pool. |
+| `s12`, `s32`, `u8`, `u12`, `u16`, `u32` | Signed or unsigned field of the given width. `neg12` accepts −2047 through 2048 because the instruction encodes its negation. |
+| `byte`, `half`, `word32` | Signed or unsigned spelling of an 8, 16 or 32-bit pattern. |
+| `cr` | Control register number 0, 2, 3, 4 or 8. |
+| `shift64`, `left32`, `right32` | Constant count 0–63, 0–31 or 1–32 respectively. Register counts keep hardware semantics. |
+| `offset32`, `offset64` | Thumb −255…4095. AArch64 −256…255 or a multiple of eight from 0 through 32760. |
+| `add12` | Magnitude 0…4095, optionally shifted left by 12. Negative values use the assembler's inverse operation. |
+| `mask64` | Repeated 2, 4, 8, 16, 32 or 64-bit element containing one circular run of ones and at least one zero. |
+| `mod32` | Thumb modified immediate, an eight-bit window shifted within a word or a byte replicated in alternating or all byte positions. |
+
+Unencodable inline fields are errors. Load the constant separately if the
+slot also allows a register. Assembly mode, special register combinations,
+symbol relocation reach, named CSR availability and raw target code still
+require the target toolchain.
+
 The compiler's **Portability Ledger** (`brievc bad --portability`, generated at
 `docs/architecture/bad-portability-ledger.md`; `--format json` for tooling, and
 `--target <triple>` to narrow it) is the inspectable contract for strict default
@@ -5905,7 +5931,7 @@ shift whose initial move would destroy its count or whose count load would
 destroy its value computes into a safe temporary and copies the result
 back. If no free temporary exists, the shift may use a configured scratch
 that holds the full left input when it is dead afterward and distinct from
-the count. On x86-64 the variable count uses r1 (cl). Count limits are unchanged.
+the count. On x86-64 the variable count uses r1 (cl). Constant count limits follow the operand signature.
 For `@accumulate=N` rows the compiler commutes the inputs of a high
 product to keep an existing rN input in place or load a literal directly
 into rN. A remaining literal in operand 3 requires a safe temporary.

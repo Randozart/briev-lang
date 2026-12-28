@@ -99,6 +99,7 @@ pub struct RolesInfo {
 /// One emitted-template pair for a specific operation and target.
 #[derive(Debug, Clone, Serialize)]
 pub struct LoweringInfo {
+    pub operands: Vec<String>,
     pub target: String,
     pub input_order: String,
     pub register_form: String,
@@ -729,6 +730,7 @@ fn lowering_info(lowering: &BadIsaLowering, target: Option<&TargetInfo>) -> Lowe
     LoweringInfo {
         target: lowering.target.clone(),
         input_order: input_order_label(lowering.order),
+        operands: lowering.operands.clone(),
         register_form: lowering.reg_form.clone(),
         immediate_policy,
         immediate_form,
@@ -1242,7 +1244,7 @@ fn render_lowerings(out: &mut String, ledger: &PortabilityLedger) {
     let _ = writeln!(out, "## Per-target lowerings\n");
     let _ = writeln!(
         out,
-        "`Register form` is the template emitted when no operand is an immediate. \
+        "Operand slots follow source order. A slash separates alternatives. See SPEC §20.1 for encoding limits. `Register form` is the template emitted when no operand is an immediate. \
          `Immediate policy` shows what happens when at least one operand is an immediate: a \
          shared spelling, a distinct immediate template, or scratch materialisation. Templates \
          use `$1`–`$N` operand slots and `;` separates emitted instructions. `arg` has no \
@@ -1251,16 +1253,17 @@ fn render_lowerings(out: &mut String, ledger: &PortabilityLedger) {
     );
     let _ = writeln!(
         out,
-        "| Op | Target | Input order | Register form | Immediate policy | Selected immediate template | Expansion |"
+        "| Op | Target | Operands | Input order | Register form | Immediate policy | Selected immediate template | Expansion |"
     );
-    let _ = writeln!(out, "|---|---|---|---|---|---|---|");
+    let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
     for op in &ledger.ops {
         for lowering in &op.lowerings {
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 md_code(&op.op),
                 md_code(&lowering.target),
+                md_code(&lowering.operands.join(" ")),
                 md_text(&lowering.input_order),
                 md_code(&lowering.register_form),
                 md_text(&lowering.immediate_policy),

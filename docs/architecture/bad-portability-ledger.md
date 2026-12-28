@@ -22,8 +22,8 @@ This ledger documents **strict default lowering** (`brievc bad` with no optimize
 ## Strict default selection policy
 
 - rule target block: matching family row, else explicit default row, else compile error
-- rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present except @protect-right and @count select on operand 3 and @accumulate checks operand 3 after commutation
-- rule illegal immediate: materialize each immediate through scratch_int then scratch_int2, skipping operands and registers live on any successor, and emit the reg form; no free scratch is a compile error
+- rule core form: reg form without immediates; shared reg form accepts only signature-admitted immediates; distinct imm form when any immediate operand is present except @protect-right and @count select on operand 3 and @accumulate checks operand 3 after commutation
+- rule illegal immediate: reject fields outside the operand signature before staging. For \|- recipes materialize each admitted immediate through scratch_int then scratch_int2, skipping operands and registers live on any successor, and emit the reg form; no free scratch is a compile error
 - rule scratch: --scratch=auto tries the configured pair in order, reserved restricts it to --reserve=rN[,rM], none forbids extra core temporaries. $tmp uses one such temporary. $quot uses a distinct destination or one temporary. Fixed hardware effects remain.
 - rule parallel inputs: @parallel schedules argument copies before the number load and breaks cycles through that register. @pair orders width-specific writes or selects a cycle recipe. @tied preserves scalar operand order when only the right input aliases the output.
 - rule SIMD: f0-f15 are scalar double registers. PTX thread coordinates and target raw code do not provide portable packed vector operations.
@@ -284,350 +284,350 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 
 ## Per-target lowerings
 
-`Register form` is the template emitted when no operand is an immediate. `Immediate policy` shows what happens when at least one operand is an immediate: a shared spelling, a distinct immediate template, or scratch materialisation. Templates use `$1`–`$N` operand slots and `;` separates emitted instructions. `arg` has no per-target template; it is a general ABI routine over the target scratch/ABI scalars above.
+Operand slots follow source order. A slash separates alternatives. See SPEC §20.1 for encoding limits. `Register form` is the template emitted when no operand is an immediate. `Immediate policy` shows what happens when at least one operand is an immediate: a shared spelling, a distinct immediate template, or scratch materialisation. Templates use `$1`–`$N` operand slots and `;` separates emitted instructions. `arg` has no per-target template; it is a general ABI routine over the target scratch/ABI scalars above.
 
-| Op | Target | Input order | Register form | Immediate policy | Selected immediate template | Expansion |
-|---|---|---|---|---|---|---|
-| `add` | `x86_64` | independent | `leaq ($2, $3), $1` | distinct immediate form | `movq $2, $1; addq $3, $1` | register 1 instruction, immediate 2 instructions |
-| `add` | `aarch64` | independent | `add $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `add` | `riscv64` | independent | `add $1, $2, $3` | distinct immediate form | `addi $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `add` | `thumb` | independent | `adds $1, $2, $3` | distinct immediate form | `adds $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `add` | `ptx` | independent | `add.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `addr` | `x86_64` | independent | `leaq $2(%rip), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `addr` | `aarch64` | independent | `adrp $1, $2; add $1, $1, :lo12:$2` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `addr` | `riscv64` | independent | `lla $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `addr` | `thumb` | independent | `ldr $1, =$2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `and` | `x86_64` | @commute | `movq $2, $1; andq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `and` | `aarch64` | independent | `and $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `and` | `riscv64` | independent | `and $1, $2, $3` | distinct immediate form | `andi $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `and` | `thumb` | independent | `ands $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `and` | `ptx` | independent | `and.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `barrier` | `ptx` | independent | `bar.sync 0;` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `call` | `x86_64` | independent | `call $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `call` | `aarch64` | independent | `bl $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `call` | `riscv64` | independent | `call $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `call` | `thumb` | independent | `bl $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `cli` | `x86_64` | independent | `cli` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `cmp` | `x86_64` | independent | `cmpq $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `cmp` | `aarch64` | independent | `cmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `cmp` | `thumb` | independent | `cmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `csrc` | `riscv64` | independent | `csrc $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `csrr` | `riscv64` | independent | `csrr $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `csrs` | `riscv64` | independent | `csrs $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `csrw` | `riscv64` | independent | `csrw $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `div` | `x86_64` | @protect-right=0,2 | `movq $2, %rax; cqto; idivq $3; movq %rax, $1` | distinct immediate form for operand 3 only | `movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rax, $1` | register 4 instructions, immediate 5 instructions plus a copy if input 3 is r0 or r2 |
-| `div` | `aarch64` | independent | `sdiv $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `div` | `riscv64` | independent | `div $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `div` | `thumb` | independent | `sdiv $1, $2, $3` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `div` | `ptx` | independent | `div.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fabs` | `x86_64` | independent | `movq $2, $tmp; btrq $(63), $tmp; movq $tmp, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
-| `fabs` | `aarch64` | independent | `fabs $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fabs` | `riscv64` | independent | `fabs.d $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fabs` | `ptx` | independent | `abs.f64 $1, $2` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fadd` | `x86_64` | @tied | `movsd $2, $1; addsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; addsd $1, $2; movsd $2, $1; movhlps $1, $2) |
-| `fadd` | `aarch64` | independent | `fadd $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fadd` | `riscv64` | independent | `fadd.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fadd` | `ptx` | independent | `add.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fcmp` | `x86_64` | independent | `ucomisd $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fcmp` | `aarch64` | independent | `fcmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fdiv` | `x86_64` | @tied | `movsd $2, $1; divsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; divsd $1, $2; movsd $2, $1; movhlps $1, $2) |
-| `fdiv` | `aarch64` | independent | `fdiv $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fdiv` | `riscv64` | independent | `fdiv.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fdiv` | `ptx` | independent | `div.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fence` | `x86_64` | independent | `mfence` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fence` | `aarch64` | independent | `dsb sy` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fence` | `riscv64` | independent | `fence iorw, iorw` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fjge` | `x86_64` | independent | `ucomisd $2, $1; jae $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjge` | `aarch64` | independent | `fcmp $1, $2; b.pl $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjge` | `riscv64` | independent | `fle.d $tmp, $2, $1; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjgt` | `x86_64` | independent | `ucomisd $2, $1; ja $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjgt` | `aarch64` | independent | `fcmp $1, $2; b.gt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjgt` | `riscv64` | independent | `flt.d $tmp, $2, $1; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjle` | `x86_64` | independent | `ucomisd $2, $1; jbe $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjle` | `aarch64` | independent | `fcmp $1, $2; b.ls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjle` | `riscv64` | independent | `fle.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjle` | `ptx` | independent | `setp.le.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjlt` | `x86_64` | independent | `ucomisd $2, $1; jb $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjlt` | `aarch64` | independent | `fcmp $1, $2; b.mi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjlt` | `riscv64` | independent | `flt.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjlt` | `ptx` | independent | `setp.lt.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjnz` | `x86_64` | independent | `ucomisd $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjnz` | `aarch64` | independent | `fcmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjnz` | `riscv64` | independent | `feq.d $tmp, $1, $2; beq $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjnz` | `ptx` | independent | `setp.ne.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjz` | `x86_64` | independent | `ucomisd $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjz` | `aarch64` | independent | `fcmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjz` | `riscv64` | independent | `feq.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fjz` | `ptx` | independent | `setp.eq.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `fload` | `x86_64` | independent | `movsd ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fload` | `aarch64` | independent | `ldr $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fload` | `riscv64` | independent | `fld $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fload` | `ptx` | independent | `ld.global.f64 $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fmov` | `x86_64` | independent | `movsd $2, $1` | distinct immediate form | `movsd $2!(%rip), $1` | register 1 instruction, immediate 1 instruction |
-| `fmov` | `aarch64` | independent | `mov $1, $2` | distinct immediate form | `adrp $tmp, $2; add $tmp, $tmp, :lo12:$2; ldr $1, [$tmp]` | register 1 instruction, immediate 3 instructions |
-| `fmov` | `riscv64` | independent | `fmv.d $1, $2` | distinct immediate form | `lla $tmp, $2; fld $1, 0($tmp)` | register 1 instruction, immediate 2 instructions |
-| `fmov` | `ptx` | independent | `mov.f64 $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fmul` | `x86_64` | @tied | `movsd $2, $1; mulsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; mulsd $1, $2; movsd $2, $1; movhlps $1, $2) |
-| `fmul` | `aarch64` | independent | `fmul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fmul` | `riscv64` | independent | `fmul.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fmul` | `ptx` | independent | `mul.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fneg` | `x86_64` | independent | `movq $2, $tmp; btcq $(63), $tmp; movq $tmp, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
-| `fneg` | `aarch64` | independent | `fneg $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fneg` | `riscv64` | independent | `fneg.d $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fneg` | `ptx` | independent | `neg.f64 $1, $2` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fstore` | `x86_64` | independent | `movsd $1, ($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fstore` | `aarch64` | independent | `str $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fstore` | `riscv64` | independent | `fsd $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fstore` | `ptx` | independent | `st.global.f64 [$2], $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `fsub` | `x86_64` | @tied | `movsd $2, $1; subsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; subsd $1, $2; movsd $2, $1; movhlps $1, $2) |
-| `fsub` | `aarch64` | independent | `fsub $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fsub` | `riscv64` | independent | `fsub.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `fsub` | `ptx` | independent | `sub.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `ftoi` | `x86_64` | independent | `cvttsd2si $2, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `ftoi` | `aarch64` | independent | `fcvtzs $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `ftoi` | `riscv64` | independent | `fcvt.l.d $1, $2, rtz` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `halt` | `x86_64` | independent | `hlt` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `halt` | `aarch64` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `halt` | `riscv64` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `halt` | `thumb` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `inb` | `x86_64` | independent | `movw $1.w16, %dx; inb %dx, %al; movb %al, $2.w8` | shared register/immediate form | same as register form | 3 instructions for both forms |
-| `int` | `x86_64` | independent | `int $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `invlpg` | `x86_64` | independent | `invlpg ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `itof` | `x86_64` | independent | `cvtsi2sdq $2, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `itof` | `aarch64` | independent | `scvtf $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `itof` | `riscv64` | independent | `fcvt.d.l $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jge` | `x86_64` | independent | `cmpq $2, $1; jge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jge` | `aarch64` | independent | `cmp $1, $2; b.ge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jge` | `riscv64` | independent | `bge $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jge` | `thumb` | independent | `cmp $1, $2; bge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jge` | `ptx` | independent | `setp.ge.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jgt` | `x86_64` | independent | `cmpq $2, $1; jg $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jgt` | `aarch64` | independent | `cmp $1, $2; b.gt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jgt` | `riscv64` | independent | `bgt $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jgt` | `thumb` | independent | `cmp $1, $2; bgt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jgt` | `ptx` | independent | `setp.gt.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhi` | `x86_64` | independent | `cmpq $2, $1; ja $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhi` | `aarch64` | independent | `cmp $1, $2; b.hi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhi` | `riscv64` | independent | `bltu $2, $1, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jhi` | `thumb` | independent | `cmp $1, $2; bhi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhi` | `ptx` | independent | `setp.hi.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhs` | `x86_64` | independent | `cmpq $2, $1; jae $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhs` | `aarch64` | independent | `cmp $1, $2; b.hs $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhs` | `riscv64` | independent | `bgeu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jhs` | `thumb` | independent | `cmp $1, $2; bhs $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhs` | `ptx` | independent | `setp.hs.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jle` | `x86_64` | independent | `cmpq $2, $1; jle $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jle` | `aarch64` | independent | `cmp $1, $2; b.le $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jle` | `riscv64` | independent | `ble $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jle` | `thumb` | independent | `cmp $1, $2; ble $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jle` | `ptx` | independent | `setp.le.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlo` | `x86_64` | independent | `cmpq $2, $1; jb $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlo` | `aarch64` | independent | `cmp $1, $2; b.lo $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlo` | `riscv64` | independent | `bltu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jlo` | `thumb` | independent | `cmp $1, $2; blo $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlo` | `ptx` | independent | `setp.lo.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jls` | `x86_64` | independent | `cmpq $2, $1; jbe $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jls` | `aarch64` | independent | `cmp $1, $2; b.ls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jls` | `riscv64` | independent | `bgeu $2, $1, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jls` | `thumb` | independent | `cmp $1, $2; bls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jls` | `ptx` | independent | `setp.ls.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlt` | `x86_64` | independent | `cmpq $2, $1; jl $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlt` | `aarch64` | independent | `cmp $1, $2; b.lt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlt` | `riscv64` | independent | `blt $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jlt` | `thumb` | independent | `cmp $1, $2; blt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlt` | `ptx` | independent | `setp.lt.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jmp` | `x86_64` | independent | `jmp $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `jmp` | `aarch64` | independent | `b $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `jmp` | `riscv64` | independent | `j $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `jmp` | `thumb` | independent | `b $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `jmp` | `ptx` | independent | `bra $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `jnz` | `x86_64` | independent | `cmpq $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jnz` | `aarch64` | independent | `cmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jnz` | `riscv64` | independent | `bne $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jnz` | `thumb` | independent | `cmp $1, $2; bne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jnz` | `ptx` | independent | `setp.ne.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `x86_64` | independent | `cmpq $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `aarch64` | independent | `cmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `riscv64` | independent | `beq $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `jz` | `thumb` | independent | `cmp $1, $2; beq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `ptx` | independent | `setp.eq.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `ldb` | `x86_64` | independent | `movsbq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldb` | `aarch64` | independent | `ldrsb $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldb` | `riscv64` | independent | `lb $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldb` | `thumb` | independent | `ldrsb $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldh` | `x86_64` | independent | `movswq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldh` | `aarch64` | independent | `ldrsh $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldh` | `riscv64` | independent | `lh $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldh` | `thumb` | independent | `ldrsh $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldub` | `x86_64` | independent | `movzbq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldub` | `aarch64` | independent | `ldrb $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldub` | `riscv64` | independent | `lbu $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ldub` | `thumb` | independent | `ldrb $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `lduh` | `x86_64` | independent | `movzwq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `lduh` | `aarch64` | independent | `ldrh $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `lduh` | `riscv64` | independent | `lhu $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `lduh` | `thumb` | independent | `ldrh $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `lgdt` | `x86_64` | independent | `lgdt ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ljmp` | `x86_64` | independent | `ljmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `load` | `x86_64` | independent | `movq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `load` | `aarch64` | independent | `ldr $1, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `load` | `riscv64` | independent | `ld $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `load` | `thumb` | independent | `ldr $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `load` | `ptx` | independent | `ld.global.u64 $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `loadoff` | `x86_64` | independent | `movq $3!($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `loadoff` | `aarch64` | independent | `ldr $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `loadoff` | `riscv64` | independent | `ld $1, $3($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `loadoff` | `thumb` | independent | `ldr $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `loadoff` | `ptx` | independent | `ld.global.u64 $1, [$2+$3]` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mod` | `x86_64` | @protect-right=0,2 | `movq $2, %rax; cqto; idivq $3; movq %rdx, $1` | distinct immediate form for operand 3 only | `movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rdx, $1` | register 4 instructions, immediate 5 instructions plus a copy if input 3 is r0 or r2 |
-| `mod` | `aarch64` | independent | `sdiv $quot, $2, $3; msub $1, $quot, $3, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `mod` | `riscv64` | independent | `rem $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mod` | `thumb` | independent | `sdiv $quot, $2, $3; mls $1, $quot, $3, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `mov` | `x86_64` | independent | `movq $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `mov` | `aarch64` | independent | `mov $1, $2` | distinct immediate form | `ldr $1, =$2!` | register 1 instruction, immediate 1 instruction |
-| `mov` | `riscv64` | independent | `mv $1, $2` | distinct immediate form | `li $1, $2` | register 1 instruction, immediate 1 instruction |
-| `mov` | `thumb` | independent | `movs $1, $2` | distinct immediate form | `ldr $1, =$2!` | register 1 instruction, immediate 1 instruction |
-| `mov` | `ptx` | independent | `mov.u64 $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `mret` | `riscv64` | independent | `mret` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `mul` | `x86_64` | @commute | `movq $2, $1; imulq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `mul` | `aarch64` | independent | `mul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mul` | `riscv64` | independent | `mul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mul` | `thumb` | independent | `muls $1, $2, $3` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mul` | `ptx` | independent | `mul.lo.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `mulhi` | `x86_64` | @accumulate=0 | `movq $2, %rax; imulq $3; movq %rdx, $1` | commute into r0 when possible, otherwise no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one copy only if operand 3 remains literal after commutation |
-| `mulhi` | `aarch64` | independent | `smulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mulhi` | `riscv64` | independent | `mulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mulhi` | `ptx` | independent | `mul.hi.s64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `mulhiu` | `x86_64` | @accumulate=0 | `movq $2, %rax; mulq $3; movq %rdx, $1` | commute into r0 when possible, otherwise no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one copy only if operand 3 remains literal after commutation |
-| `mulhiu` | `aarch64` | independent | `umulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mulhiu` | `riscv64` | independent | `mulhu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `mulhiu` | `ptx` | independent | `mul.hi.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `neg` | `x86_64` | independent | `movq $2, $1; negq $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `neg` | `aarch64` | independent | `neg $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `neg` | `riscv64` | independent | `neg $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `neg` | `thumb` | independent | `negs $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `nop` | `x86_64` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `nop` | `aarch64` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `nop` | `riscv64` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `nop` | `thumb` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `not` | `x86_64` | independent | `movq $2, $1; notq $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `not` | `aarch64` | independent | `mvn $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `not` | `riscv64` | independent | `xori $1, $2, -1` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `not` | `thumb` | independent | `mvns $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `or` | `x86_64` | @commute | `movq $2, $1; orq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `or` | `aarch64` | independent | `orr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `or` | `riscv64` | independent | `or $1, $2, $3` | distinct immediate form | `ori $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `or` | `thumb` | independent | `orrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `or` | `ptx` | independent | `or.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `outb` | `x86_64` | @pair=0,2 | `movb $1.w8, %al; movw $2.w16, %dx; outb %al, %dx` | shared register/immediate form | same as register form | 3 instructions for both forms (overlap alternative: xchgb %al, %dl; movb %ah, %dh; outb %al, %dx) |
-| `pop` | `x86_64` | independent | `popq $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `pop` | `aarch64` | independent | `ldr $1, [sp], #16` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `pop` | `riscv64` | independent | `ld $1, 0(sp); addi sp, sp, 16` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `pop` | `thumb` | independent | `pop { $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `pop2` | `x86_64` | independent | `popq $2; popq $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `pop2` | `aarch64` | independent | `ldp $2, $1, [sp], #16` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `pop2` | `riscv64` | independent | `ld $2, 0(sp); ld $1, 8(sp); addi sp, sp, 16` | shared register/immediate form | same as register form | 3 instructions for both forms |
-| `pop2` | `thumb` | independent | `pop { $2, $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `push` | `x86_64` | independent | `pushq $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `push` | `aarch64` | independent | `str $1, [sp, #-16]!` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `push` | `riscv64` | independent | `addi sp, sp, -16; sd $1, 0(sp)` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `push` | `thumb` | independent | `push { $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `push2` | `x86_64` | independent | `pushq $1; pushq $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `push2` | `aarch64` | independent | `stp $2, $1, [sp, #-16]!` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `push2` | `riscv64` | independent | `addi sp, sp, -16; sd $2, 0(sp); sd $1, 8(sp)` | shared register/immediate form | same as register form | 3 instructions for both forms |
-| `push2` | `thumb` | independent | `push { $2, $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `rdctaid` | `ptx` | independent | `mov.u32 %rt1, %ctaid.x; cvt.u64.u32 $1, %rt1;` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `rdtid` | `ptx` | independent | `mov.u32 %rt1, %tid.x; cvt.u64.u32 $1, %rt1;` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `readcr` | `x86_64` | independent | `movq %cr$2!, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `readcr` | `riscv64` | independent | `csrr $1, $2!` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ret` | `x86_64` | independent | `ret` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ret` | `aarch64` | independent | `ret` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ret` | `riscv64` | independent | `ret` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ret` | `thumb` | independent | `bx lr` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `ret` | `ptx` | independent | `ret;` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `sar` | `x86_64` | @count=1 | `movq $2, $1; movq $3, %rcx; sarq %cl, $1` | distinct immediate form | `movq $2, $1; sarq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
-| `sar` | `aarch64` | independent | `asr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `sar` | `riscv64` | independent | `sra $1, $2, $3` | distinct immediate form | `srai $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `sar` | `thumb` | independent | `asrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `sar` | `ptx` | independent | `shr.s64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `sextb` | `x86_64` | independent | `movsbq $2.w8, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sextb` | `aarch64` | independent | `sxtb $1, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sextb` | `riscv64` | independent | `slli $1, $2, 56; srai $1, $1, 56` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `sextb` | `thumb` | independent | `sxtb $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sextb` | `ptx` | independent | `shl.b64 $1, $2, 56; shr.s64 $1, $1, 56` | no immediate form; scratch materialization | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `sexth` | `x86_64` | independent | `movswq $2.w16, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sexth` | `aarch64` | independent | `sxth $1, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sexth` | `riscv64` | independent | `slli $1, $2, 48; srai $1, $1, 48` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `sexth` | `thumb` | independent | `sxth $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sexth` | `ptx` | independent | `shl.b64 $1, $2, 48; shr.s64 $1, $1, 48` | no immediate form; scratch materialization | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `shl` | `x86_64` | @count=1 | `movq $2, $1; movq $3, %rcx; shlq %cl, $1` | distinct immediate form | `movq $2, $1; shlq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
-| `shl` | `aarch64` | independent | `lsl $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `shl` | `riscv64` | independent | `sll $1, $2, $3` | distinct immediate form | `slli $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `shl` | `thumb` | independent | `lsls $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `shl` | `ptx` | independent | `shl.b64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `shr` | `x86_64` | @count=1 | `movq $2, $1; movq $3, %rcx; shrq %cl, $1` | distinct immediate form | `movq $2, $1; shrq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
-| `shr` | `aarch64` | independent | `lsr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `shr` | `riscv64` | independent | `srl $1, $2, $3` | distinct immediate form | `srli $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `shr` | `thumb` | independent | `lsrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `shr` | `ptx` | independent | `shr.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `slt` | `x86_64` | independent | `cmpq $3, $2; setl %al; movzbq %al, $1` | shared register/immediate form | same as register form | 3 instructions for both forms |
-| `slt` | `aarch64` | independent | `cmp $2, $3; cset $1, lt` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `slt` | `riscv64` | independent | `slt $1, $2, $3` | distinct immediate form | `slti $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `slt` | `ptx` | independent | `setp.lt.s64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `sltu` | `x86_64` | independent | `cmpq $3, $2; setb %al; movzbq %al, $1` | shared register/immediate form | same as register form | 3 instructions for both forms |
-| `sltu` | `aarch64` | independent | `cmp $2, $3; cset $1, lo` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `sltu` | `riscv64` | independent | `sltu $1, $2, $3` | distinct immediate form | `sltiu $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `sltu` | `ptx` | independent | `setp.lo.u64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `stb` | `x86_64` | independent | `movb $1.w8, ($2)` | distinct immediate form | `movb $1, ($2)` | register 1 instruction, immediate 1 instruction |
-| `stb` | `aarch64` | independent | `strb $1.w, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `stb` | `riscv64` | independent | `sb $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `stb` | `thumb` | independent | `strb $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sth` | `x86_64` | independent | `movw $1.w16, ($2)` | distinct immediate form | `movw $1, ($2)` | register 1 instruction, immediate 1 instruction |
-| `sth` | `aarch64` | independent | `strh $1.w, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sth` | `riscv64` | independent | `sh $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sth` | `thumb` | independent | `strh $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sti` | `x86_64` | independent | `sti` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `store` | `x86_64` | independent | `movq $1, ($2)` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `store` | `aarch64` | independent | `str $1, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `store` | `riscv64` | independent | `sd $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `store` | `thumb` | independent | `str $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `store` | `ptx` | independent | `st.global.u64 [$2], $1` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `storeoff` | `x86_64` | independent | `movq $1, $3!($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `storeoff` | `aarch64` | independent | `str $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `storeoff` | `riscv64` | independent | `sd $1, $3($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `storeoff` | `thumb` | independent | `str $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `storeoff` | `ptx` | independent | `st.global.u64 [$2+$3], $1` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `sub` | `x86_64` | @ordered | `movq $2, $1; subq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `sub` | `aarch64` | independent | `sub $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `sub` | `riscv64` | independent | `sub $1, $2, $3` | distinct immediate form | `addi $1, $2, -$3` | register 1 instruction, immediate 1 instruction |
-| `sub` | `thumb` | independent | `subs $1, $2, $3` | distinct immediate form | `subs $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `sub` | `ptx` | independent | `sub.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `syscall` | `x86_64` | @parallel=5,4,2,0 | `movq $2, %rdi; movq $3, %rsi; movq $4, %rdx; movq $1#, %rax; syscall` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 5 instructions plus one materialization move per immediate operand (parallel copies, omit identities, break cycles via r0 before loading the number) |
-| `syscall` | `aarch64` | @parallel=0,1,2,8 | `mov x0, $2; mov x1, $3; mov x2, $4; mov x8, $1#; svc #0` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 5 instructions plus one materialization move per immediate operand (parallel copies, omit identities, break cycles via r8 before loading the number) |
-| `syscall` | `riscv64` | @parallel=0,1,2,7 | `mv a0, $2; mv a1, $3; mv a2, $4; li a7, $1#; ecall` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 5 instructions plus one materialization move per immediate operand (parallel copies, omit identities, break cycles via r7 before loading the number) |
-| `tlbflush` | `x86_64` | independent | `movq %cr3, %rax; movq %rax, %cr3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `tlbflush` | `aarch64` | independent | `tlbi vmalle1` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `tlbflush` | `riscv64` | independent | `sfence.vma` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `wfi` | `x86_64` | independent | `hlt` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `wfi` | `aarch64` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `wfi` | `riscv64` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `writecr` | `x86_64` | independent | `movq $2, %rax; movq %rax, %cr$1!` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `writecr` | `riscv64` | @value=2 | `csrw $1!, $2` | distinct immediate form | `li $tmp, $2; csrw $1!, $tmp` | register 1 instruction, immediate 2 instructions |
-| `xor` | `x86_64` | @commute | `movq $2, $1; xorq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `xor` | `aarch64` | independent | `eor $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `xor` | `riscv64` | independent | `xor $1, $2, $3` | distinct immediate form | `xori $1, $2, $3` | register 1 instruction, immediate 1 instruction |
-| `xor` | `thumb` | independent | `eors $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `xor` | `ptx` | independent | `xor.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
-| `zextb` | `x86_64` | independent | `movzbq $2.w8, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zextb` | `aarch64` | independent | `uxtb $1.w, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zextb` | `riscv64` | independent | `andi $1, $2, 255` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zextb` | `thumb` | independent | `uxtb $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zextb` | `ptx` | independent | `and.b64 $1, $2, 255` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zexth` | `x86_64` | independent | `movzwq $2.w16, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zexth` | `aarch64` | independent | `uxth $1.w, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zexth` | `riscv64` | independent | `slli $1, $2, 48; srli $1, $1, 48` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
-| `zexth` | `thumb` | independent | `uxth $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
-| `zexth` | `ptx` | independent | `and.b64 $1, $2, 65535` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| Op | Target | Operands | Input order | Register form | Immediate policy | Selected immediate template | Expansion |
+|---|---|---|---|---|---|---|---|
+| `add` | `x86_64` | `base base g/s32` | independent | `leaq ($2, $3), $1` | distinct immediate form | `movq $2, $1; addq $3, $1` | register 1 instruction, immediate 2 instructions |
+| `add` | `aarch64` | `base base g/add12` | independent | `add $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `add` | `riscv64` | `base base g/s12` | independent | `add $1, $2, $3` | distinct immediate form | `addi $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `add` | `thumb` | `base base g/mod32` | independent | `adds $1, $2, $3` | distinct immediate form | `adds $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `add` | `ptx` | `base base g/int` | independent | `add.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `addr` | `x86_64` | `g symbol` | independent | `leaq $2(%rip), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `addr` | `aarch64` | `g symbol` | independent | `adrp $1, $2; add $1, $1, :lo12:$2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `addr` | `riscv64` | `g symbol` | independent | `lla $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `addr` | `thumb` | `g symbol` | independent | `ldr $1, =$2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `and` | `x86_64` | `g g g/s32` | @commute | `movq $2, $1; andq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `and` | `aarch64` | `g g g/mask64` | independent | `and $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `and` | `riscv64` | `g g g/s12` | independent | `and $1, $2, $3` | distinct immediate form | `andi $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `and` | `thumb` | `g g g/mod32` | independent | `ands $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `and` | `ptx` | `g g g/int` | independent | `and.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `barrier` | `ptx` | `` | independent | `bar.sync 0;` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `call` | `x86_64` | `symbol` | independent | `call $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `call` | `aarch64` | `symbol` | independent | `bl $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `call` | `riscv64` | `symbol` | independent | `call $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `call` | `thumb` | `symbol` | independent | `bl $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `cli` | `x86_64` | `` | independent | `cli` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `cmp` | `x86_64` | `g g/s32` | independent | `cmpq $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `cmp` | `aarch64` | `g g/add12` | independent | `cmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `cmp` | `thumb` | `g g/mod32` | independent | `cmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `csrc` | `riscv64` | `csr/u12 g` | independent | `csrc $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `csrr` | `riscv64` | `g csr/u12` | independent | `csrr $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `csrs` | `riscv64` | `csr/u12 g` | independent | `csrs $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `csrw` | `riscv64` | `csr/u12 g` | independent | `csrw $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `div` | `x86_64` | `g g/int g/int` | @protect-right=0,2 | `movq $2, %rax; cqto; idivq $3; movq %rax, $1` | distinct immediate form for operand 3 only | `movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rax, $1` | register 4 instructions, immediate 5 instructions plus a copy if input 3 is r0 or r2 |
+| `div` | `aarch64` | `g g/int g/int` | independent | `sdiv $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `div` | `riscv64` | `g g/int g/int` | independent | `div $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `div` | `thumb` | `g g/word32 g/word32` | independent | `sdiv $1, $2, $3` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `div` | `ptx` | `g g/int g/int` | independent | `div.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fabs` | `x86_64` | `fp fp` | independent | `movq $2, $tmp; btrq $(63), $tmp; movq $tmp, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
+| `fabs` | `aarch64` | `fp fp` | independent | `fabs $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fabs` | `riscv64` | `fp fp` | independent | `fabs.d $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fabs` | `ptx` | `fp fp` | independent | `abs.f64 $1, $2` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fadd` | `x86_64` | `fp fp fp` | @tied | `movsd $2, $1; addsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; addsd $1, $2; movsd $2, $1; movhlps $1, $2) |
+| `fadd` | `aarch64` | `fp fp fp` | independent | `fadd $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fadd` | `riscv64` | `fp fp fp` | independent | `fadd.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fadd` | `ptx` | `fp fp fp` | independent | `add.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fcmp` | `x86_64` | `fp fp` | independent | `ucomisd $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fcmp` | `aarch64` | `fp fp` | independent | `fcmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fdiv` | `x86_64` | `fp fp fp` | @tied | `movsd $2, $1; divsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; divsd $1, $2; movsd $2, $1; movhlps $1, $2) |
+| `fdiv` | `aarch64` | `fp fp fp` | independent | `fdiv $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fdiv` | `riscv64` | `fp fp fp` | independent | `fdiv.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fdiv` | `ptx` | `fp fp fp` | independent | `div.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fence` | `x86_64` | `` | independent | `mfence` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fence` | `aarch64` | `` | independent | `dsb sy` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fence` | `riscv64` | `` | independent | `fence iorw, iorw` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fjge` | `x86_64` | `fp fp symbol` | independent | `ucomisd $2, $1; jae $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjge` | `aarch64` | `fp fp symbol` | independent | `fcmp $1, $2; b.pl $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjge` | `riscv64` | `fp fp symbol` | independent | `fle.d $tmp, $2, $1; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjgt` | `x86_64` | `fp fp symbol` | independent | `ucomisd $2, $1; ja $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjgt` | `aarch64` | `fp fp symbol` | independent | `fcmp $1, $2; b.gt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjgt` | `riscv64` | `fp fp symbol` | independent | `flt.d $tmp, $2, $1; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjle` | `x86_64` | `fp fp symbol` | independent | `ucomisd $2, $1; jbe $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjle` | `aarch64` | `fp fp symbol` | independent | `fcmp $1, $2; b.ls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjle` | `riscv64` | `fp fp symbol` | independent | `fle.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjle` | `ptx` | `fp fp symbol` | independent | `setp.le.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjlt` | `x86_64` | `fp fp symbol` | independent | `ucomisd $2, $1; jb $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjlt` | `aarch64` | `fp fp symbol` | independent | `fcmp $1, $2; b.mi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjlt` | `riscv64` | `fp fp symbol` | independent | `flt.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjlt` | `ptx` | `fp fp symbol` | independent | `setp.lt.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjnz` | `x86_64` | `fp fp symbol` | independent | `ucomisd $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjnz` | `aarch64` | `fp fp symbol` | independent | `fcmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjnz` | `riscv64` | `fp fp symbol` | independent | `feq.d $tmp, $1, $2; beq $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjnz` | `ptx` | `fp fp symbol` | independent | `setp.ne.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjz` | `x86_64` | `fp fp symbol` | independent | `ucomisd $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjz` | `aarch64` | `fp fp symbol` | independent | `fcmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjz` | `riscv64` | `fp fp symbol` | independent | `feq.d $tmp, $1, $2; bne $tmp, zero, $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fjz` | `ptx` | `fp fp symbol` | independent | `setp.eq.f64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `fload` | `x86_64` | `fp base` | independent | `movsd ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fload` | `aarch64` | `fp base` | independent | `ldr $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fload` | `riscv64` | `fp base` | independent | `fld $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fload` | `ptx` | `fp base` | independent | `ld.global.f64 $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fmov` | `x86_64` | `fp fp/float` | independent | `movsd $2, $1` | distinct immediate form | `movsd $2!(%rip), $1` | register 1 instruction, immediate 1 instruction |
+| `fmov` | `aarch64` | `fp fp/float` | independent | `fmov $1, $2` | distinct immediate form | `adrp $tmp, $2; add $tmp, $tmp, :lo12:$2; ldr $1, [$tmp]` | register 1 instruction, immediate 3 instructions |
+| `fmov` | `riscv64` | `fp fp/float` | independent | `fmv.d $1, $2` | distinct immediate form | `lla $tmp, $2; fld $1, 0($tmp)` | register 1 instruction, immediate 2 instructions |
+| `fmov` | `ptx` | `fp fp/float` | independent | `mov.f64 $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fmul` | `x86_64` | `fp fp fp` | @tied | `movsd $2, $1; mulsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; mulsd $1, $2; movsd $2, $1; movhlps $1, $2) |
+| `fmul` | `aarch64` | `fp fp fp` | independent | `fmul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fmul` | `riscv64` | `fp fp fp` | independent | `fmul.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fmul` | `ptx` | `fp fp fp` | independent | `mul.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fneg` | `x86_64` | `fp fp` | independent | `movq $2, $tmp; btcq $(63), $tmp; movq $tmp, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one materialization move per immediate operand |
+| `fneg` | `aarch64` | `fp fp` | independent | `fneg $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fneg` | `riscv64` | `fp fp` | independent | `fneg.d $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fneg` | `ptx` | `fp fp` | independent | `neg.f64 $1, $2` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fstore` | `x86_64` | `fp base` | independent | `movsd $1, ($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fstore` | `aarch64` | `fp base` | independent | `str $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fstore` | `riscv64` | `fp base` | independent | `fsd $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fstore` | `ptx` | `fp base` | independent | `st.global.f64 [$2], $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `fsub` | `x86_64` | `fp fp fp` | @tied | `movsd $2, $1; subsd $3, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand (overlap alternative: movlhps $2, $1; subsd $1, $2; movsd $2, $1; movhlps $1, $2) |
+| `fsub` | `aarch64` | `fp fp fp` | independent | `fsub $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fsub` | `riscv64` | `fp fp fp` | independent | `fsub.d $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `fsub` | `ptx` | `fp fp fp` | independent | `sub.f64 $1, $2, $3` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `ftoi` | `x86_64` | `g fp` | independent | `cvttsd2si $2, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `ftoi` | `aarch64` | `g fp` | independent | `fcvtzs $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `ftoi` | `riscv64` | `g fp` | independent | `fcvt.l.d $1, $2, rtz` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `halt` | `x86_64` | `` | independent | `hlt` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `halt` | `aarch64` | `` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `halt` | `riscv64` | `` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `halt` | `thumb` | `` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `inb` | `x86_64` | `g/half g` | independent | `movw $1.w16, %dx; inb %dx, %al; movb %al, $2.w8` | shared register/immediate form | same as register form | 3 instructions for both forms |
+| `int` | `x86_64` | `u8` | independent | `int $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `invlpg` | `x86_64` | `g` | independent | `invlpg ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `itof` | `x86_64` | `fp g/int` | independent | `cvtsi2sdq $2, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `itof` | `aarch64` | `fp g/int` | independent | `scvtf $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `itof` | `riscv64` | `fp g/int` | independent | `fcvt.d.l $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jge` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jge` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.ge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jge` | `riscv64` | `g/int g/int symbol` | independent | `bge $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jge` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jge` | `ptx` | `g g/int symbol` | independent | `setp.ge.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jgt` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jg $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jgt` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.gt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jgt` | `riscv64` | `g/int g/int symbol` | independent | `bgt $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jgt` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bgt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jgt` | `ptx` | `g g/int symbol` | independent | `setp.gt.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhi` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; ja $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhi` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.hi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhi` | `riscv64` | `g/int g/int symbol` | independent | `bltu $2, $1, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jhi` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bhi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhi` | `ptx` | `g g/int symbol` | independent | `setp.hi.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhs` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jae $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhs` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.hs $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhs` | `riscv64` | `g/int g/int symbol` | independent | `bgeu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jhs` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bhs $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jhs` | `ptx` | `g g/int symbol` | independent | `setp.hs.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jle` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jle $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jle` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.le $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jle` | `riscv64` | `g/int g/int symbol` | independent | `ble $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jle` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; ble $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jle` | `ptx` | `g g/int symbol` | independent | `setp.le.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlo` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jb $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlo` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.lo $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlo` | `riscv64` | `g/int g/int symbol` | independent | `bltu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jlo` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; blo $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlo` | `ptx` | `g g/int symbol` | independent | `setp.lo.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jls` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jbe $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jls` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.ls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jls` | `riscv64` | `g/int g/int symbol` | independent | `bgeu $2, $1, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jls` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jls` | `ptx` | `g g/int symbol` | independent | `setp.ls.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlt` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jl $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlt` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.lt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlt` | `riscv64` | `g/int g/int symbol` | independent | `blt $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jlt` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; blt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jlt` | `ptx` | `g g/int symbol` | independent | `setp.lt.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jmp` | `x86_64` | `symbol` | independent | `jmp $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jmp` | `aarch64` | `symbol` | independent | `b $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jmp` | `riscv64` | `symbol` | independent | `j $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jmp` | `thumb` | `symbol` | independent | `b $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jmp` | `ptx` | `symbol` | independent | `bra $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `jnz` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jnz` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jnz` | `riscv64` | `g/int g/int symbol` | independent | `bne $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jnz` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; bne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jnz` | `ptx` | `g g/int symbol` | independent | `setp.ne.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jz` | `x86_64` | `g g/s32 symbol` | independent | `cmpq $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jz` | `aarch64` | `g g/add12 symbol` | independent | `cmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jz` | `riscv64` | `g/int g/int symbol` | independent | `beq $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `jz` | `thumb` | `g g/mod32 symbol` | independent | `cmp $1, $2; beq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `jz` | `ptx` | `g g/int symbol` | independent | `setp.eq.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `ldb` | `x86_64` | `g base` | independent | `movsbq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldb` | `aarch64` | `g base` | independent | `ldrsb $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldb` | `riscv64` | `g base` | independent | `lb $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldb` | `thumb` | `g base` | independent | `ldrsb $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldh` | `x86_64` | `g base` | independent | `movswq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldh` | `aarch64` | `g base` | independent | `ldrsh $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldh` | `riscv64` | `g base` | independent | `lh $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldh` | `thumb` | `g base` | independent | `ldrsh $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldub` | `x86_64` | `g base` | independent | `movzbq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldub` | `aarch64` | `g base` | independent | `ldrb $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldub` | `riscv64` | `g base` | independent | `lbu $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ldub` | `thumb` | `g base` | independent | `ldrb $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lduh` | `x86_64` | `g base` | independent | `movzwq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lduh` | `aarch64` | `g base` | independent | `ldrh $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lduh` | `riscv64` | `g base` | independent | `lhu $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lduh` | `thumb` | `g base` | independent | `ldrh $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lgdt` | `x86_64` | `g` | independent | `lgdt ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ljmp` | `x86_64` | `u16 u32` | independent | `ljmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `load` | `x86_64` | `g base` | independent | `movq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `load` | `aarch64` | `g base/int` | independent | `ldr $1, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `load` | `riscv64` | `g base/int` | independent | `ld $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `load` | `thumb` | `g base` | independent | `ldr $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `load` | `ptx` | `g base` | independent | `ld.global.u64 $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `loadoff` | `x86_64` | `g base s32` | independent | `movq $3!($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `loadoff` | `aarch64` | `g base g/offset64` | independent | `ldr $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `loadoff` | `riscv64` | `g base s12` | independent | `ld $1, $3($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `loadoff` | `thumb` | `g base g/offset32` | independent | `ldr $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `loadoff` | `ptx` | `g base g/int` | independent | `ld.global.u64 $1, [$2+$3]` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mod` | `x86_64` | `g g/int g/int` | @protect-right=0,2 | `movq $2, %rax; cqto; idivq $3; movq %rdx, $1` | distinct immediate form for operand 3 only | `movq $2, %rax; movq $3, %rcx; cqto; idivq %rcx; movq %rdx, $1` | register 4 instructions, immediate 5 instructions plus a copy if input 3 is r0 or r2 |
+| `mod` | `aarch64` | `g g/int g/int` | independent | `sdiv $quot, $2, $3; msub $1, $quot, $3, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `mod` | `riscv64` | `g g/int g/int` | independent | `rem $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mod` | `thumb` | `g g/word32 g/word32` | independent | `sdiv $quot, $2, $3; mls $1, $quot, $3, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `mov` | `x86_64` | `base base/int` | independent | `movq $2, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `mov` | `aarch64` | `base base/int` | independent | `mov $1, $2` | distinct immediate form | `ldr $1, =$2!` | register 1 instruction, immediate 1 instruction |
+| `mov` | `riscv64` | `base base/int` | independent | `mv $1, $2` | distinct immediate form | `li $1, $2` | register 1 instruction, immediate 1 instruction |
+| `mov` | `thumb` | `base base/word32` | independent | `movs $1, $2` | distinct immediate form | `ldr $1, =$2!` | register 1 instruction, immediate 1 instruction |
+| `mov` | `ptx` | `base base/int` | independent | `mov.u64 $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `mret` | `riscv64` | `` | independent | `mret` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `mul` | `x86_64` | `g g/int g/s32` | @commute | `movq $2, $1; imulq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `mul` | `aarch64` | `g g/int g/int` | independent | `mul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mul` | `riscv64` | `g g/int g/int` | independent | `mul $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mul` | `thumb` | `g g/word32 g/word32` | independent | `mul $1, $2, $3` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mul` | `ptx` | `g g/int g/int` | independent | `mul.lo.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `mulhi` | `x86_64` | `g g/int g/int` | @accumulate=0 | `movq $2, %rax; imulq $3; movq %rdx, $1` | commute into r0 when possible, otherwise no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one copy only if operand 3 remains literal after commutation |
+| `mulhi` | `aarch64` | `g g/int g/int` | independent | `smulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mulhi` | `riscv64` | `g g/int g/int` | independent | `mulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mulhi` | `ptx` | `g g/int g/int` | independent | `mul.hi.s64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `mulhiu` | `x86_64` | `g g/int g/int` | @accumulate=0 | `movq $2, %rax; mulq $3; movq %rdx, $1` | commute into r0 when possible, otherwise no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 3 instructions plus one copy only if operand 3 remains literal after commutation |
+| `mulhiu` | `aarch64` | `g g/int g/int` | independent | `umulh $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mulhiu` | `riscv64` | `g g/int g/int` | independent | `mulhu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `mulhiu` | `ptx` | `g g/int g/int` | independent | `mul.hi.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `neg` | `x86_64` | `g g/int` | independent | `movq $2, $1; negq $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `neg` | `aarch64` | `g g/int` | independent | `neg $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `neg` | `riscv64` | `g g/int` | independent | `neg $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `neg` | `thumb` | `g g/word32` | independent | `negs $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `nop` | `x86_64` | `` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `nop` | `aarch64` | `` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `nop` | `riscv64` | `` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `nop` | `thumb` | `` | independent | `nop` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `not` | `x86_64` | `g g/int` | independent | `movq $2, $1; notq $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `not` | `aarch64` | `g g/int` | independent | `mvn $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `not` | `riscv64` | `g g/int` | independent | `xori $1, $2, -1` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `not` | `thumb` | `g g/word32` | independent | `mvns $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `or` | `x86_64` | `g g g/s32` | @commute | `movq $2, $1; orq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `or` | `aarch64` | `g g g/mask64` | independent | `orr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `or` | `riscv64` | `g g g/s12` | independent | `or $1, $2, $3` | distinct immediate form | `ori $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `or` | `thumb` | `g g g/mod32` | independent | `orrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `or` | `ptx` | `g g g/int` | independent | `or.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `outb` | `x86_64` | `g/byte g/half` | @pair=0,2 | `movb $1.w8, %al; movw $2.w16, %dx; outb %al, %dx` | shared register/immediate form | same as register form | 3 instructions for both forms (overlap alternative: xchgb %al, %dl; movb %ah, %dh; outb %al, %dx) |
+| `pop` | `x86_64` | `g` | independent | `popq $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `pop` | `aarch64` | `g` | independent | `ldr $1, [sp], #16` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `pop` | `riscv64` | `g` | independent | `ld $1, 0(sp); addi sp, sp, 16` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `pop` | `thumb` | `g` | independent | `pop { $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `pop2` | `x86_64` | `g g` | independent | `popq $2; popq $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `pop2` | `aarch64` | `g g` | independent | `ldp $2, $1, [sp], #16` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `pop2` | `riscv64` | `g g` | independent | `ld $2, 0(sp); ld $1, 8(sp); addi sp, sp, 16` | shared register/immediate form | same as register form | 3 instructions for both forms |
+| `pop2` | `thumb` | `g g` | independent | `pop { $2, $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `push` | `x86_64` | `g` | independent | `pushq $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `push` | `aarch64` | `g` | independent | `str $1, [sp, #-16]!` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `push` | `riscv64` | `g` | independent | `addi sp, sp, -16; sd $1, 0(sp)` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `push` | `thumb` | `g` | independent | `push { $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `push2` | `x86_64` | `g g` | independent | `pushq $1; pushq $2` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `push2` | `aarch64` | `g g` | independent | `stp $2, $1, [sp, #-16]!` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `push2` | `riscv64` | `g g` | independent | `addi sp, sp, -16; sd $2, 0(sp); sd $1, 8(sp)` | shared register/immediate form | same as register form | 3 instructions for both forms |
+| `push2` | `thumb` | `g g` | independent | `push { $2, $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `rdctaid` | `ptx` | `g` | independent | `mov.u32 %rt1, %ctaid.x; cvt.u64.u32 $1, %rt1;` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `rdtid` | `ptx` | `g` | independent | `mov.u32 %rt1, %tid.x; cvt.u64.u32 $1, %rt1;` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `readcr` | `x86_64` | `g cr` | independent | `movq %cr$2!, $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `readcr` | `riscv64` | `g u12` | independent | `csrr $1, $2!` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ret` | `x86_64` | `` | independent | `ret` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ret` | `aarch64` | `` | independent | `ret` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ret` | `riscv64` | `` | independent | `ret` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ret` | `thumb` | `` | independent | `bx lr` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `ret` | `ptx` | `` | independent | `ret;` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `sar` | `x86_64` | `g g/int g/shift64` | @count=1 | `movq $2, $1; movq $3, %rcx; sarq %cl, $1` | distinct immediate form | `movq $2, $1; sarq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
+| `sar` | `aarch64` | `g g g/shift64` | independent | `asr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `sar` | `riscv64` | `g g g/shift64` | independent | `sra $1, $2, $3` | distinct immediate form | `srai $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `sar` | `thumb` | `g g g/right32` | independent | `asrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `sar` | `ptx` | `g g g/shift64` | independent | `shr.s64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `sextb` | `x86_64` | `g g/int` | independent | `movsbq $2.w8, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sextb` | `aarch64` | `g g/int` | independent | `sxtb $1, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sextb` | `riscv64` | `g g/int` | independent | `slli $1, $2, 56; srai $1, $1, 56` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `sextb` | `thumb` | `g g/word32` | independent | `sxtb $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sextb` | `ptx` | `g g/int` | independent | `shl.b64 $1, $2, 56; shr.s64 $1, $1, 56` | no immediate form; scratch materialization | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `sexth` | `x86_64` | `g g/int` | independent | `movswq $2.w16, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sexth` | `aarch64` | `g g/int` | independent | `sxth $1, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sexth` | `riscv64` | `g g/int` | independent | `slli $1, $2, 48; srai $1, $1, 48` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `sexth` | `thumb` | `g g/word32` | independent | `sxth $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sexth` | `ptx` | `g g/int` | independent | `shl.b64 $1, $2, 48; shr.s64 $1, $1, 48` | no immediate form; scratch materialization | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `shl` | `x86_64` | `g g/int g/shift64` | @count=1 | `movq $2, $1; movq $3, %rcx; shlq %cl, $1` | distinct immediate form | `movq $2, $1; shlq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
+| `shl` | `aarch64` | `g g g/shift64` | independent | `lsl $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `shl` | `riscv64` | `g g g/shift64` | independent | `sll $1, $2, $3` | distinct immediate form | `slli $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `shl` | `thumb` | `g g g/left32` | independent | `lsls $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `shl` | `ptx` | `g g g/shift64` | independent | `shl.b64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `shr` | `x86_64` | `g g/int g/shift64` | @count=1 | `movq $2, $1; movq $3, %rcx; shrq %cl, $1` | distinct immediate form | `movq $2, $1; shrq $3, $1` | register 3 instructions, immediate 2 instructions (operand 3 selects form, output conflicts with r1 or the variable count may add a result copy) |
+| `shr` | `aarch64` | `g g g/shift64` | independent | `lsr $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `shr` | `riscv64` | `g g g/shift64` | independent | `srl $1, $2, $3` | distinct immediate form | `srli $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `shr` | `thumb` | `g g g/right32` | independent | `lsrs $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `shr` | `ptx` | `g g g/shift64` | independent | `shr.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `slt` | `x86_64` | `g g g/s32` | independent | `cmpq $3, $2; setl %al; movzbq %al, $1` | shared register/immediate form | same as register form | 3 instructions for both forms |
+| `slt` | `aarch64` | `g g g/add12` | independent | `cmp $2, $3; cset $1, lt` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `slt` | `riscv64` | `g g g/s12` | independent | `slt $1, $2, $3` | distinct immediate form | `slti $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `slt` | `ptx` | `g g g/int` | independent | `setp.lt.s64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `sltu` | `x86_64` | `g g g/s32` | independent | `cmpq $3, $2; setb %al; movzbq %al, $1` | shared register/immediate form | same as register form | 3 instructions for both forms |
+| `sltu` | `aarch64` | `g g g/add12` | independent | `cmp $2, $3; cset $1, lo` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `sltu` | `riscv64` | `g g g/s12` | independent | `sltu $1, $2, $3` | distinct immediate form | `sltiu $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `sltu` | `ptx` | `g g g/int` | independent | `setp.lo.u64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `stb` | `x86_64` | `g/byte base` | independent | `movb $1.w8, ($2)` | distinct immediate form | `movb $1, ($2)` | register 1 instruction, immediate 1 instruction |
+| `stb` | `aarch64` | `g/int base/int` | independent | `strb $1.w, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `stb` | `riscv64` | `g/int base/int` | independent | `sb $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `stb` | `thumb` | `g/word32 base/word32` | independent | `strb $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sth` | `x86_64` | `g/half base` | independent | `movw $1.w16, ($2)` | distinct immediate form | `movw $1, ($2)` | register 1 instruction, immediate 1 instruction |
+| `sth` | `aarch64` | `g/int base/int` | independent | `strh $1.w, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sth` | `riscv64` | `g/int base/int` | independent | `sh $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sth` | `thumb` | `g/word32 base/word32` | independent | `strh $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sti` | `x86_64` | `` | independent | `sti` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `store` | `x86_64` | `g/int base/int` | independent | `movq $1, ($2)` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `store` | `aarch64` | `g/int base/int` | independent | `str $1, [$2]` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `store` | `riscv64` | `g/int base/int` | independent | `sd $1, 0($2)` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `store` | `thumb` | `g/word32 base/word32` | independent | `str $1, [$2]` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `store` | `ptx` | `g/int base/int` | independent | `st.global.u64 [$2], $1` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `storeoff` | `x86_64` | `g base s32` | independent | `movq $1, $3!($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `storeoff` | `aarch64` | `g base g/offset64` | independent | `str $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `storeoff` | `riscv64` | `g base s12` | independent | `sd $1, $3($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `storeoff` | `thumb` | `g base g/offset32` | independent | `str $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `storeoff` | `ptx` | `g base g/int` | independent | `st.global.u64 [$2+$3], $1` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `sub` | `x86_64` | `base base g/s32` | @ordered | `movq $2, $1; subq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `sub` | `aarch64` | `base base g/add12` | independent | `sub $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `sub` | `riscv64` | `base base g/neg12` | independent | `sub $1, $2, $3` | distinct immediate form | `addi $1, $2, -$3` | register 1 instruction, immediate 1 instruction |
+| `sub` | `thumb` | `base base g/mod32` | independent | `subs $1, $2, $3` | distinct immediate form | `subs $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `sub` | `ptx` | `base base g/int` | independent | `sub.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `syscall` | `x86_64` | `syscall g g g` | @parallel=5,4,2,0 | `movq $2, %rdi; movq $3, %rsi; movq $4, %rdx; movq $1#, %rax; syscall` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 5 instructions plus one materialization move per immediate operand (parallel copies, omit identities, break cycles via r0 before loading the number) |
+| `syscall` | `aarch64` | `syscall g g g` | @parallel=0,1,2,8 | `mov x0, $2; mov x1, $3; mov x2, $4; mov x8, $1#; svc #0` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 5 instructions plus one materialization move per immediate operand (parallel copies, omit identities, break cycles via r8 before loading the number) |
+| `syscall` | `riscv64` | `syscall g g g` | @parallel=0,1,2,7 | `mv a0, $2; mv a1, $3; mv a2, $4; li a7, $1#; ecall` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 5 instructions plus one materialization move per immediate operand (parallel copies, omit identities, break cycles via r7 before loading the number) |
+| `tlbflush` | `x86_64` | `` | independent | `movq %cr3, %rax; movq %rax, %cr3` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `tlbflush` | `aarch64` | `` | independent | `tlbi vmalle1` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `tlbflush` | `riscv64` | `` | independent | `sfence.vma` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `wfi` | `x86_64` | `` | independent | `hlt` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `wfi` | `aarch64` | `` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `wfi` | `riscv64` | `` | independent | `wfi` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `writecr` | `x86_64` | `cr g/int` | independent | `movq $2, %rax; movq %rax, %cr$1!` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `writecr` | `riscv64` | `u12 g/int` | @value=2 | `csrw $1!, $2` | distinct immediate form | `li $tmp, $2; csrw $1!, $tmp` | register 1 instruction, immediate 2 instructions |
+| `xor` | `x86_64` | `g g g/s32` | @commute | `movq $2, $1; xorq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
+| `xor` | `aarch64` | `g g g/mask64` | independent | `eor $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `xor` | `riscv64` | `g g g/s12` | independent | `xor $1, $2, $3` | distinct immediate form | `xori $1, $2, $3` | register 1 instruction, immediate 1 instruction |
+| `xor` | `thumb` | `g g g/mod32` | independent | `eors $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `xor` | `ptx` | `g g g/int` | independent | `xor.u64 $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `zextb` | `x86_64` | `g g/int` | independent | `movzbq $2.w8, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zextb` | `aarch64` | `g g/int` | independent | `uxtb $1.w, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zextb` | `riscv64` | `g g/int` | independent | `andi $1, $2, 255` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zextb` | `thumb` | `g g/word32` | independent | `uxtb $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zextb` | `ptx` | `g g/int` | independent | `and.b64 $1, $2, 255` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zexth` | `x86_64` | `g g/int` | independent | `movzwq $2.w16, $1` | no immediate form; scratch materialization via r9 then r8 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zexth` | `aarch64` | `g g/int` | independent | `uxth $1.w, $2.w` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zexth` | `riscv64` | `g g/int` | independent | `slli $1, $2, 48; srli $1, $1, 48` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 2 instructions plus one materialization move per immediate operand |
+| `zexth` | `thumb` | `g g/word32` | independent | `uxth $1, $2` | no immediate form; scratch materialization via r12 then r3 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `zexth` | `ptx` | `g g/int` | independent | `and.b64 $1, $2, 65535` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 
 ## Availability gaps
 
