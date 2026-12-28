@@ -1,7 +1,7 @@
 # Intrinsic compatibility across Briev dialects
 
 Design direction, 28 December 2026. [SPEC §17.5](../../spec/SPEC.md#175-intrinsic-inventory-and-lane-availability-2026-12-06)
-defines availability. This initial ledger records selected examples. The rollout
+defines availability. This initial ledger records selected examples. The remaining rollout
 below is proposed.
 
 ## What travels with an expression?
@@ -33,8 +33,8 @@ Classify each use by its contract.
 
 | Expression and context | Meaning and implementation | Boundary |
 |---|---|---|
-| `dot(a, b)` on compatible Float32 vectors in graphics | `Dot#` produces a scalar through the graphics plan | Candidate for shared mathematics. No cross-target rounding guarantee here. |
-| `normalize(v)` on a nonzero Float32 vector in graphics | `Normalize#` produces a direction at the input's evaluation frequency | Specify zero and exceptional inputs before claiming portable behaviour. |
+| `dot(a, b)` on compatible Float32 vectors in graphics | `Dot#` produces a scalar through the graphics plan | Also available on host Vec3. No cross-target rounding guarantee. |
+| `normalize(v)` on a nonzero Float32 vector in graphics | `Normalize#` produces a direction at the input's evaluation frequency | Zero length is outside the shared domain. |
 | `raster(clip, value)` in a graphics draw | `Raster#` relates vertex payloads to covered fragments under the selected interpolation rule | Requires geometry and a live clip position. No ordinary scalar fallback. |
 
 Follow the [library wrappers](../../lib/std/graphics.bv) through
@@ -51,7 +51,38 @@ as proposed, implemented, tested or rejected with a source or fixture for the
 claim. Leave unexamined combinations unknown. An emitted shader and a result
 measured on a device are different evidence.
 
-## Proposed rollout
+## Spatial mathematics, 28 December 2026
+
+[Host geometry](../../lib/std/geometry.bv) provides three-component Float
+values (`Vec3`) and column matrices (`Mat3`) for native and browser code.
+[Graphics](../../lib/std/graphics.bv) uses shaped Float32 values. These
+representations share formulas, without an ABI or implicit conversion.
+Use named functions on the host. See the [operator issue](../../BUGS.md).
+
+| Host | Graphics | Contract for finite, representable inputs |
+|---|---|---|
+| `add`, `sub`, `mul`, `scale` | `+`, `-`, vector or scalar `*` | Component arithmetic or uniform scaling |
+| `dot`, `length` | Same names | Sum of products and Euclidean norm |
+| `normalize` | Same name | Unit direction for nonzero length. A computed zero length gives zero on the host. Avoid zero in shaders. |
+| `cross` | Same name | Right-handed cross product of two three-component vectors |
+| `reflect(i,n)` | Same name | Supply unit n. Subtract twice the projection onto n from i. |
+| `mix(a,b,t)` | Same name | Scalar weight, including extrapolation beyond the endpoints |
+| `clamp(v,lo,hi)` | Same name | Clamp components between ordered scalar bounds |
+| `transform(m,v)`, `compose(a,b)` | `m * v`, `a * b` | Apply the right operand first. A homogeneous 2D translation affects points with final coordinate one. |
+
+Graphics also accepts scalar mix and clamp. Its WebGL2 vector widths are
+two through four except for cross. Use matching widths. Avoid nonfinite
+inputs and intermediate overflow or underflow, including squared lengths.
+No bitwise parity or matching NaN handling is promised.
+
+[Native](../../examples/geometry/native.bv) and [browser](../../examples/geometry/browser.rbv)
+run the [same ten checks](../../examples/geometry/spatial.bv). Zero means
+success. The [shader](../../examples/geometry/surface.abv) is a separate
+WebGL2 example. Bind clip and a per vertex and b per draw. For constant
+a = (0.3, 0.4, 0) and b = (0, 1, 0), expect RGB near (77, 8, 0) on an
+eight-bit target. This checks a combined expression, not device-wide parity.
+
+## Remaining rollout
 
 1. Establish contracts for vector and matrix arithmetic, dot and cross products,
    length, normalisation and reflection. Prefer library definitions where existing

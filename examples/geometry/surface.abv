@@ -1,0 +1,9 @@
+import { Vector } from "std/types/tensor.bv";
+import { raster, cross, length, normalize, reflect, mix, clamp } from "std/graphics.bv";
+
+defn surface(clip: Vector<Float32, 4>, a: Vector<Float32, 3>, b: Vector<Float32, 3>) {
+    let v = raster(clip, a);
+    let n = normalize(cross(v, b) + b);
+    let bounce = reflect(v, n);
+    term clamp(mix(v, bounce, length(v)), 0.0, 1.0);
+};

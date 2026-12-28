@@ -1,0 +1,34 @@
+import { Vec3, Mat3, vec3, add, sub, mul, scale, dot, cross, length, normalize,
+         reflect, mix, clamp, transform, compose } from "std/geometry.bv";
+
+defn near(a: Vec3, b: Vec3) -> Bool {
+    let delta = sub(a, b);
+    term dot(delta, delta) < 0.00000001;
+};
+
+defn spatial_checks() -> Int {
+    let x = vec3(1.0, 0.0, 0.0);
+    let y = vec3(0.0, 1.0, 0.0);
+    let z = vec3(0.0, 0.0, 1.0);
+    let v = vec3(3.0, 4.0, 0.0);
+    when dot(v, y) != 4.0 || length(v) != 5.0 { term 1; };
+    when !near(normalize(v), vec3(0.6, 0.8, 0.0)) { term 2; };
+    when !near(normalize(sub(x, x)), sub(y, y)) { term 3; };
+    when !near(cross(x, y), z) || !near(cross(y, x), scale(z, -1.0)) { term 4; };
+    when !near(reflect(v, y), vec3(3.0, -4.0, 0.0)) { term 5; };
+    let blend = mix(x, y, 1.5);
+    when !near(blend, vec3(-0.5, 1.5, 0.0)) { term 6; };
+    let lo: Float = 0.0;
+    let hi: Float = 1.0;
+    when lo <= hi {
+        when !near(clamp(blend, lo, hi), y) { term 7; };
+    };
+    when !near(mul(v, x), scale(x, 3.0)) { term 8; };
+    // A quarter turn and a translation in homogeneous 2D coordinates.
+    let rotate = Mat3 { x: y, y: scale(x, -1.0), z: z };
+    let shift = Mat3 { x: x, y: y, z: add(x, z) };
+    let p = add(x, z);
+    when !near(transform(compose(shift, rotate), p), vec3(1.0, 1.0, 1.0)) { term 9; };
+    when !near(transform(compose(rotate, shift), p), vec3(0.0, 2.0, 1.0)) { term 10; };
+    term 0;
+};

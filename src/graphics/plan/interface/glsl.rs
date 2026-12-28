@@ -19,6 +19,7 @@ fn expression(step: &Step) -> Result<String, String> {
         (Kind::Binary(op), [a, b]) => Ok(format!("v{a} {op} v{b}")),
         (Kind::Call(f), [a]) => Ok(format!("{}(v{a})", f.name())),
         (Kind::Call(f), [a, b]) => Ok(format!("{}(v{a}, v{b})", f.name())),
+        (Kind::Call(f), [a, b, c]) => Ok(format!("{}(v{a}, v{b}, v{c})", f.name())),
         _ => Err(format!("invalid WebGL2 operand list at %{}", step.value.id)),
     }
 }

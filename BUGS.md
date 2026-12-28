@@ -1,3 +1,15 @@
+## 2026-12-28 — Struct operator result loses its shape in native lowering (open)
+
+In the [spatial example](examples/geometry/spatial.bv) environment, import
+`Vec3`, `vec3`, `add`, `sub`, and `mul`. Declare `impl Vec3` with
+`op Add(Vec3): add(#Lh, #Rh);` and analogous Sub and Mul bindings.
+In a beginprogram node, assign `let a = vec3(1.0, 2.0, 3.0);` then
+`let b = Add#(a, a);` and compare `b.y` to 4.0. Checking succeeds but
+the native emitter sees an Int receiver and panics in
+[emit_expr.rs](src/backend/llvm/emit_expr.rs). Infix `a + a` is rejected
+during checking. The exact point of type loss is unknown. Use `add(a, a)`
+until operator dispatch preserves the result type through lowering.
+
 ## 2026-12-28 — Overwrite lost address exposure
 
 An HIR probe took the address of a local, overwrote the local with 9,

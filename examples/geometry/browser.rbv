@@ -1,0 +1,12 @@
+import { spatial_checks } from "./spatial.bv";
+let result: Int = -1;
+let done: Bool = false;
+node run [!done][done] {
+    result = spatial_checks();
+    done = true;
+    term;
+};
+<view>
+<p>Spatial checks (0 means success)</p>
+<output b-text="result"></output>
+</view>

@@ -84,6 +84,7 @@ const position = [-1,-1,0,1, 1,-1,0,1, 0,1,0,1];
 const normal = [0,0,1, 0,0,1, 0,0,1];
 const tint = [1,0,0,1, 1,0,0,1, 1,0,0,1];
 const data = { clip: position, position, normal, tint, 's.normal': normal, 's.material.tint': tint,
+    a: [0.3,0.4,0, 0.3,0.4,0, 0.3,0.4,0], b: [0,1,0],
     light: [0,0,0.5], projection: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
     model: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1] };
 
@@ -95,6 +96,8 @@ try {
         compile('paint', args),
         compile('lighting', '--entry shade --vertex position,normal --instance model --draw projection,light'),
         compile('surface', '--entry shade --vertex clip,s --draw light'),
+        compile('geometry', '--entry surface --vertex clip,a --draw b',
+            readFileSync('examples/geometry/surface.abv', 'utf8')),
         compile('dim', args, paint.replace('tint);', 'tint) * 0.25;')),
         compile('moved', args + ' --draw offset', paint.replace('defn paint(', 'defn paint(offset: Vector<Float32, 4>, ').replace('raster(clip,', 'raster(clip + offset,')),
     ];
@@ -108,7 +111,10 @@ try {
     assert.equal(pixels.dim[0], 64);
     assert.equal(pixels.surface[0], 128);
     assert.equal(pixels.lighting[0], 128);
-    console.log('WebGL2 linked and drew five generated pairs, rejected mismatched pair', pixels);
+    // RGB before quantisation is (0.3, 0.4 - 0.4/1.09, 0). A vec3 output has no alpha contract.
+    const expected = [0.3, 0.4 - 0.4 / 1.09, 0];
+    expected.forEach((v, i) => assert.ok(Math.abs(pixels.geometry[i] - v * 255) <= 1));
+    console.log('WebGL2 linked and drew six generated pairs, rejected mismatched pair', pixels);
 } finally {
     await browser?.close();
     rmSync(dir, { recursive: true, force: true });
