@@ -91,3 +91,30 @@ Append package results as the work progresses.
 ## Change history
 
 - 2026-12-28T10:23:17+01:00 — Plan created before implementation.
+
+- 2026-12-28 — Baseline QEMU matrix failed 40/240 on RV64 and 0/180
+  on AArch64. Concurrent debug and release builds targeted the same
+  compiler-in-briv runtime archive and the release build lost an object.
+  Serialize the builds and rerun the release gate.
+- 2026-12-28 — The first backend run passed both branch tests but rejected
+  all four frame-zero string routines. The proof checker fences implicit
+  materialization. Model only a local branch with an integer literal and
+  mapped caller scratch registers loaded by a direct mov. Retain the
+  fixed-stack path requirement and reject preservation claims across
+  control flow. Avoid leaking the register names on each allocator query
+  by borrowing scalar values from the registry.
+- 2026-12-28 — First BAD-001/002 slice after SPEC commit e7a5f4546.
+  The two branch regressions failed before the registry change. After
+  the frame proof update 1,115 backend tests passed. Release QEMU results
+  were 0/240 failures on RV64 and 0/180 on AArch64. Cases use all ten
+  predicates, inputs 7/0, 0/0, 7/3, 3/3, 1/3 and -1/3, r8, r10 and r11
+  plus physical t2 on RV64. Each checks both the decision and the input
+  after the join. Keep raw values out of the scratch pair. Remaining
+  work includes named constant and alias analysis, implicit clobber
+  inventory, both-edge raw liveness, scratch modes and immediate legality.
+  Reserving both registers reduces the available symbolic pool. Measure
+  pressure before introducing more selective allocation. Final gate logs,
+  matrix.py, before/after assembly and diagnostic diffs stay in the
+  private task directory. The evidence runner includes IR determinism,
+  Clippy, dependency, secret and link checks in addition to the gates above.
+- 2026-12-28 — The conformance filter excluded all sources under the original scratch directory named compiler. Renamed it briev-lang and restarted qualification without changing the suite.

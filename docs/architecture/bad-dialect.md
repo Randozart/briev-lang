@@ -240,9 +240,16 @@ per-target `"target:reg-form|imm-form"` fields:
   error — `mov r0, msg` on x86 would load MEMORY, not the address; the
   compiler rejects it and points at `addr`.
 - `;` inside a template splits into separate emitted lines (riscv push/pop).
-- Templates may name physical registers directly (x86 `div` clobbers
-  `%rax`/`%rdx`; riscv branch-imm borrows `t0`) — the row author's
-  contract, disclosed here.
+- Templates may name physical registers directly. For example, x86 `div`
+  clobbers `%rax` and `%rdx`. The row author must disclose fixed clobbers.
+- RV64 integer branches compare registers. An immediate uses the shared
+  materializer. Comparing `r8` (`t0`) with three loads three into `r10`
+  (`t2`). Comparing `r10` with three uses `r11` (`t3`) instead. Register-only
+  comparisons use neither temporary. A local integer comparison with a direct scratch load can retain a
+  fixed zero-frame proof. This grants no preservation proof across a
+  branch. Explicit register programs must keep
+  unrelated live values out of the scratch pair across materialization.
+  This rule applies even when the branch falls through.
 
 `addr d, sym` is the portable address-of op (`leaq sym(%rip), %rdi` /
 `adr` / `la`). `cmp` has **no riscv64 row** — riscv has no flags; use the
@@ -297,7 +304,8 @@ Key contract rules:
   verified `.bad` → IR lowering exists.
 - **Portable allocator window.** The assembly+ allocator uses the portable
   `r0`–`r15` and `f0`–`f15` rows that exist on the target, excluding return
-  registers `r0`/`f0`, reserved ABI parameters and declared clobbers, and
+  registers `r0`/`f0`, reserved ABI parameters, declared clobbers and both
+  configured integer materialization registers. The allocator
   reserves up to two spill scratches per class from the callee-saved tail. It
   does not automatically select target-only architectural registers.
 

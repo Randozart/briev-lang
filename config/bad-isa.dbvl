@@ -73,11 +73,11 @@ store: "2"; "thumb:str $1, [$2]|-"; "x86_64:movq $1, ($2)|-"; "aarch64:str $1, [
 
 // ── Control flow ─────────────────────────────────────────────────────
 // Branches are compare-and-branch (3 operands) so they port to riscv64,
-// which has no flags. riscv beq/bne take registers only — the imm form
-// borrows t0 (caller-saved, disclosed).
+// which has no flags. RV64 takes registers only. Use the shared materializer
+// so a temporary never overwrites the value being compared (r8 maps to t0).
 jmp: "1"; "thumb:b $1"; "x86_64:jmp $1"; "aarch64:b $1"; "riscv64:j $1"; "sym"; "ptx:bra $1"; "roles";
-jz: "3"; "thumb:cmp $1, $2; beq $3"; "x86_64:cmpq $2, $1; je $3"; "aarch64:cmp $1, $2; b.eq $3"; "riscv64:beq $1, $2, $3|li t0, $2; beq $1, t0, $3"; "sym"; "ptx:setp.eq.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jnz: "3"; "thumb:cmp $1, $2; bne $3"; "x86_64:cmpq $2, $1; jne $3"; "aarch64:cmp $1, $2; b.ne $3"; "riscv64:bne $1, $2, $3|li t0, $2; bne $1, t0, $3"; "sym"; "ptx:setp.ne.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jz: "3"; "thumb:cmp $1, $2; beq $3"; "x86_64:cmpq $2, $1; je $3"; "aarch64:cmp $1, $2; b.eq $3"; "riscv64:beq $1, $2, $3|-"; "sym"; "ptx:setp.eq.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jnz: "3"; "thumb:cmp $1, $2; bne $3"; "x86_64:cmpq $2, $1; jne $3"; "aarch64:cmp $1, $2; b.ne $3"; "riscv64:bne $1, $2, $3|-"; "sym"; "ptx:setp.ne.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
 // cmp is flag-based; riscv64 has no flags, so it has NO riscv64 row —
 // using cmp under a riscv64 target is a loud capability error. Use jz/jnz.
 cmp: "2"; "thumb:cmp $1, $2"; "x86_64:cmpq $2, $1"; "aarch64:cmp $1, $2"; "roles u1,u2";
@@ -112,16 +112,16 @@ halt: "0"; "thumb:wfi"; "x86_64:hlt"; "aarch64:wfi"; "riscv64:wfi"; "roles";
 // ── Application-grade ISA (2026-09-21, application-grade plan) ───────
 // Branches are compare-and-branch; unsigned names are ARM-style
 // (jlo/jls/jhi/jhs ↔ x86 jb/jbe/ja/jae ↔ riscv bltu/bgeu/bltu/bgeu).
-// riscv has no register-compare branches — the imm forms borrow t0
-// (caller-saved, disclosed).
-jlt: "3"; "thumb:cmp $1, $2; blt $3"; "x86_64:cmpq $2, $1; jl $3"; "aarch64:cmp $1, $2; b.lt $3"; "riscv64:blt $1, $2, $3|li t0, $2; blt $1, t0, $3"; "sym"; "ptx:setp.lt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jle: "3"; "thumb:cmp $1, $2; ble $3"; "x86_64:cmpq $2, $1; jle $3"; "aarch64:cmp $1, $2; b.le $3"; "riscv64:ble $1, $2, $3|li t0, $2; ble $1, t0, $3"; "sym"; "ptx:setp.le.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jgt: "3"; "thumb:cmp $1, $2; bgt $3"; "x86_64:cmpq $2, $1; jg $3"; "aarch64:cmp $1, $2; b.gt $3"; "riscv64:bgt $1, $2, $3|li t0, $2; bgt $1, t0, $3"; "sym"; "ptx:setp.gt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jge: "3"; "thumb:cmp $1, $2; bge $3"; "x86_64:cmpq $2, $1; jge $3"; "aarch64:cmp $1, $2; b.ge $3"; "riscv64:bge $1, $2, $3|li t0, $2; bge $1, t0, $3"; "sym"; "ptx:setp.ge.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jlo: "3"; "thumb:cmp $1, $2; blo $3"; "x86_64:cmpq $2, $1; jb $3"; "aarch64:cmp $1, $2; b.lo $3"; "riscv64:bltu $1, $2, $3|li t0, $2; bltu $1, t0, $3"; "sym"; "ptx:setp.lo.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jls: "3"; "thumb:cmp $1, $2; bls $3"; "x86_64:cmpq $2, $1; jbe $3"; "aarch64:cmp $1, $2; b.ls $3"; "riscv64:bgeu $2, $1, $3|li t0, $2; bgeu t0, $1, $3"; "sym"; "ptx:setp.ls.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jhi: "3"; "thumb:cmp $1, $2; bhi $3"; "x86_64:cmpq $2, $1; ja $3"; "aarch64:cmp $1, $2; b.hi $3"; "riscv64:bltu $2, $1, $3|li t0, $2; bltu t0, $1, $3"; "sym"; "ptx:setp.hi.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
-jhs: "3"; "thumb:cmp $1, $2; bhs $3"; "x86_64:cmpq $2, $1; jae $3"; "aarch64:cmp $1, $2; b.hs $3"; "riscv64:bgeu $1, $2, $3|li t0, $2; bgeu $1, t0, $3"; "sym"; "ptx:setp.hs.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+// RV64 compares registers. Materialize constants before applying any
+// operand reversal in the unsigned register templates.
+jlt: "3"; "thumb:cmp $1, $2; blt $3"; "x86_64:cmpq $2, $1; jl $3"; "aarch64:cmp $1, $2; b.lt $3"; "riscv64:blt $1, $2, $3|-"; "sym"; "ptx:setp.lt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jle: "3"; "thumb:cmp $1, $2; ble $3"; "x86_64:cmpq $2, $1; jle $3"; "aarch64:cmp $1, $2; b.le $3"; "riscv64:ble $1, $2, $3|-"; "sym"; "ptx:setp.le.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jgt: "3"; "thumb:cmp $1, $2; bgt $3"; "x86_64:cmpq $2, $1; jg $3"; "aarch64:cmp $1, $2; b.gt $3"; "riscv64:bgt $1, $2, $3|-"; "sym"; "ptx:setp.gt.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jge: "3"; "thumb:cmp $1, $2; bge $3"; "x86_64:cmpq $2, $1; jge $3"; "aarch64:cmp $1, $2; b.ge $3"; "riscv64:bge $1, $2, $3|-"; "sym"; "ptx:setp.ge.s64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jlo: "3"; "thumb:cmp $1, $2; blo $3"; "x86_64:cmpq $2, $1; jb $3"; "aarch64:cmp $1, $2; b.lo $3"; "riscv64:bltu $1, $2, $3|-"; "sym"; "ptx:setp.lo.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jls: "3"; "thumb:cmp $1, $2; bls $3"; "x86_64:cmpq $2, $1; jbe $3"; "aarch64:cmp $1, $2; b.ls $3"; "riscv64:bgeu $2, $1, $3|-"; "sym"; "ptx:setp.ls.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jhi: "3"; "thumb:cmp $1, $2; bhi $3"; "x86_64:cmpq $2, $1; ja $3"; "aarch64:cmp $1, $2; b.hi $3"; "riscv64:bltu $2, $1, $3|-"; "sym"; "ptx:setp.hi.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
+jhs: "3"; "thumb:cmp $1, $2; bhs $3"; "x86_64:cmpq $2, $1; jae $3"; "aarch64:cmp $1, $2; b.hs $3"; "riscv64:bgeu $1, $2, $3|-"; "sym"; "ptx:setp.hs.u64 %p1, $1, $2; @%p1 bra $3"; "roles u1,u2";
 
 // Logic (3-op destinations everywhere; x86 = copy-then-op so `and` keeps
 // its 2-operand encoding without leaking into the portable arity).

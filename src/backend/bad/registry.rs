@@ -727,14 +727,14 @@ impl BadRegisters {
 
     /// Primary integer scratch for immediate materialization. Canonical
     /// portable name (`r9` etc.) — resolved through the normal map.
-    pub fn scratch_int(&self, family: &str) -> Option<&'static str> {
-        self.scalar("scratch_int", family).map(leak_static)
+    pub fn scratch_int(&self, family: &str) -> Option<&str> {
+        self.scalar("scratch_int", family)
     }
 
     /// Secondary integer scratch when the primary is live or two
     /// operands need materialization.
-    pub fn scratch_int2(&self, family: &str) -> Option<&'static str> {
-        self.scalar("scratch_int2", family).map(leak_static)
+    pub fn scratch_int2(&self, family: &str) -> Option<&str> {
+        self.scalar("scratch_int2", family)
     }
 
     /// The portable `push` stack decrement per target.

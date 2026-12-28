@@ -171,6 +171,7 @@ The assembly+ allocator uses the portable register window only:
 - Integer pool: portable `r0`–`r15` rows that exist on the target.
 - Float pool: portable `f0`–`f15` rows that exist on the target.
 - `r0` and `f0` are excluded as return registers; parameters reserved by the recipe and registers named in an operation's `clobbers` are excluded.
+- Configured integer materialization registers are excluded from homes and spill scratches.
 - Up to two spill scratches per class are reserved from the callee-saved tail.
 - When a class runs out of registers, values spill to frame slots; a requirement that needs a scratch but leaves none is a compile error.
 - No target-only architectural register is picked automatically. Adding a register binding is a `config/bad-registers.dbvl` change, not an implicit allocator choice.
@@ -394,42 +395,42 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `itof` | `riscv64` | independent | `fcvt.d.l $1, $2` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jge` | `x86_64` | independent | `cmpq $2, $1; jge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jge` | `aarch64` | independent | `cmp $1, $2; b.ge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jge` | `riscv64` | independent | `bge $1, $2, $3` | distinct immediate form | `li t0, $2; bge $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jge` | `riscv64` | independent | `bge $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jge` | `thumb` | independent | `cmp $1, $2; bge $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jge` | `ptx` | independent | `setp.ge.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jgt` | `x86_64` | independent | `cmpq $2, $1; jg $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jgt` | `aarch64` | independent | `cmp $1, $2; b.gt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jgt` | `riscv64` | independent | `bgt $1, $2, $3` | distinct immediate form | `li t0, $2; bgt $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jgt` | `riscv64` | independent | `bgt $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jgt` | `thumb` | independent | `cmp $1, $2; bgt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jgt` | `ptx` | independent | `setp.gt.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jhi` | `x86_64` | independent | `cmpq $2, $1; ja $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jhi` | `aarch64` | independent | `cmp $1, $2; b.hi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhi` | `riscv64` | independent | `bltu $2, $1, $3` | distinct immediate form | `li t0, $2; bltu t0, $1, $3` | register 1 instruction, immediate 2 instructions |
+| `jhi` | `riscv64` | independent | `bltu $2, $1, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jhi` | `thumb` | independent | `cmp $1, $2; bhi $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jhi` | `ptx` | independent | `setp.hi.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jhs` | `x86_64` | independent | `cmpq $2, $1; jae $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jhs` | `aarch64` | independent | `cmp $1, $2; b.hs $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jhs` | `riscv64` | independent | `bgeu $1, $2, $3` | distinct immediate form | `li t0, $2; bgeu $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jhs` | `riscv64` | independent | `bgeu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jhs` | `thumb` | independent | `cmp $1, $2; bhs $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jhs` | `ptx` | independent | `setp.hs.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jle` | `x86_64` | independent | `cmpq $2, $1; jle $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jle` | `aarch64` | independent | `cmp $1, $2; b.le $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jle` | `riscv64` | independent | `ble $1, $2, $3` | distinct immediate form | `li t0, $2; ble $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jle` | `riscv64` | independent | `ble $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jle` | `thumb` | independent | `cmp $1, $2; ble $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jle` | `ptx` | independent | `setp.le.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jlo` | `x86_64` | independent | `cmpq $2, $1; jb $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jlo` | `aarch64` | independent | `cmp $1, $2; b.lo $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlo` | `riscv64` | independent | `bltu $1, $2, $3` | distinct immediate form | `li t0, $2; bltu $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jlo` | `riscv64` | independent | `bltu $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jlo` | `thumb` | independent | `cmp $1, $2; blo $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jlo` | `ptx` | independent | `setp.lo.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jls` | `x86_64` | independent | `cmpq $2, $1; jbe $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jls` | `aarch64` | independent | `cmp $1, $2; b.ls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jls` | `riscv64` | independent | `bgeu $2, $1, $3` | distinct immediate form | `li t0, $2; bgeu t0, $1, $3` | register 1 instruction, immediate 2 instructions |
+| `jls` | `riscv64` | independent | `bgeu $2, $1, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jls` | `thumb` | independent | `cmp $1, $2; bls $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jls` | `ptx` | independent | `setp.ls.u64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jlt` | `x86_64` | independent | `cmpq $2, $1; jl $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jlt` | `aarch64` | independent | `cmp $1, $2; b.lt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jlt` | `riscv64` | independent | `blt $1, $2, $3` | distinct immediate form | `li t0, $2; blt $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jlt` | `riscv64` | independent | `blt $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jlt` | `thumb` | independent | `cmp $1, $2; blt $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jlt` | `ptx` | independent | `setp.lt.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jmp` | `x86_64` | independent | `jmp $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
@@ -439,12 +440,12 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `jmp` | `ptx` | independent | `bra $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `jnz` | `x86_64` | independent | `cmpq $2, $1; jne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jnz` | `aarch64` | independent | `cmp $1, $2; b.ne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jnz` | `riscv64` | independent | `bne $1, $2, $3` | distinct immediate form | `li t0, $2; bne $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jnz` | `riscv64` | independent | `bne $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jnz` | `thumb` | independent | `cmp $1, $2; bne $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jnz` | `ptx` | independent | `setp.ne.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jz` | `x86_64` | independent | `cmpq $2, $1; je $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jz` | `aarch64` | independent | `cmp $1, $2; b.eq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
-| `jz` | `riscv64` | independent | `beq $1, $2, $3` | distinct immediate form | `li t0, $2; beq $1, t0, $3` | register 1 instruction, immediate 2 instructions |
+| `jz` | `riscv64` | independent | `beq $1, $2, $3` | no immediate form; scratch materialization via r10 then r11 | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
 | `jz` | `thumb` | independent | `cmp $1, $2; beq $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `jz` | `ptx` | independent | `setp.eq.s64 %p1, $1, $2; @%p1 bra $3` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `ldb` | `x86_64` | independent | `movsbq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |

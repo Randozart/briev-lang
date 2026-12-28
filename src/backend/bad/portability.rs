@@ -1133,6 +1133,7 @@ fn render_addressing(out: &mut String, _ledger: &PortabilityLedger) {
          - Float pool: portable `f0`–`f15` rows that exist on the target.\n\
          - `r0` and `f0` are excluded as return registers; parameters reserved by the recipe \
          and registers named in an operation's `clobbers` are excluded.\n\
+         - Configured integer materialization registers are excluded from homes and spill scratches.\n\
          - Up to two spill scratches per class are reserved from the callee-saved tail.\n\
          - When a class runs out of registers, values spill to frame slots; a requirement that \
          needs a scratch but leaves none is a compile error.\n\

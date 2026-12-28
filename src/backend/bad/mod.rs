@@ -1488,13 +1488,56 @@ mod appgrade_tests {
     }
 
     #[test]
-    fn riscv_branch_imm_borrows_t0() {
-        let riscv = lower_ok("l:\n    jlt r0, 10, l\n    ret\n", "riscv64");
-        assert!(
-            riscv.contains("li t0, 10") && riscv.contains("blt a0, t0, l"),
-            "{}",
-            riscv
-        );
+    fn riscv_branch_immediates_preserve_inputs_and_order() {
+        // r8 is t0. The old immediate templates overwrote it before comparison.
+        for (op, branch) in [
+            ("jz", "beq t0, t2"),
+            ("jnz", "bne t0, t2"),
+            ("jlt", "blt t0, t2"),
+            ("jle", "ble t0, t2"),
+            ("jgt", "bgt t0, t2"),
+            ("jge", "bge t0, t2"),
+            ("jlo", "bltu t0, t2"),
+            ("jls", "bgeu t2, t0"),
+            ("jhi", "bltu t2, t0"),
+            ("jhs", "bgeu t0, t2"),
+        ] {
+            let src = format!("l:\n    {op} r8, 3, l\n    ret\n");
+            let asm = lower_ok(&src, "riscv64");
+            assert!(
+                asm.contains(&format!("li t2, 3\n{branch}, l")),
+                "{op}: {asm}"
+            );
+        }
+    }
+
+    #[test]
+    fn riscv_branch_immediates_respect_scratch_aliases() {
+        for (input, reg, scratch) in [
+            ("r0", "a0", "t2"),
+            ("r10", "t2", "t3"),
+            ("t2", "t2", "t3"),
+            ("value", "t2", "t3"),
+            ("r11", "t3", "t2"),
+        ] {
+            let src = format!("alias value = r10\nl:\n    jz {input}, 0, l\n    ret\n");
+            let asm = lower_ok(&src, "riscv64");
+            let expected = format!("li {scratch}, 0\nbeq {reg}, {scratch}, l");
+            assert!(asm.contains(&expected), "{input}: {asm}");
+        }
+    }
+
+    #[test]
+    fn branch_materialization_proves_only_a_fixed_frame() {
+        let src = "f: [frame: 0]\n    jz r10, 3, .done\n.done:\n    ret\n";
+        let asm = lower_ok(src, "riscv64");
+        assert!(asm.contains("li t3, 3"), "{asm}");
+        let preserve = src.replace("frame: 0", "r11 preserved");
+        let err = generate(&preserve, "riscv64").unwrap_err();
+        assert!(err.contains("outside the straight-line proof"), "{err}");
+        let skip = src.replace(".done:\n", "    push r0\n    pop r0\n.done:\n");
+        let err = generate(&skip, "riscv64").unwrap_err();
+        assert!(err.contains("stack effects"), "{err}");
     }
 
     #[test]
