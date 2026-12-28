@@ -54,3 +54,17 @@ fn test_transaction_with_contract() {
     assert!(matches!(t.contract.pre_condition, Expr::BinaryOp(..)));
     assert!(matches!(t.contract.post_condition, Expr::BinaryOp(..)));
 }
+
+#[test]
+fn nested_list_precondition_is_not_an_omitted_precondition() {
+    let program = parse_program("defn f(x: Int) -> Int [[x, x][0] == x] { term x; }");
+    let TopLevel::Definition(def) = &program[0] else {
+        panic!("expected definition")
+    };
+    assert!(matches!(
+        def.contract.pre_condition,
+        Expr::BinaryOp(BinaryOpKind::Eq, ..)
+    ));
+    assert_eq!(def.contract.post_condition, Expr::Bool(true));
+    assert!(!def.contract.explicit);
+}

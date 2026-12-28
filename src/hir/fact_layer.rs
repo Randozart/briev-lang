@@ -3040,6 +3040,11 @@ impl LocalBorrows {
                 right,
                 op: BinaryOpKind::Add | BinaryOpKind::Sub | BinaryOpKind::Mul,
             } => self.scalar(left, site) && self.scalar(right, site),
+            HirExprKind::Match { scrutinee, arms } => {
+                self.test_value(scrutinee, site)
+                    && !arms.is_empty()
+                    && arms.iter().all(|arm| self.scalar_arm(arm, site).is_some())
+            }
             _ => false,
         }
     }
@@ -3095,20 +3100,23 @@ impl LocalBorrows {
         Some(())
     }
 
-    // 2026-12-28: only the HIR value pass knows parameter types. Keep
-    // structured transfers out of the early escape check until it has them.
-    fn structured(callable: &HirCallable) -> Option<Self> {
+    // 2026-12-28: share typed inputs and the complete transfer between
+    // return diagnostics and retirement. Only the latter consumes use sites.
+    fn structured<'a>(
+        params: impl Iterator<Item = (&'a str, &'a crate::ast::Type)>,
+        body: &[HirStmt],
+    ) -> Option<Self> {
         use crate::ast::Type;
         let mut proof = Self::default();
-        for param in &callable.params {
-            let input = match &param.ty {
+        for (name, ty) in params {
+            let input = match ty {
                 ty if *ty == Type::int() => LocalSource::Input,
                 ty if *ty == Type::bool_() => LocalSource::Flag,
                 _ => LocalSource::Opaque,
             };
-            proof.bind(&param.name, input)?;
+            proof.bind(name, input)?;
         }
-        for stmt in &callable.body.statements {
+        for stmt in body {
             proof.transfer(stmt, stmt.id)?;
         }
         Some(proof)
@@ -3123,13 +3131,22 @@ impl LocalBorrows {
 
     // Only the lexical environment is scoped. Uses on any path advance
     // the same root to the enclosing statement, including zero-trip joins.
-    fn scoped(&mut self, body: &[HirStmt], item: Option<&str>, site: NodeId) -> Option<()> {
+    fn scoped(
+        &mut self,
+        body: &[HirStmt],
+        item: Option<&str>,
+        site: NodeId,
+        result: Option<&HirExpr>,
+    ) -> Option<()> {
         let outer = self.values.clone();
         if let Some(name) = item {
             self.bind(name, LocalSource::Input)?;
         }
         for stmt in body {
             self.transfer(stmt, site)?;
+        }
+        if let Some(result) = result {
+            self.scalar(result, site).then_some(())?;
         }
         self.values = outer;
         Some(())
@@ -3155,22 +3172,39 @@ impl LocalBorrows {
         }
     }
 
-    fn match_arm(&mut self, arm: &super::expr::HirMatchArm, site: NodeId) -> Option<()> {
+    fn check_arm_header(&mut self, arm: &super::expr::HirMatchArm, site: NodeId) -> Option<()> {
         simple_borrow_pattern(&arm.pattern).then_some(())?;
         if let Some(guard) = &arm.guard {
             self.test_value(guard, site).then_some(())?;
         }
+        Some(())
+    }
+
+    fn scalar_arm(&mut self, arm: &super::expr::HirMatchArm, site: NodeId) -> Option<()> {
+        self.check_arm_header(arm, site)?;
+        let HirExprKind::Block(body) = &arm.body.kind else {
+            return self.scalar(&arm.body, site).then_some(());
+        };
+        let (tail, prefix) = body.split_last()?;
+        let HirStmtKind::Expression(result) = &tail.kind else {
+            return None;
+        };
+        self.scoped(prefix, None, site, Some(result))
+    }
+
+    fn match_arm(&mut self, arm: &super::expr::HirMatchArm, site: NodeId) -> Option<()> {
+        self.check_arm_header(arm, site)?;
         let HirExprKind::Block(body) = &arm.body.kind else {
             return None;
         };
-        self.scoped(body, None, site)
+        self.scoped(body, None, site, None)
     }
 
     fn transfer(&mut self, stmt: &HirStmt, site: NodeId) -> Option<()> {
         match &stmt.kind {
             HirStmtKind::Guarded(condition, body) => {
                 self.test_value(condition, site).then_some(())?;
-                self.scoped(body, None, site)
+                self.scoped(body, None, site, None)
             }
             HirStmtKind::Expression(HirExpr {
                 kind: HirExprKind::Match { scrutinee, arms },
@@ -3194,18 +3228,10 @@ impl LocalBorrows {
                 (self.scalar(start, site) && self.scalar(end, site)).then_some(())?;
                 // No pointer can be rebound or carried out of the body.
                 // Thus every iteration has the same incoming alias map.
-                self.scoped(body, Some(item), site)
+                self.scoped(body, Some(item), site, None)
             }
             _ => self.step(stmt, site),
         }
-    }
-
-    fn prove(body: &[HirStmt]) -> Option<Self> {
-        let mut proof = Self::default();
-        for stmt in body {
-            proof.step(stmt, stmt.id)?;
-        }
-        Some(proof)
     }
 }
 
@@ -3241,8 +3267,12 @@ fn contains_local_borrow(stmt: &HirStmt) -> bool {
 
 // 2026-12-28: the early escape checker sees address taint on scalar
 // loads. Reuse this proof until it can consume checked HIR directly.
-pub(crate) fn closed_scalar_borrows(body: &[crate::ast::Statement]) -> bool {
-    LocalBorrows::prove(&crate::hir::lower_body_statements(body))
+pub(crate) fn closed_scalar_borrows(
+    params: &[(String, crate::ast::Type)],
+    body: &[crate::ast::Statement],
+) -> bool {
+    let inputs = params.iter().map(|(name, ty)| (name.as_str(), ty));
+    LocalBorrows::structured(inputs, &crate::hir::lower_body_statements(body))
         .is_some_and(|proof| !proof.last.is_empty())
 }
 
@@ -3261,7 +3291,8 @@ fn borrow_retirements(callable: &HirCallable) -> BTreeMap<NodeId, BTreeSet<HirVa
     if !callable.body.statements.iter().any(contains_local_borrow) {
         return ends;
     }
-    let Some(proof) = LocalBorrows::structured(callable) else {
+    let inputs = callable.params.iter().map(|p| (p.name.as_str(), &p.ty));
+    let Some(proof) = LocalBorrows::structured(inputs, &callable.body.statements) else {
         return ends;
     };
     for (statement, last) in proof.last {

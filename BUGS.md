@@ -12,13 +12,16 @@ overwrite from establishing its exact range. The [structured proof](docs/plans/2
 now accounts for all supported arms and range iterations. A later alias use
 or an unknown consumer on even one path still blocks recovery.
 
-**Open early-checker case.** With local integer `x` initialized to 1,
-`p = &x` and `q = p`, a range loop containing
+**Resolved in the [typed return batch](docs/plans/2026-12-28-193409-typed-return-provenance-batch.md).** With local integer
+`x` initialized to 1, `p = &x` and `q = p`, a range loop containing
 `when i < 2 { x = *q + 2; }` followed by
-`let y: Int = x; x = 9; term x + y;` still diagnoses a dangling pointer.
-The early checker lacks the typed parameter evidence used by HIR.
-Require a typed proof before accepting this scalar return and keep rejecting
-an actual address escape. A native control reads `*q` in the guard instead.
+`let y: Int = x; x = 9; term x + y;` incorrectly diagnosed a dangling
+pointer. Both native routes now produce 10, 12 and 14 for zero, one and
+three iterations. The same checker accepted `q as Int` in a returned
+match arm, including through a block-local copy. It now checks every arm, including a nested loop or guard whose local shadows an arm binding.
+An arm-local pointer also replaced an outer integer during inference.
+Expression blocks now restore declarations after computing the tail value.
+Constant pointer offsets that overflow now prevent a disjointness proof.
 
 ## 2026-12-28 — BAD emitted unencodable immediates and misplaced symbols
 

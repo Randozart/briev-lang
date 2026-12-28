@@ -732,3 +732,131 @@ fn copied_local_load_returns_contents_but_address_carriers_still_escape() {
         );
     }
 }
+
+#[test]
+fn structured_scalar_returns_follow_values_across_loop_iterations() {
+    let source = "defn check_count(n: Int) -> Int {
+        let x: Int = 1;
+        let p: Ptr<const Int> = &x;
+        let q: Ptr<const Int> = p;
+        foreach i in 0..n {
+            when i < 2 { x = *q + 2; }
+        }
+        let y: Int = x;
+        x = 9;
+        term x + y;
+    }";
+    parse_and_check("structured_load.bv", source).expect("return a computed integer");
+    let program = format!(
+        "{source}
+        node start [beginprogram][true] {{
+            Print#(check_count(0)); Print#(\" \");
+            Print#(check_count(1)); Print#(\" \");
+            Print#(check_count(3)); endprogram;
+        }}"
+    );
+    for mode in ["0", "1"] {
+        let output = build_native_output(&program, "structured_load", Some(mode));
+        assert_eq!(output, "10 12 14", "HIR mode {mode}");
+    }
+}
+
+#[test]
+fn structured_returns_reject_address_carriers_on_any_path() {
+    for (result, tail) in [
+        ("Ptr<const Int>", "let pp = &q; term *pp;"),
+        ("Int", "term q as Int;"),
+        ("Int", "let z: Int = *q; z = q as Int; term z;"),
+        ("Int", "when n > 1 { term q as Int; } term x;"),
+        ("Int", "term match n { 0 => *q, _ => q as Int };"),
+    ] {
+        let bad = format!(
+            "defn bad(n: Int) -> {result} {{
+                let x: Int = 1;
+                let p: Ptr<const Int> = &x;
+                let q: Ptr<const Int> = p;
+                foreach i in 0..n {{ when i < 2 {{ x = *q + 2; }} }}
+                {tail}
+            }}"
+        );
+        let message = type_error(&bad);
+        assert!(
+            message.contains("dangling pointer error"),
+            "{bad}: {message}"
+        );
+    }
+}
+
+#[test]
+fn match_values_preserve_local_address_provenance() {
+    for tail in [
+        "term match n { 0 => 0, _ => { let r = q; r as Int } };",
+        "term match q { r => r as Int };",
+        "term match n { r => { foreach i in 0..1 { let r: Int = q as Int; term r; } 0 } };",
+        "term match n { r => { when n > 0 { let r: Int = q as Int; term r; } 0 } };",
+        "let r: Int = 0; term match q { r => r as Int };",
+        "term match n { 0 => { let y = 4; (&y) as Int }, _ => 0 };",
+        "let y: Int = 0; match n { 0 => { y = q as Int; }, _ => {} }; term y;",
+        "match n { 0 => { term q as Int; }, _ => {} }; term 0;",
+    ] {
+        let bad = format!(
+            "defn bad(n: Int) -> Int {{
+                let x: Int = 3; let q: Ptr<const Int> = &x;
+                {tail}
+            }}"
+        );
+        let message = type_error(&bad);
+        assert!(
+            message.contains("dangling pointer error"),
+            "{bad}: {message}"
+        );
+    }
+    for result in [
+        "match n { 0 => *q, _ => 0 }",
+        "match n { 0 => { let y = *q; y }, _ => 0 }",
+        "match *q { 0 => 1, _ => 2 }",
+    ] {
+        let source = format!(
+            "defn select_value(n: Int) -> Int {{
+                let x: Int = 3; let q: Ptr<const Int> = &x; term {result};
+            }}"
+        );
+        parse_and_check("scalar_match.bv", &source).expect("integer arms");
+    }
+}
+
+#[test]
+fn match_bindings_do_not_taint_enclosing_declarations() {
+    for branch in [
+        "match q { r => { let seen = *r; } };",
+        "match n { 0 => { let r = q; let seen = *r; }, _ => {} };",
+    ] {
+        let source = format!(
+            "defn f(n: Int) -> Int {{
+                let r: Int = 7; let x: Int = 1; let q: Ptr<const Int> = &x;
+                {branch} term r;
+            }}"
+        );
+        parse_and_check("outer_scalar.bv", &source).expect("return the outer integer");
+    }
+}
+
+#[test]
+fn overflowing_alias_offsets_do_not_prove_disjointness() {
+    for access in [
+        "p[9223372036854775807] = 1.0;",
+        "let r: Ptr<Float> = &p[9223372036854775807]; r[0] = 1.0;",
+    ] {
+        let source = format!(
+            "let a: Float[4];
+             defn bad() {{
+                let p: Ptr<Float> = &a[1];
+                let q: Ptr<Float> = &a[0];
+                {access}
+                q[0] = 2.0;
+             }}"
+        );
+        let message = type_error(&source);
+        assert!(message.contains("overlap"), "{message}");
+    }
+}

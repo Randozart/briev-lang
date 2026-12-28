@@ -1197,7 +1197,7 @@ pub fn infer_expression(
         }
 
         // ── Other expressions ────────────────────────────────────
-        Expr::Block(stmts) => {
+        Expr::Block(stmts) => with_expression_scope(ctx, |ctx| {
             for stmt in stmts {
                 infer_statement(stmt, ctx)?;
             }
@@ -1213,7 +1213,7 @@ pub fn infer_expression(
                 }
                 _ => Ok((Type::void(), Provenance::Unknown)),
             }
-        }
+        }),
         Expr::If(cond, then, else_) => {
             infer_if(cond, then, else_, ctx).map(|ty| (ty, Provenance::Unknown))
         }
@@ -4121,7 +4121,7 @@ fn elaborate_expr_children(
             elaborate_expr(l, ctx, errors);
             elaborate_expr(r, ctx, errors);
         }
-        Expr::Block(stmts) => elaborate_stmts(stmts, ctx, errors),
+        Expr::Block(stmts) => with_expression_scope(ctx, |ctx| elaborate_stmts(stmts, ctx, errors)),
         Expr::If(c, t, e) => {
             elaborate_expr(c, ctx, errors);
             elaborate_expr(t, ctx, errors);
@@ -5175,6 +5175,19 @@ fn declare_locals(ctx: &mut TypecheckContext, names: &[String], init: Option<&Ex
         ctx.known_facts.extend(initializer_equality(name, init));
     }
     record_call_post_facts(Some(init), names, ctx);
+}
+
+// 2026-12-28: an expression block may end in a value that uses its
+// last local. Restore the outer declarations after computing that value,
+// including on an inference error. Share this until HIR owns these scopes.
+fn with_expression_scope<T>(
+    ctx: &mut TypecheckContext,
+    visit: impl FnOnce(&mut TypecheckContext) -> T,
+) -> T {
+    ctx.guard_bindings.enter();
+    let result = visit(ctx);
+    leave_guard_bindings(ctx);
+    result
 }
 
 fn leave_guard_bindings(ctx: &mut TypecheckContext) {

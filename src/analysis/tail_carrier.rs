@@ -182,7 +182,7 @@ fn sret_local_bindings(
     bound
 }
 
-fn collect_pattern_bindings(pat: &crate::ast::Pattern, out: &mut impl FnMut(&String)) {
+pub(super) fn collect_pattern_bindings(pat: &crate::ast::Pattern, out: &mut impl FnMut(&String)) {
     match pat {
         crate::ast::Pattern::Binding(name) => out(name),
         crate::ast::Pattern::TypedBinding(name, _) => out(name),

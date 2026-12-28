@@ -70,8 +70,20 @@ and no watchdog. Ending the borrow leaves the old generation defeated.
 Only a fresh assignment can establish another range. An alias used later
 keeps the intervening overwrite exposed.
 
-The early [pointer checker](../../src/analysis/pointer_safety.rs) can
-consult only the straight-line subset on a suspected dangling return. Loading
+The early [pointer checker](../../src/analysis/pointer_safety.rs) supplies
+declared parameter types and lowers a body on demand for a suspected
+top-level return. It shares the [structured transfer](../plans/2026-12-28-193409-typed-return-provenance-batch.md)
+with HIR. Its boolean result only discharges that diagnostic. It cannot
+retire storage, authorize an optimization or excuse a nested escape.
+A scalar match result needs a supported selector, guards and a scalar
+result on every arm. Expression blocks evaluate their result before
+restoring the enclosing checker and elaborator bindings.
+
+The early escape analysis tracks potential origins through match results,
+pattern bindings, nested loop and guard declarations, and block assignments. Its temporary occurrence index
+uses the identities of names in one immutable AST body. It does not survive
+a rewrite. Replace this bridge when resolved HIR identities reach the checker.
+Outer aliases still use the existing conservative name-based analysis. Loading
 an integer through a copy can return the contents safely. Returning the
 address, casting it to an integer, or loading another pointer retains
 the original checks. State stores and mutable overlap checks are independent.
