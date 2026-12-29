@@ -1,3 +1,13 @@
+## 2026-12-29 — Loop-carried offsets and narrowing casts in region proofs
+
+A loop writing through a pointer before rebinding it could publish only
+the first iteration's index. An inner local assignment could also erase
+a valid outer offset, while a cast could reuse the pre-conversion integer.
+The [HIR transfer](docs/plans/2026-12-29-223304-hir-affine-region-joins.md) checks writes against
+live declarations before loop entry and refuses unsupported conversion
+proofs. [Controls](tests/pointer_slice_mutation.rs) cover both missed
+conflicts and independent writes.
+
 ## 2026-12-29 — Checkout name emptied the conformance inventory
 
 The sweep found zero active files under a parent named `compiler`.

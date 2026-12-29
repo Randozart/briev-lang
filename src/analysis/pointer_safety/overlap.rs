@@ -115,6 +115,15 @@ impl Analysis<'_> {
     // provenance is available.
     fn record_write(&self, target: &HirExpr, direct: &mut ResourceEffects) {
         use crate::analysis::resource_effects::add_pointer_access;
+        // 2026-12-29: preparing scalar-only bodies also reaches raw
+        // pre-check inputs. A binding write never dereferences its value.
+        // Undeclared names are diagnosed by the checker.
+        if let E::Identifier(name) = &target.kind {
+            if let Root::Global(name) = self.storage(target, name) {
+                direct.writes.insert(name);
+            }
+            return;
+        }
         let mut place = target;
         while let E::Field { receiver, .. } = &place.kind {
             place = receiver;

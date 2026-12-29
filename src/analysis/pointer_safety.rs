@@ -69,7 +69,7 @@ fn check_revision(
     // even for skipped bodies. Never reuse them after a Typed edit.
     let mut ids = IdSupply::checked(checked);
     let declarations = Declarations::new(items, &mut ids);
-    let mut bodies = prepare_bodies(&declarations, &mut ids, &globals);
+    let mut bodies = prepare_bodies(&declarations, &mut ids, &globals, false);
     if let Some(edits) = edits {
         edits.extend(bodies.values_mut().filter_map(|b| b.rewrite.take()));
         if !edits.is_empty() {
@@ -377,15 +377,39 @@ pub(super) struct PreparedBody {
     sites: BTreeMap<NodeId, Site>,
 }
 
+impl PreparedBody {
+    pub(super) fn direct_target(&self, site: NodeId) -> Option<DefId> {
+        let call = self.sites.get(&site)?;
+        match call.targets.as_slice() {
+            [target] if !call.unknown && call.indirect.is_none() && target.offset == 0 => {
+                Some(target.id)
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn prepare_bodies(
     declarations: &Declarations<'_>,
     ids: &mut IdSupply,
     globals: &HashMap<String, Option<Type>>,
+    regions: bool,
 ) -> BTreeMap<DefId, PreparedBody> {
     declarations
         .entries
         .iter()
-        .filter_map(|source| Some((source.id, prepare_body(source, ids, declarations, globals)?)))
+        .filter_map(|source| {
+            Some((
+                source.id,
+                prepare_body(
+                    source,
+                    ids,
+                    declarations,
+                    globals,
+                    regions && !source.member,
+                )?,
+            ))
+        })
         .collect()
 }
 
@@ -394,6 +418,7 @@ fn prepare_body(
     ids: &mut IdSupply,
     declarations: &Declarations<'_>,
     globals: &HashMap<String, Option<Type>>,
+    regions: bool,
 ) -> Option<PreparedBody> {
     let (params, body) = (source.params, source.body);
     let mut escape = params.iter().any(|(_, ty)| is_pointer_type(ty));
@@ -419,7 +444,7 @@ fn prepare_body(
     crate::ast::visit::walk_assign_pairs(body, &mut |lhs, _| {
         overlap |= !matches!(lhs, Expr::Identifier(_));
     });
-    if !escape && !overlap && !allocates {
+    if !regions && !escape && !overlap && !allocates {
         return None;
     }
     let mut callable = source.lower(ids);

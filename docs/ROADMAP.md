@@ -7,6 +7,12 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[H1 and S3 affine regions](plans/2026-12-29-223304-hir-affine-region-joins.md).**
+The region evaluator now walks prepared HIR bodies and lowered guards.
+It checks callee identity and invalidates loop-carried offsets before
+analyzing a body. Shadowing writes preserve the enclosing declaration.
+Unproven cast conversions and unknown pointer projections lose precision.
+
 **[H1 writes and region joins](plans/2026-12-29-183252-hir-authority-and-native-qualification.md).**
 Prepared HIR bodies resolve assignment targets through lexical keys and
 converged aliases, including assignments in expression blocks. A lost
@@ -73,8 +79,9 @@ on either edge. No elapsed-time improvement has been established.
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
 Extend target identity to nested and escaping values where provable. Keep duplicate
-direct declarations conservative. Migrate opaque reads and writes and the remaining AST region walker.
-Carry per-access identity through joins before granting finer disjointness. Keep pre-guard
+direct declarations conservative. Migrate remaining opaque reads and writes. Carry checked
+conversion and field provenance into HIR regions. Measure the cost of
+preparing scalar bodies before expanding frontend reuse. Keep pre-guard
 IDs local to their revision
 and share checked callables with other consumers only on an exact match.
 The check revision now has one owner. Measure per-owner reclamation separately

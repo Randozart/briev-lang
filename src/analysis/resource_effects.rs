@@ -558,9 +558,7 @@ impl ResourceMap {
 /// `needs_arena` is `analyze_arena_need`'s result — already propagated through
 /// the call graph — so `allocates` is taken rather than recomputed.
 pub fn analyze_resource_effects(items: &[TopLevel], needs_arena: &HashSet<String>) -> ResourceMap {
-    let mut resources = analyze_base_resource_effects(items, needs_arena);
-    attach_regions(items, &mut resources);
-    resources
+    analyze_effects(items, needs_arena, true)
 }
 
 /// Effects needed by pointer safety and parallel-loop purity. These checks
@@ -569,6 +567,14 @@ pub(crate) fn analyze_base_resource_effects(
     items: &[TopLevel],
     needs_arena: &HashSet<String>,
 ) -> ResourceMap {
+    analyze_effects(items, needs_arena, false)
+}
+
+fn analyze_effects(
+    items: &[TopLevel],
+    needs_arena: &HashSet<String>,
+    regions: bool,
+) -> ResourceMap {
     let globals = global_bindings(items);
     let global_types = globals
         .iter()
@@ -576,7 +582,7 @@ pub(crate) fn analyze_base_resource_effects(
         .collect();
     let mut ids = IdSupply::default();
     let declarations = Declarations::new(items, &mut ids);
-    let bodies = pointer_safety::prepare_bodies(&declarations, &mut ids, &global_types);
+    let bodies = pointer_safety::prepare_bodies(&declarations, &mut ids, &global_types, regions);
     let mut summaries = declaration_effects(&declarations, &global_types, needs_arena, &bodies);
     // Name-only consumers receive the union after convergence. Never use
     // this projection to instantiate a call in the declaration graph.
@@ -587,7 +593,7 @@ pub(crate) fn analyze_base_resource_effects(
             .expect("every declaration has a summary");
         merge_into(effects.entry(d.name.to_owned()).or_default(), row);
     }
-    ResourceMap {
+    let mut resources = ResourceMap {
         effects,
         fixed_arrays: globals
             .into_iter()
@@ -595,11 +601,17 @@ pub(crate) fn analyze_base_resource_effects(
             .map(|(name, _)| name.to_owned())
             .collect(),
         ..ResourceMap::default()
+    };
+    if regions {
+        attach_regions(
+            array_regions::analyze(items, &declarations, &bodies),
+            &mut resources,
+        );
     }
+    resources
 }
 
-fn attach_regions(items: &[TopLevel], resources: &mut ResourceMap) {
-    let region_analysis = array_regions::analyze(items);
+fn attach_regions(region_analysis: array_regions::RegionAnalysis, resources: &mut ResourceMap) {
     for (name, effect) in &mut resources.effects {
         let Some(regions) = region_analysis.by_callable.get(name) else {
             effect.regions_complete = false;

@@ -189,8 +189,26 @@ expression blocks. Resolve those places after pointer roots converge.
 Rebinding a local pointer writes its binding. Indexing through the pointer
 can write any of its possible pointees. A pointer field alone cannot prove
 its pointee belongs to the enclosing object. Opaque and unprepared bodies
-retain conservative AST fallbacks. Observability, scalar edges and affine
-regions still depend on syntax.
+retain conservative AST fallbacks. Observability and the scalar edge
+shortcut still depend on syntax.
+
+The [affine migration](../plans/2026-12-29-223304-hir-affine-region-joins.md) shares the
+prepared HIR body with resource analysis. Full region analysis prepares
+all non-member bodies, including scalar forwarders. Base-only requests
+retain the cheaper preparation filter. A name selects a candidate and the
+call occurrence must have exactly that declaration as its unique direct
+target. Ambiguous, variadic and dynamic calls cannot borrow a candidate's
+proof. A standalone guard gets its own HIR expression and cannot borrow
+a body's IDs. A guard containing an assignment loses region precision.
+
+At a branch join, intersect HIR write occurrences with the lexical keys
+live on entry. An inner declaration with the same spelling cannot
+invalidate an outer offset. Before entering a loop, invalidate those
+same bindings to account for back edges. This conservative transfer also
+applies to single-trip loops. Index casts lose their affine value and
+pointer casts lose their unit of indexing until checked conversion facts
+can justify reuse. The evaluator still stores current values by scoped
+name. Its declaration keys are local to one preparation revision.
 
 The [region pass](../../src/analysis/array_regions.rs) invalidates rebindings
 inside nested expressions at scope joins. An opaque indexed access or

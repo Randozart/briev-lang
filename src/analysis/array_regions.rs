@@ -24,12 +24,21 @@
 //! regions of one array when its callers pass four offsets, while a genuinely
 //! overlapping call still collides.
 
+use super::pointer_safety::PreparedBody;
 use crate::analysis::gemm_shape::folded_const_map;
 use crate::analysis::resource_effects::{
-    AccessOverlap, AccessRegion, CallableInfo, callable_bodies, global_bindings,
+    AccessOverlap, AccessRegion, declarations::Declarations, global_bindings,
     heap_allocation_call as heap_allocation, pointer_like_type,
 };
-use crate::ast::{BinaryOpKind, Expr, Pattern, Statement, TopLevel, Type, UnaryOpKind};
+use crate::ast::{BinaryOpKind, TopLevel, Type, UnaryOpKind};
+use crate::hir::{
+    HirCallable, HirValueKey as Key,
+    expr::{HirExpr, HirExprKind as E, HirLiteral as L},
+    ids::DefId,
+    pattern::{HirPattern, HirPatternKind as P},
+    stmt::{HirStmt, HirStmtKind as S},
+    walk,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum inlined call depth before a cycle/pathological chain is treated as
@@ -182,6 +191,7 @@ struct LoopDomain {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct WalkState {
+    locals: BTreeMap<String, Key>,
     values: BTreeMap<String, Value>,
     pointers: BTreeMap<String, Place>,
     loops: BTreeMap<u32, LoopDomain>,
@@ -249,8 +259,10 @@ impl RunState {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Analyzer<'a> {
-    callables: &'a BTreeMap<String, CallableInfo<'a>>,
+    callables: &'a BTreeMap<String, &'a PreparedBody>,
+    current: Option<&'a PreparedBody>,
     ambiguous: &'a BTreeSet<&'a str>,
     consts: &'a BTreeMap<String, i64>,
     globals: &'a BTreeMap<String, Option<Type>>,
@@ -258,23 +270,31 @@ struct Analyzer<'a> {
 
 /// Analyze every callable in the program. Deterministic by construction:
 /// callables, symbols, loop ids and region sets are all ordered.
-pub(crate) fn analyze(items: &[TopLevel]) -> RegionAnalysis {
+pub(super) fn analyze(
+    items: &[TopLevel],
+    declarations: &Declarations,
+    bodies: &BTreeMap<DefId, PreparedBody>,
+) -> RegionAnalysis {
     let global_types: BTreeMap<String, Option<Type>> = global_bindings(items)
         .into_iter()
         .map(|(name, ty)| (name.to_string(), ty.cloned()))
         .collect();
     let constants: BTreeMap<String, i64> = folded_const_map(items).into_iter().collect();
-    // 2026-12-29: this walker still indexes by spelling. An ambiguous
-    // entry cannot prove a region for either itself or a transitive caller.
+    // 2026-12-29: the public map still unions duplicate names. A
+    // declaration-specific proof cannot certify the union or its callers.
     let mut callables = BTreeMap::new();
     let mut ambiguous = BTreeSet::new();
-    for info in callable_bodies(items) {
+    for info in declarations.entries.iter().filter(|d| !d.member) {
         let name = info.name;
-        if callables.insert(name.to_owned(), info).is_some() {
+        if callables
+            .insert(name.to_owned(), &bodies[&info.id])
+            .is_some()
+        {
             ambiguous.insert(name);
         }
     }
     let analyzer = Analyzer {
+        current: None,
         ambiguous: &ambiguous,
         callables: &callables,
         consts: &constants,
@@ -286,9 +306,7 @@ pub(crate) fn analyze(items: &[TopLevel]) -> RegionAnalysis {
         if ambiguous.contains(name.as_str()) {
             continue;
         }
-        let mut state = analyzer.initial_state(callable);
-        let mut run = RunState::new(Some(name), callable.params.is_empty());
-        analyzer.visit_stmts(callable.body, &mut state, &mut run);
+        let run = analyzer.root(callable);
         if profile && !run.visited_calls.is_empty() {
             eprintln!(
                 "array regions {name}: retained={} repeated={}",
@@ -316,12 +334,13 @@ pub(crate) fn analyze(items: &[TopLevel]) -> RegionAnalysis {
 /// is outside the admitted fragment (the caller then keeps its old
 /// name-granular guard check).
 pub(crate) fn read_regions_of_expr(
-    expr: &Expr,
+    expr: &crate::ast::Expr,
     constants: &BTreeMap<String, i64>,
     global_types: &BTreeMap<String, Option<Type>>,
 ) -> Option<Vec<AccessRegion>> {
     let empty_callables = BTreeMap::new();
     let analyzer = Analyzer {
+        current: None,
         ambiguous: &BTreeSet::new(),
         callables: &empty_callables,
         consts: constants,
@@ -330,16 +349,41 @@ pub(crate) fn read_regions_of_expr(
     let mut state = WalkState::default();
     let mut run = RunState::new(None, true);
     run.guard_only = true;
-    analyzer.visit_expr(expr, &mut state, &mut run);
+    analyzer.visit_expr(
+        &crate::hir::lower::lower_standalone_expr(expr),
+        &mut state,
+        &mut run,
+    );
     run.sink
         .complete
         .then(|| run.sink.reads.into_iter().collect())
 }
 
 impl<'a> Analyzer<'a> {
-    fn initial_state(&self, callable: &CallableInfo<'a>) -> WalkState {
+    fn root(&self, body: &'a PreparedBody) -> RunState {
+        let callable = &body.callable;
+        let mut state = self.initial_state(callable);
+        let mut run = RunState::new(Some(&callable.name), callable.params.is_empty());
+        self.visit_callable(body, &mut state, &mut run);
+        run
+    }
+
+    fn visit_callable(&self, body: &'a PreparedBody, state: &mut WalkState, run: &mut RunState) {
+        let analyzer = Self {
+            current: Some(body),
+            ..*self
+        };
+        analyzer.visit_stmts(&body.callable.body.statements, state, run);
+    }
+
+    fn initial_state(&self, callable: &HirCallable) -> WalkState {
         let mut state = WalkState::default();
-        for (index, (name, ty)) in callable.params.iter().enumerate() {
+        for (index, param) in callable.params.iter().enumerate() {
+            let (name, ty) = (&param.name, &param.ty);
+            state.locals.insert(
+                name.clone(),
+                crate::hir::fact_layer::body_parameter(callable, index),
+            );
             if pointer_like_type(ty) {
                 let root = Root::Param(index);
                 state.pointers.insert(
@@ -426,25 +470,39 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn visit_stmts(&self, stmts: &[Statement], state: &mut WalkState, run: &mut RunState) {
+    fn visit_stmts(&self, stmts: &[HirStmt], state: &mut WalkState, run: &mut RunState) {
         for stmt in stmts {
             self.visit_stmt(stmt, state, run);
         }
     }
 
-    fn bind_let(&self, stmt: &Statement, state: &mut WalkState, run: &mut RunState) {
-        let Statement::Let {
+    fn bind_let(&self, stmt: &HirStmt, state: &mut WalkState, run: &mut RunState) {
+        let S::Let {
             name,
             names,
             ty,
             expr,
             ..
-        } = stmt
+        } = &stmt.kind
         else {
             return;
         };
         if let Some(expr) = expr {
             self.visit_expr(expr, state, run);
+        }
+        let bound_names = if names.is_empty() {
+            std::slice::from_ref(name)
+        } else {
+            names.as_slice()
+        };
+        for (binding, bound) in bound_names.iter().enumerate() {
+            state.locals.insert(
+                bound.clone(),
+                Key::Let {
+                    statement: stmt.id,
+                    binding: binding as u32,
+                },
+            );
         }
         let place = expr
             .as_ref()
@@ -466,7 +524,7 @@ impl<'a> Analyzer<'a> {
             }
             return;
         }
-        let value = match expr {
+        let value = match expr.as_ref() {
             None if matches!(ty, Some(Type::Vector(..))) => Value::PrivateArray,
             Some(e) => self
                 .eval_affine(e, state)
@@ -477,41 +535,39 @@ impl<'a> Analyzer<'a> {
         state.pointers.remove(name);
     }
 
-    fn visit_stmt(&self, stmt: &Statement, state: &mut WalkState, run: &mut RunState) {
-        match stmt {
-            Statement::Let { .. } => self.bind_let(stmt, state, run),
-            Statement::Assign(lhs, rhs) => {
+    fn visit_stmt(&self, stmt: &HirStmt, state: &mut WalkState, run: &mut RunState) {
+        match &stmt.kind {
+            S::Let { .. } => self.bind_let(stmt, state, run),
+            S::Assign(lhs, rhs) => {
                 self.visit_expr(rhs, state, run);
                 self.visit_assignment(lhs, state, run);
             }
-            Statement::ArrowAssign { target, value, .. } => {
+            S::ArrowAssign { target, value, .. } => {
                 self.visit_expr(value, state, run);
                 if let Some(target) = target {
                     self.visit_assignment(target, state, run);
                 }
             }
-            Statement::Term(expr) | Statement::EndProgram(expr) | Statement::Rollback(expr) => {
+            S::Term(expr) | S::EndProgram(expr) | S::Rollback(expr) => {
                 if let Some(expr) = expr {
                     self.visit_expr(expr, state, run);
                 }
             }
-            Statement::Tail(expr)
-            | Statement::Check(expr)
-            | Statement::Gate(expr)
-            | Statement::Wait(expr)
-            | Statement::Expression(expr)
-            | Statement::Expect(expr) => self.visit_expr(expr, state, run),
-            Statement::Guarded(cond, body) => {
+            S::Tail(expr)
+            | S::Check(expr)
+            | S::Gate(expr)
+            | S::Wait(expr)
+            | S::Expression(expr) => self.visit_expr(expr, state, run),
+            S::Guarded(cond, body) => {
                 self.visit_expr(cond, state, run);
                 self.visit_scoped_body(body, state, run);
             }
-            Statement::Block(body)
-            | Statement::SyncBlock(body)
-            | Statement::Defer(body)
-            | Statement::Mutex(body) => self.visit_scoped_body(body, state, run),
-            Statement::Foreach { .. } => self.visit_foreach(stmt, state, run),
-            Statement::TrgBinding { instance, .. } => self.visit_expr(instance, state, run),
-            Statement::Match { expr, arms } => {
+            S::Block(body) | S::SyncBlock(body) | S::Defer(body) | S::Mutex(body) => {
+                self.visit_scoped_body(body, state, run)
+            }
+            S::Foreach { .. } => self.visit_foreach(stmt, state, run),
+            S::TrgBinding { instance, .. } => self.visit_expr(instance, state, run),
+            S::Match { expr, arms } => {
                 self.visit_expr(expr, state, run);
                 for arm in arms {
                     let mut inner = state.clone();
@@ -519,41 +575,45 @@ impl<'a> Analyzer<'a> {
                         self.bind_pattern(pattern, &mut inner);
                     }
                     self.visit_stmts(&arm.body, &mut inner, run);
-                    invalidate_assigned(&arm.body, state);
+                    self.invalidate_assigned(&arm.body, state);
                 }
             }
-            Statement::Open(left, right) => {
+            S::Open(left, right) => {
                 self.visit_expr(left, state, run);
                 self.visit_expr(right, state, run);
             }
-            Statement::InlineDefn(_) => {}
-            Statement::InlineAsm { .. } => run.sink.complete = false,
-            Statement::Break
-            | Statement::Trap
-            | Statement::Halt
-            | Statement::Yield
-            | Statement::MetadataAssignment(_, _)
-            | Statement::FreeHint(_)
-            | Statement::KeepHint(_) => {}
+            S::InlineDefn(_)
+            | S::Other(_)
+            | S::ReleaseOwned { .. }
+            | S::TempTransfer { .. }
+            | S::LetInsert { .. } => run.sink.complete = false,
+            S::InlineAsm { .. } => run.sink.complete = false,
+            S::Break
+            | S::Trap
+            | S::Halt
+            | S::Yield
+            | S::MetadataAssignment(_, _)
+            | S::FreeHint(_)
+            | S::KeepHint(_) => {}
         }
     }
 
-    fn visit_scoped_body(&self, body: &[Statement], state: &mut WalkState, run: &mut RunState) {
+    fn visit_scoped_body(&self, body: &[HirStmt], state: &mut WalkState, run: &mut RunState) {
         let mut inner = state.clone();
         self.visit_stmts(body, &mut inner, run);
-        invalidate_assigned(body, state);
+        self.invalidate_assigned(body, state);
     }
 
-    fn visit_foreach(&self, stmt: &Statement, state: &mut WalkState, run: &mut RunState) {
-        let Statement::Foreach {
+    fn visit_foreach(&self, stmt: &HirStmt, state: &mut WalkState, run: &mut RunState) {
+        let S::Foreach {
             item, list, body, ..
-        } = stmt
+        } = &stmt.kind
         else {
             return;
         };
-        self.visit_expr(list.as_ref(), state, run);
-        let range = match list.as_ref() {
-            Expr::Range {
+        self.visit_expr(list, state, run);
+        let range = match &list.kind {
+            E::Range {
                 start,
                 end,
                 inclusive,
@@ -570,7 +630,13 @@ impl<'a> Analyzer<'a> {
                 }),
             _ => None,
         };
+        // Later iterations may observe any rebind in the body, even
+        // when the first use precedes the assignment in source order.
+        self.invalidate_assigned(body, state);
         let mut inner = state.clone();
+        inner
+            .locals
+            .insert(item.clone(), Key::ForeachItem { statement: stmt.id });
         if let Some((lo, hi)) = range {
             let id = run.next_loop;
             run.next_loop = run.next_loop.wrapping_add(1);
@@ -584,61 +650,42 @@ impl<'a> Analyzer<'a> {
             inner.pointers.remove(item);
         }
         self.visit_stmts(body, &mut inner, run);
-        invalidate_assigned(body, state);
     }
 
-    fn bind_pattern(&self, pattern: &Pattern, state: &mut WalkState) {
-        match pattern {
-            Pattern::Binding(name) | Pattern::TypedBinding(name, _) => {
+    fn bind_pattern(&self, pattern: &HirPattern, state: &mut WalkState) {
+        match &pattern.kind {
+            P::Binding(name) | P::TypedBinding(name, _) => {
+                state.locals.insert(
+                    name.clone(),
+                    Key::PatternBinding {
+                        pattern: pattern.id,
+                        binding: 0,
+                    },
+                );
                 state.values.insert(name.clone(), Value::Opaque);
                 state.pointers.remove(name);
             }
-            Pattern::Tuple(items) | Pattern::Multi(items) | Pattern::EnumVariant(_, items) => {
+            P::Tuple(items) | P::Multi(items) | P::EnumVariant(_, items) => {
                 for item in items {
                     self.bind_pattern(item, state);
                 }
             }
-            Pattern::Wildcard
-            | Pattern::Literal(_)
-            | Pattern::Range(_, _)
-            | Pattern::RangeInclusive(_, _) => {}
+            P::Wildcard | P::Literal(_) | P::Range(_, _) | P::RangeInclusive(_, _) => {}
         }
     }
 }
 
 impl<'a> Analyzer<'a> {
-    fn visit_expr(&self, expr: &Expr, state: &mut WalkState, run: &mut RunState) {
-        match expr {
-            Expr::Quoted(_)
-            | Expr::Decimal(_)
-            | Expr::Char(_)
-            | Expr::TaggedLiteral(_, _)
-            | Expr::TaggedQuotedLiteral(_, _)
-            | Expr::Bool(_)
-            | Expr::Float(_)
-            | Expr::BeginProgram
-            | Expr::Wildcard
-            | Expr::Exists(_)
-            | Expr::FormattingAnnotation(_)
-            | Expr::UnitLiteral { .. } => {}
-            Expr::Identifier(name) => self.visit_identifier(name, state, run),
-            Expr::Call(name, args, _) => {
-                let pointer_params = self.callables.get(name);
-                for (index, arg) in args.iter().enumerate() {
-                    if pointer_params.is_some_and(|callee| {
-                        callee
-                            .params
-                            .get(index)
-                            .is_some_and(|(_, ty)| pointer_like_type(ty))
-                    }) {
-                        self.visit_pointer_argument_reads(arg, state, run);
-                    } else {
-                        self.visit_expr(arg, state, run);
-                    }
-                }
-                self.visit_call(name, args, state, run);
-            }
-            Expr::MethodCall(receiver, _, args, _) => {
+    fn visit_expr(&self, expr: &HirExpr, state: &mut WalkState, run: &mut RunState) {
+        match &expr.kind {
+            E::Literal(_)
+            | E::Wildcard
+            | E::Exists(_)
+            | E::FormattingAnnotation(_)
+            | E::UnitLiteral { .. } => {}
+            E::Identifier(name) => self.visit_identifier(name, state, run),
+            E::Call { .. } => self.visit_call(expr, state, run),
+            E::MethodCall { receiver, args, .. } => {
                 self.visit_expr(receiver, state, run);
                 for arg in args {
                     self.visit_expr(arg, state, run);
@@ -648,19 +695,24 @@ impl<'a> Analyzer<'a> {
                 // the proof. The name-granular fallback remains conservative.
                 run.sink.complete = false;
             }
-            Expr::BinaryOp(_, left, right) => {
+            E::Binary { left, right, .. } => {
                 self.visit_expr(left, state, run);
                 self.visit_expr(right, state, run);
             }
-            Expr::UnaryOp(_, inner)
-            | Expr::Reflect(inner, _, _)
-            | Expr::Cast(inner, _)
-            | Expr::IsType(inner, _)
-            | Expr::Consume(inner)
-            | Expr::Await(inner) => self.visit_expr(inner, state, run),
-            Expr::Field(base, field) => self.visit_field_read(base, field, state, run),
-            Expr::Index(base, index) => self.visit_index_read(base, index, state, run),
-            Expr::Slice {
+            E::Unary { inner, .. }
+            | E::Reflect {
+                receiver: inner, ..
+            }
+            | E::Cast { inner, .. }
+            | E::IsType { inner, .. }
+            | E::Consume(inner)
+            | E::Await(inner) => self.visit_expr(inner, state, run),
+            E::Field {
+                receiver: base,
+                name: field,
+            } => self.visit_field_read(base, field, state, run),
+            E::Index(base, index) => self.visit_index_read(base, index, state, run),
+            E::Slice {
                 array,
                 start,
                 end,
@@ -673,11 +725,11 @@ impl<'a> Analyzer<'a> {
                     self.visit_expr(array, state, run);
                 }
             }
-            Expr::Range { start, end, .. } => {
+            E::Range { start, end, .. } => {
                 self.visit_expr(start, state, run);
                 self.visit_expr(end, state, run);
             }
-            Expr::Spawn { args, .. } => {
+            E::Spawn { args, .. } => {
                 for arg in args {
                     self.visit_expr(arg, state, run);
                 }
@@ -685,50 +737,31 @@ impl<'a> Analyzer<'a> {
                     run.sink.complete = false;
                 }
             }
-            Expr::Block(body) => self.visit_scoped_body(body, state, run),
-            Expr::If(cond, then_branch, else_branch) => {
-                self.visit_expr(cond, state, run);
-                self.visit_expr_branch(then_branch, state, run);
-                if let Some(branch) = else_branch {
-                    self.visit_expr_branch(branch, state, run);
-                }
-            }
-            Expr::Match(scrutinee, arms) => {
-                self.visit_expr(scrutinee, state, run);
-                for arm in arms {
-                    let mut inner = state.clone();
-                    self.bind_pattern(&arm.pattern, &mut inner);
-                    if let Some(guard) = &arm.guard {
-                        self.visit_expr(guard, &mut inner, run);
-                        invalidate_assigned_expr(guard, state);
-                    }
-                    self.visit_expr(&arm.body, &mut inner, run);
-                    invalidate_assigned_expr(&arm.body, state);
-                }
-            }
-            Expr::Tuple(items) | Expr::List(items) => {
+            E::Block(body) => self.visit_scoped_body(body, state, run),
+            E::If { .. } | E::Match { .. } => self.visit_choice(expr, state, run),
+            E::Tuple(items) | E::List(items) => {
                 for item in items {
                     self.visit_expr(item, state, run);
                 }
             }
-            Expr::StructLiteral { fields, specs, .. } => {
+            E::StructLiteral { fields, specs, .. } => {
                 for (_, value) in fields.iter().chain(specs.iter()) {
                     self.visit_expr(value, state, run);
                 }
             }
-            Expr::Lambda(_, body) => {
+            E::Lambda { body, .. } => {
                 run.sink.complete = false;
                 let mut inner = state.clone();
                 self.visit_expr(body, &mut inner, run);
             }
-            Expr::Within(left, right) => {
+            E::Within(left, right) => {
                 self.visit_expr(left, state, run);
                 self.visit_expr(right, state, run);
             }
-            Expr::DerivationBlock(_) => run.sink.complete = false,
-            Expr::Deref(pointer) => self.visit_deref_read(pointer, state, run),
-            Expr::AddrOf(inner) => self.visit_addr_reads(inner, state, run),
-            Expr::PluginIntercept { args, receiver, .. } => {
+            E::Other(_) => run.sink.complete = false,
+            E::Deref(pointer) => self.visit_deref_read(pointer, state, run),
+            E::AddrOf(inner) => self.visit_addr_reads(inner, state, run),
+            E::PluginIntercept { args, receiver, .. } => {
                 for arg in args {
                     self.visit_expr(arg, state, run);
                 }
@@ -740,18 +773,53 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn visit_expr_branch(&self, expr: &Expr, state: &mut WalkState, run: &mut RunState) {
+    fn visit_choice(&self, expr: &HirExpr, state: &mut WalkState, run: &mut RunState) {
+        match &expr.kind {
+            E::If {
+                condition: cond,
+                then_branch,
+                else_branch,
+            } => {
+                self.visit_expr(cond, state, run);
+                self.visit_expr_branch(then_branch, state, run);
+                if let Some(branch) = else_branch {
+                    self.visit_expr_branch(branch, state, run);
+                }
+            }
+            E::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee, state, run);
+                for arm in arms {
+                    let mut inner = state.clone();
+                    self.bind_pattern(&arm.pattern, &mut inner);
+                    if let Some(guard) = &arm.guard {
+                        self.visit_expr(guard, &mut inner, run);
+                        self.invalidate_assigned_expr(guard, state);
+                    }
+                    self.visit_expr(&arm.body, &mut inner, run);
+                    self.invalidate_assigned_expr(&arm.body, state);
+                }
+            }
+            _ => run.sink.complete = false,
+        }
+    }
+
+    fn visit_expr_branch(&self, expr: &HirExpr, state: &mut WalkState, run: &mut RunState) {
         let mut inner = state.clone();
         self.visit_expr(expr, &mut inner, run);
-        invalidate_assigned_expr(expr, state);
+        self.invalidate_assigned_expr(expr, state);
     }
 
     /// Reads needed to compute a pointer/slice argument without treating the
     /// addressed element (or a bare array decay) as a data read.
-    fn visit_pointer_argument_reads(&self, arg: &Expr, state: &mut WalkState, run: &mut RunState) {
-        match arg {
-            Expr::AddrOf(inner) => self.visit_addr_reads(inner, state, run),
-            Expr::Slice {
+    fn visit_pointer_argument_reads(
+        &self,
+        arg: &HirExpr,
+        state: &mut WalkState,
+        run: &mut RunState,
+    ) {
+        match &arg.kind {
+            E::AddrOf(inner) => self.visit_addr_reads(inner, state, run),
+            E::Slice {
                 array,
                 start,
                 end,
@@ -764,10 +832,13 @@ impl<'a> Analyzer<'a> {
                     self.visit_expr(array, state, run);
                 }
             }
-            Expr::Identifier(_) => {}
-            Expr::Field(base, field) => {
+            E::Identifier(_) => {}
+            E::Field {
+                receiver: base,
+                name: field,
+            } => {
                 if field == "data" {
-                    if let Expr::Identifier(name) = base.as_ref()
+                    if let E::Identifier(name) = &base.kind
                         && !state.pointers.contains_key(name)
                     {
                         self.visit_identifier(name, state, run);
@@ -776,8 +847,8 @@ impl<'a> Analyzer<'a> {
                     self.visit_expr(base, state, run);
                 }
             }
-            Expr::Cast(inner, _) => self.visit_pointer_argument_reads(inner, state, run),
-            Expr::Deref(inner) => self.visit_deref_read(inner, state, run),
+            E::Cast { inner, .. } => self.visit_pointer_argument_reads(inner, state, run),
+            E::Deref(inner) => self.visit_deref_read(inner, state, run),
             _ => self.visit_expr(arg, state, run),
         }
     }
@@ -807,8 +878,8 @@ impl<'a> Analyzer<'a> {
 
     fn visit_index_read(
         &self,
-        base: &Expr,
-        index: &Expr,
+        base: &HirExpr,
+        index: &HirExpr,
         state: &mut WalkState,
         run: &mut RunState,
     ) {
@@ -820,7 +891,7 @@ impl<'a> Analyzer<'a> {
         self.record_place(&place, false, state, run);
     }
 
-    fn visit_deref_read(&self, pointer: &Expr, state: &mut WalkState, run: &mut RunState) {
+    fn visit_deref_read(&self, pointer: &HirExpr, state: &mut WalkState, run: &mut RunState) {
         self.visit_expr(pointer, state, run);
         let mut place = self.resolve_place(pointer, state);
         place.element = true;
@@ -829,13 +900,13 @@ impl<'a> Analyzer<'a> {
 
     fn visit_field_read(
         &self,
-        base: &Expr,
+        base: &HirExpr,
         field: &str,
         state: &mut WalkState,
         run: &mut RunState,
     ) {
         if field == "data" {
-            if let Expr::Identifier(name) = base {
+            if let E::Identifier(name) = &base.kind {
                 if !state.pointers.contains_key(name) && self.is_global(name) {
                     self.visit_identifier(name, state, run);
                 }
@@ -849,16 +920,16 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn visit_addr_reads(&self, inner: &Expr, state: &mut WalkState, run: &mut RunState) {
-        match inner {
-            Expr::Identifier(_) => {}
-            Expr::Index(base, index) => {
+    fn visit_addr_reads(&self, inner: &HirExpr, state: &mut WalkState, run: &mut RunState) {
+        match &inner.kind {
+            E::Identifier(_) => {}
+            E::Index(base, index) => {
                 self.visit_expr(index, state, run);
                 if !self.direct_place_base(base, state) {
                     self.visit_expr(base, state, run);
                 }
             }
-            Expr::Slice {
+            E::Slice {
                 array,
                 start,
                 end,
@@ -871,51 +942,77 @@ impl<'a> Analyzer<'a> {
                     self.visit_expr(array, state, run);
                 }
             }
-            Expr::Field(base, _) => {
+            E::Field { receiver: base, .. } => {
                 if !self.direct_place_base(base, state) {
                     self.visit_expr(base, state, run);
                 }
             }
-            Expr::Deref(pointer) => self.visit_expr(pointer, state, run),
+            E::Deref(pointer) => self.visit_expr(pointer, state, run),
             _ => self.visit_expr(inner, state, run),
         }
     }
 
-    fn visit_call(&self, name: &str, args: &[Expr], state: &WalkState, run: &mut RunState) {
+    fn visit_arguments(
+        &self,
+        callee: Option<&PreparedBody>,
+        args: &[HirExpr],
+        state: &mut WalkState,
+        run: &mut RunState,
+    ) {
+        for (index, arg) in args.iter().enumerate() {
+            if callee
+                .and_then(|c| c.callable.params.get(index))
+                .is_some_and(|p| pointer_like_type(&p.ty))
+            {
+                self.visit_pointer_argument_reads(arg, state, run);
+            } else {
+                self.visit_expr(arg, state, run);
+            }
+        }
+    }
+
+    fn visit_call(&self, expr: &HirExpr, state: &mut WalkState, run: &mut RunState) {
+        let E::Call {
+            callee: name, args, ..
+        } = &expr.kind
+        else {
+            return;
+        };
+        let callee = self.callables.get(name).copied();
+        self.visit_arguments(callee, args, state, run);
         // 2026-12-29: a value call cannot inherit a free declaration's
-        // affine proof. Retire with declaration-keyed region analysis.
-        if self.ambiguous.contains(name)
-            || state.values.contains_key(name)
-            || state.pointers.contains_key(name)
+        // affine proof. Require agreement with this HIR occurrence.
+        if self.ambiguous.contains(name.as_str())
+            || state.locals.contains_key(name)
             || self.is_global(name)
         {
             run.sink.complete = false;
             return;
         }
-        if let Some(callee) = self.callables.get(name) {
-            self.visit_user_call(callee, args, state, run);
+        let Some(callee) = callee else {
+            run.sink.complete &= (!run.guard_only || name.ends_with('#'))
+                && !args
+                    .iter()
+                    .any(|arg| self.argument_is_shared_pointer(arg, state));
             return;
-        }
-        if run.guard_only && !name.ends_with('#') {
+        };
+        let target = self.current.and_then(|body| body.direct_target(expr.id));
+        if target != Some(callee.callable.id) || callee.callable.variadic {
             run.sink.complete = false;
             return;
         }
-        if args
-            .iter()
-            .any(|arg| self.argument_is_shared_pointer(arg, state))
-        {
-            run.sink.complete = false;
-        }
+        self.visit_user_call(callee, args, state, run);
     }
 
     fn visit_user_call(
         &self,
-        callee: &CallableInfo<'a>,
-        args: &[Expr],
+        body: &'a PreparedBody,
+        args: &[HirExpr],
         state: &WalkState,
         run: &mut RunState,
     ) {
-        if run.call_stack.iter().any(|seen| seen == callee.name) || run.depth >= MAX_CALL_DEPTH {
+        let callee = &body.callable;
+        if run.call_stack.iter().any(|seen| seen == &callee.name) || run.depth >= MAX_CALL_DEPTH {
             run.sink.complete = false;
             return;
         }
@@ -923,7 +1020,12 @@ impl<'a> Analyzer<'a> {
             loops: state.loops.clone(),
             ..WalkState::default()
         };
-        for (index, (param, ty)) in callee.params.iter().enumerate() {
+        for (index, formal) in callee.params.iter().enumerate() {
+            let (param, ty) = (&formal.name, &formal.ty);
+            callee_state.locals.insert(
+                param.clone(),
+                crate::hir::fact_layer::body_parameter(callee, index),
+            );
             if pointer_like_type(ty) {
                 let place = args
                     .get(index)
@@ -943,39 +1045,42 @@ impl<'a> Analyzer<'a> {
         // Callee-local loop IDs are fresh and collapse to numeric ranges
         // before publication. Keep the active caller domains and call stack
         // in the key because bounds and recursion refusals depend on them.
-        if run.already_walked(callee.name, &callee_state) {
+        if run.already_walked(&callee.name, &callee_state) {
             return;
         }
         run.call_stack.push(callee.name.to_owned());
         run.depth += 1;
-        self.visit_stmts(callee.body, &mut callee_state, run);
+        self.visit_callable(body, &mut callee_state, run);
         run.depth -= 1;
         run.call_stack.pop();
     }
 
-    fn argument_is_shared_pointer(&self, arg: &Expr, state: &WalkState) -> bool {
+    fn argument_is_shared_pointer(&self, arg: &HirExpr, state: &WalkState) -> bool {
         let place = self.resolve_place(arg, state);
         matches!(place.root, Root::Global(_) | Root::Param(_))
             && matches!(
-                arg,
-                Expr::AddrOf(_)
-                    | Expr::Slice { .. }
-                    | Expr::Deref(_)
-                    | Expr::Identifier(_)
-                    | Expr::Cast(_, _)
-                    | Expr::Field(_, _)
+                &arg.kind,
+                E::AddrOf(_)
+                    | E::Slice { .. }
+                    | E::Deref(_)
+                    | E::Identifier(_)
+                    | E::Cast { .. }
+                    | E::Field { .. }
             )
     }
 
-    fn expr_touches_shared(&self, expr: &Expr, state: &WalkState) -> bool {
+    fn expr_touches_shared(&self, expr: &HirExpr, state: &WalkState) -> bool {
         let place = self.resolve_place(expr, state);
         matches!(place.root, Root::Global(_) | Root::Param(_))
     }
 
-    fn visit_assignment(&self, lhs: &Expr, state: &mut WalkState, run: &mut RunState) {
+    fn visit_assignment(&self, lhs: &HirExpr, state: &mut WalkState, run: &mut RunState) {
+        if run.guard_only {
+            run.sink.complete = false;
+        }
         self.visit_lvalue_reads(lhs, state, run);
         let place = self.lvalue_place(lhs, state);
-        if let Expr::Identifier(name) = lhs {
+        if let E::Identifier(name) = &lhs.kind {
             self.assign_identifier(name, &place, state, run);
             return;
         }
@@ -1006,16 +1111,16 @@ impl<'a> Analyzer<'a> {
 
     fn record_lvalue_write(
         &self,
-        lhs: &Expr,
+        lhs: &HirExpr,
         place: &Place,
         state: &WalkState,
         run: &mut RunState,
     ) {
-        match lhs {
-            Expr::Index(_, _) | Expr::Deref(_) => {
+        match &lhs.kind {
+            E::Index(_, _) | E::Deref(_) => {
                 self.record_place(place, true, state, run);
             }
-            Expr::Field(base, _) => {
+            E::Field { receiver: base, .. } => {
                 if matches!(place.root, Root::Global(_)) || self.expr_is_pointer_chain(base, state)
                 {
                     self.record_place(place, true, state, run);
@@ -1025,27 +1130,30 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn visit_lvalue_reads(&self, lhs: &Expr, state: &mut WalkState, run: &mut RunState) {
-        match lhs {
-            Expr::Identifier(_) => {}
-            Expr::Index(base, index) => {
+    fn visit_lvalue_reads(&self, lhs: &HirExpr, state: &mut WalkState, run: &mut RunState) {
+        match &lhs.kind {
+            E::Identifier(_) => {}
+            E::Index(base, index) => {
                 self.visit_expr(index, state, run);
                 if !self.direct_place_base(base, state) {
                     self.visit_expr(base, state, run);
                 }
             }
-            Expr::Deref(pointer) => self.visit_expr(pointer, state, run),
-            Expr::Field(base, _) => self.visit_lvalue_reads(base, state, run),
+            E::Deref(pointer) => self.visit_expr(pointer, state, run),
+            E::Field { receiver: base, .. } => self.visit_lvalue_reads(base, state, run),
             _ => self.visit_expr(lhs, state, run),
         }
     }
 
-    fn lvalue_place(&self, lhs: &Expr, state: &WalkState) -> Place {
-        match lhs {
-            Expr::Identifier(name) => self.identifier_lvalue(name, state),
-            Expr::Index(base, index) => self.resolve_index_place(base, index, state),
-            Expr::Deref(pointer) => self.deref_place(pointer, state),
-            Expr::Field(base, field) => self.resolve_field_place(base, field, state),
+    fn lvalue_place(&self, lhs: &HirExpr, state: &WalkState) -> Place {
+        match &lhs.kind {
+            E::Identifier(name) => self.identifier_lvalue(name, state),
+            E::Index(base, index) => self.resolve_index_place(base, index, state),
+            E::Deref(pointer) => self.deref_place(pointer, state),
+            E::Field {
+                receiver: base,
+                name: field,
+            } => self.resolve_field_place(base, field, state),
             _ => Place::opaque(),
         }
     }
@@ -1067,15 +1175,15 @@ impl<'a> Analyzer<'a> {
         Place::opaque()
     }
 
-    fn deref_place(&self, pointer: &Expr, state: &WalkState) -> Place {
+    fn deref_place(&self, pointer: &HirExpr, state: &WalkState) -> Place {
         let mut place = self.resolve_place(pointer, state);
         place.element = true;
         place
     }
 
-    fn direct_place_base(&self, expr: &Expr, state: &WalkState) -> bool {
-        match expr {
-            Expr::Identifier(name) => {
+    fn direct_place_base(&self, expr: &HirExpr, state: &WalkState) -> bool {
+        match &expr.kind {
+            E::Identifier(name) => {
                 state.pointers.contains_key(name)
                     || state.values.contains_key(name)
                     || self.globals.get(name).is_some_and(|ty| {
@@ -1090,13 +1198,13 @@ impl<'a> Analyzer<'a> {
                         })
                     })
             }
-            Expr::AddrOf(_) | Expr::Slice { .. } | Expr::Deref(_) => true,
-            Expr::Field(_, field) if field == "data" => true,
+            E::AddrOf(_) | E::Slice { .. } | E::Deref(_) => true,
+            E::Field { name: field, .. } if field == "data" => true,
             _ => false,
         }
     }
 
-    fn expr_is_pointer_chain(&self, expr: &Expr, state: &WalkState) -> bool {
+    fn expr_is_pointer_chain(&self, expr: &HirExpr, state: &WalkState) -> bool {
         let place = self.resolve_place(expr, state);
         matches!(
             place.root,
@@ -1104,17 +1212,20 @@ impl<'a> Analyzer<'a> {
         )
     }
 
-    fn pointer_expr_place(&self, expr: &Expr, state: &WalkState) -> Option<Place> {
+    fn pointer_expr_place(&self, expr: &HirExpr, state: &WalkState) -> Option<Place> {
         let explicit = matches!(
-            expr,
-            Expr::AddrOf(_) | Expr::Slice { .. } | Expr::Deref(_) | Expr::Cast(_, _)
+            &expr.kind,
+            E::AddrOf(_) | E::Slice { .. } | E::Deref(_) | E::Cast { .. }
         );
-        let field_pointer = match expr {
-            Expr::Field(base, field) => field == "data" || self.resolve_place(base, state).element,
+        let field_pointer = match &expr.kind {
+            E::Field {
+                receiver: base,
+                name: field,
+            } => field == "data" || self.resolve_place(base, state).element,
             _ => false,
         };
-        let identifier_pointer = match expr {
-            Expr::Identifier(name) => {
+        let identifier_pointer = match &expr.kind {
+            E::Identifier(name) => {
                 state.pointers.contains_key(name)
                     || self.globals.get(name).is_some_and(|ty| {
                         ty.as_ref().is_some_and(|ty| {
@@ -1130,19 +1241,22 @@ impl<'a> Analyzer<'a> {
             }
             _ => false,
         };
-        let call_pointer = matches!(expr, Expr::Call(name, _, _) if heap_allocation(name));
+        let call_pointer = matches!(&expr.kind, E::Call {callee:name,..} if heap_allocation(name));
         (explicit || field_pointer || identifier_pointer || call_pointer)
             .then(|| self.resolve_place(expr, state))
     }
 
-    fn resolve_place(&self, expr: &Expr, state: &WalkState) -> Place {
-        match expr {
-            Expr::Identifier(name) => {
+    fn resolve_place(&self, expr: &HirExpr, state: &WalkState) -> Place {
+        match &expr.kind {
+            E::Identifier(name) => {
                 if let Some(place) = state.pointers.get(name) {
                     return place.clone();
                 }
-                if state.values.contains_key(name) {
-                    return Place::local();
+                if let Some(value) = state.values.get(name) {
+                    return match value {
+                        Value::PrivateArray => Place::local(),
+                        Value::Opaque | Value::Affine(_) => Place::opaque(),
+                    };
                 }
                 if self.global_is_pointer_value(name) {
                     return Place::opaque();
@@ -1156,38 +1270,32 @@ impl<'a> Analyzer<'a> {
                 }
                 Place::opaque()
             }
-            Expr::AddrOf(inner) => self.resolve_address_of(inner, state),
-            Expr::Index(base, index) => self.resolve_index_place(base, index, state),
-            Expr::Field(base, field) => self.resolve_field_place(base, field, state),
-            Expr::Deref(pointer) => {
+            E::AddrOf(inner) => self.resolve_address_of(inner, state),
+            E::Index(base, index) => self.resolve_index_place(base, index, state),
+            E::Field {
+                receiver: base,
+                name: field,
+            } => self.resolve_field_place(base, field, state),
+            E::Deref(pointer) => {
                 let mut place = self.resolve_place(pointer, state);
                 place.element = true;
                 place
             }
-            Expr::Slice {
+            E::Slice {
                 array,
                 start,
                 stride,
                 ..
             } => self.resolve_slice_place(array, start.as_deref(), stride.as_deref(), state),
-            Expr::Cast(inner, ty) => {
-                if pointer_like_type(ty) && self.pointer_origin(inner, state) {
-                    self.resolve_place(inner, state)
-                } else {
-                    Place::local()
-                }
-            }
-            Expr::Call(name, _, _) if heap_allocation(name) => Place {
+            // A cast can change indexing units. Until a checked cast
+            // proves the same units, never reuse the source offset.
+            E::Cast { .. } => Place::opaque(),
+            E::Call { callee: name, .. } if heap_allocation(name) => Place {
                 root: Root::Heap,
                 offset: Some(Affine::constant(0)),
                 element: false,
             },
-            Expr::Call(_, _, _) | Expr::MethodCall(_, _, _, _) => Place::opaque(),
-            Expr::BinaryOp(_, _, _)
-            | Expr::UnaryOp(_, _)
-            | Expr::If(_, _, _)
-            | Expr::Match(_, _) => Place::local(),
-            _ => Place::local(),
+            _ => Place::opaque(),
         }
     }
 
@@ -1199,21 +1307,9 @@ impl<'a> Analyzer<'a> {
         })
     }
 
-    fn pointer_origin(&self, expr: &Expr, state: &WalkState) -> bool {
-        match expr {
-            Expr::AddrOf(_) | Expr::Slice { .. } | Expr::Deref(_) => true,
-            Expr::Identifier(name) => state.pointers.contains_key(name),
-            Expr::Index(base, _) => self.resolve_place(base, state).element,
-            Expr::Field(base, field) => field == "data" || self.resolve_place(base, state).element,
-            Expr::Call(name, _, _) => heap_allocation(name),
-            Expr::Cast(inner, _) => self.pointer_origin(inner, state),
-            _ => false,
-        }
-    }
-
-    fn resolve_address_of(&self, inner: &Expr, state: &WalkState) -> Place {
-        match inner {
-            Expr::Identifier(name) => {
+    fn resolve_address_of(&self, inner: &HirExpr, state: &WalkState) -> Place {
+        match &inner.kind {
+            E::Identifier(name) => {
                 if self.is_global(name)
                     && !state.pointers.contains_key(name)
                     && !state.values.contains_key(name)
@@ -1227,15 +1323,18 @@ impl<'a> Analyzer<'a> {
                     Place::local()
                 }
             }
-            Expr::Index(base, index) => self.resolve_index_place(base, index, state),
-            Expr::Field(base, field) => self.resolve_field_place(base, field, state),
-            Expr::Deref(pointer) => self.resolve_place(pointer, state),
-            Expr::Slice { .. } => self.resolve_place(inner, state),
+            E::Index(base, index) => self.resolve_index_place(base, index, state),
+            E::Field {
+                receiver: base,
+                name: field,
+            } => self.resolve_field_place(base, field, state),
+            E::Deref(pointer) => self.resolve_place(pointer, state),
+            E::Slice { .. } => self.resolve_place(inner, state),
             _ => self.resolve_place(inner, state),
         }
     }
 
-    fn resolve_field_place(&self, base: &Expr, field: &str, state: &WalkState) -> Place {
+    fn resolve_field_place(&self, base: &HirExpr, field: &str, state: &WalkState) -> Place {
         if field == "data" {
             let place = self.resolve_place(base, state);
             if matches!(
@@ -1267,9 +1366,9 @@ impl<'a> Analyzer<'a> {
 
     fn resolve_slice_place(
         &self,
-        array: &Expr,
-        start: Option<&Expr>,
-        stride: Option<&Expr>,
+        array: &HirExpr,
+        start: Option<&HirExpr>,
+        stride: Option<&HirExpr>,
         state: &WalkState,
     ) -> Place {
         let stride_ok = match stride {
@@ -1300,8 +1399,8 @@ impl<'a> Analyzer<'a> {
         place
     }
 
-    fn resolve_index_place(&self, base: &Expr, index: &Expr, state: &WalkState) -> Place {
-        if matches!(base, Expr::Field(_, field) if field != "data") {
+    fn resolve_index_place(&self, base: &HirExpr, index: &HirExpr, state: &WalkState) -> Place {
+        if matches!(&base.kind, E::Field {name:field,..} if field != "data") {
             return Place::opaque();
         }
         let base_place = self.index_base_place(base, state);
@@ -1315,10 +1414,10 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn index_base_place(&self, base: &Expr, state: &WalkState) -> Place {
-        match base {
-            Expr::Identifier(name) => self.identifier_index_base(name, state),
-            Expr::Cast(inner, _) => self.resolve_place(inner, state),
+    fn index_base_place(&self, base: &HirExpr, state: &WalkState) -> Place {
+        match &base.kind {
+            E::Identifier(name) => self.identifier_index_base(name, state),
+
             _ => self.resolve_place(base, state),
         }
     }
@@ -1343,19 +1442,19 @@ impl<'a> Analyzer<'a> {
         Place::local()
     }
 
-    fn eval_affine(&self, expr: &Expr, state: &WalkState) -> Option<Affine> {
+    fn eval_affine(&self, expr: &HirExpr, state: &WalkState) -> Option<Affine> {
         self.eval_affine_depth(expr, state, 0)
     }
 
-    fn eval_affine_depth(&self, expr: &Expr, state: &WalkState, depth: usize) -> Option<Affine> {
+    fn eval_affine_depth(&self, expr: &HirExpr, state: &WalkState, depth: usize) -> Option<Affine> {
         if depth > 64 {
             return None;
         }
-        match expr {
-            Expr::Decimal(value) => Some(Affine::constant(i128::from(*value))),
-            Expr::Char(value) => Some(Affine::constant(i128::from(*value as u32))),
-            Expr::TaggedLiteral(value, _) => Some(Affine::constant(i128::from(*value))),
-            Expr::Identifier(name) => {
+        match &expr.kind {
+            E::Literal(L::Int(value)) => Some(Affine::constant(i128::from(*value))),
+            E::Literal(L::Char(value)) => Some(Affine::constant(i128::from(*value as u32))),
+            E::Literal(L::TaggedInt(value, _)) => Some(Affine::constant(i128::from(*value))),
+            E::Identifier(name) => {
                 if state.pointers.contains_key(name) {
                     return None;
                 }
@@ -1369,23 +1468,25 @@ impl<'a> Analyzer<'a> {
                         .map(|value| Affine::constant(i128::from(*value))),
                 }
             }
-            Expr::UnaryOp(UnaryOpKind::Neg, inner) => {
-                self.eval_affine_depth(inner, state, depth + 1)?.scale(-1)
-            }
-            Expr::UnaryOp(UnaryOpKind::BitNot, inner) => {
+            E::Unary {
+                op: UnaryOpKind::Neg,
+                inner,
+            } => self.eval_affine_depth(inner, state, depth + 1)?.scale(-1),
+            E::Unary {
+                op: UnaryOpKind::BitNot,
+                inner,
+            } => {
                 let value = self.eval_affine_depth(inner, state, depth + 1)?;
                 let constant = i64::try_from(value.as_constant()?).ok()?;
                 Some(Affine::constant(i128::from(!constant)))
             }
-            Expr::BinaryOp(op, left, right) => {
+            E::Binary { op, left, right } => {
                 let left = self.eval_affine_depth(left, state, depth + 1)?;
                 let right = self.eval_affine_depth(right, state, depth + 1)?;
                 eval_binary_affine(*op, &left, &right)
             }
-            Expr::Cast(inner, _) => {
-                let value = self.eval_affine_depth(inner, state, depth + 1)?;
-                value.as_constant().map(Affine::constant)
-            }
+            // The input constant may narrow or change signedness.
+            E::Cast { .. } => None,
             _ => None,
         }
     }
@@ -1428,11 +1529,7 @@ fn eval_binary_affine(op: BinaryOpKind, left: &Affine, right: &Affine) -> Option
             };
             Some(Affine::constant(i128::from(value)))
         }
-        _ => {
-            let (a, b) = (left.as_constant()?, right.as_constant()?);
-            let _ = (a, b);
-            None
-        }
+        _ => None,
     }
 }
 
@@ -1499,7 +1596,10 @@ fn collapse(affine: &Affine, loops: &BTreeMap<u32, LoopDomain>) -> Collapse {
         };
         min = next_min;
         max = next_max;
-        step = gcd(step, coefficient.abs());
+        let Some(magnitude) = coefficient.checked_abs() else {
+            return Collapse::Unknown;
+        };
+        step = gcd(step, magnitude);
     }
     if !saw_loop || step == 0 {
         let Ok(base) = i64::try_from(min) else {
@@ -1537,8 +1637,7 @@ fn collapse(affine: &Affine, loops: &BTreeMap<u32, LoopDomain>) -> Collapse {
 }
 
 fn gcd(mut a: i128, mut b: i128) -> i128 {
-    a = a.abs();
-    b = b.abs();
+    debug_assert!(a >= 0 && b >= 0);
     while b != 0 {
         let next = a % b;
         a = b;
@@ -1547,36 +1646,35 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
     a
 }
 
-// 2026-12-29: the assignment visitor covers statement bodies. The
-// expression visitor finds additional statement lists under arbitrary
-// expressions. Never carry a pre-branch offset across a hidden rebind.
-fn invalidate_assigned(body: &[Statement], state: &mut WalkState) {
-    invalidate_targets(body, state);
-    crate::ast::visit::walk_stmts(body, &mut |expr| invalidate_block(expr, state));
-}
-
-fn invalidate_assigned_expr(expr: &Expr, state: &mut WalkState) {
-    crate::ast::visit::walk_expr(expr, &mut |inner| invalidate_block(inner, state));
-}
-
-fn invalidate_block(expr: &Expr, state: &mut WalkState) {
-    if let Expr::Block(body) = expr {
-        invalidate_targets(body, state);
+// 2026-12-29: HIR includes hidden assignments in expression blocks.
+// Only kill a fact if the assignment targets the declaration live at
+// scope entry. Element stores do not rebind the enclosing pointer.
+impl Analyzer<'_> {
+    fn invalidate_assigned(&self, body: &[HirStmt], state: &mut WalkState) {
+        walk::walk_body(body, &mut |expr| self.invalidate_target(expr, state));
     }
-}
-
-fn invalidate_targets(body: &[Statement], state: &mut WalkState) {
-    crate::ast::visit::walk_assign_targets(body, &mut |target| {
-        // An element store changes contents, not the pointer or array binding.
-        let Expr::Identifier(name) = target else {
+    fn invalidate_assigned_expr(&self, expr: &HirExpr, state: &mut WalkState) {
+        walk::walk_expr(expr, &mut |inner| self.invalidate_target(inner, state));
+    }
+    fn invalidate_target(&self, expr: &HirExpr, state: &mut WalkState) {
+        let E::Identifier(name) = &expr.kind else {
             return;
         };
+        let Some(body) = self.current else { return };
+        if !body.bindings.write_targets.contains(&expr.id) {
+            return;
+        }
+        if let Some(key) = body.bindings.uses.get(&expr.id)
+            && state.locals.get(name) != Some(key)
+        {
+            return;
+        }
         if let Some(place) = state.pointers.get_mut(name) {
             *place = Place::opaque();
         } else if let Some(value) = state.values.get_mut(name) {
             *value = Value::Opaque;
         }
-    });
+    }
 }
 
 #[cfg(test)]
@@ -1743,25 +1841,46 @@ mod tests {
         assert!(!effects.complete);
     }
 
-    fn root_effects(items: &[TopLevel], root: &str) -> (RegionSink, usize) {
+    fn prepared(items: &[TopLevel]) -> (Declarations<'_>, BTreeMap<DefId, PreparedBody>) {
+        let mut ids = crate::hir::ids::IdSupply::default();
+        let declarations = Declarations::new(items, &mut ids);
         let globals = global_bindings(items)
             .into_iter()
-            .map(|(name, ty)| (name.to_owned(), ty.cloned()))
+            .map(|(n, t)| (n.to_owned(), t.cloned()))
             .collect();
-        let callables = callable_bodies(items)
+        let bodies = crate::analysis::pointer_safety::prepare_bodies(
+            &declarations,
+            &mut ids,
+            &globals,
+            true,
+        );
+        (declarations, bodies)
+    }
+
+    fn analyze(items: &[TopLevel]) -> RegionAnalysis {
+        let (declarations, bodies) = prepared(items);
+        super::analyze(items, &declarations, &bodies)
+    }
+
+    fn root_effects(items: &[TopLevel], root: &str) -> (RegionSink, usize) {
+        let (declarations, bodies) = prepared(items);
+        let globals = global_bindings(items)
             .into_iter()
-            .map(|info| (info.name.to_owned(), info))
+            .map(|(n, t)| (n.to_owned(), t.cloned()))
+            .collect();
+        let callables = declarations
+            .entries
+            .iter()
+            .map(|d| (d.name.to_owned(), &bodies[&d.id]))
             .collect();
         let analyzer = Analyzer {
+            current: None,
             ambiguous: &BTreeSet::new(),
             callables: &callables,
             consts: &BTreeMap::new(),
             globals: &globals,
         };
-        let callable = &callables[root];
-        let mut state = analyzer.initial_state(callable);
-        let mut run = RunState::new(Some(root), true);
-        analyzer.visit_stmts(callable.body, &mut state, &mut run);
+        let run = analyzer.root(callables[root]);
         (run.sink, run.repeated_calls)
     }
 
@@ -1776,6 +1895,17 @@ mod tests {
         let w0 = &analysis.by_callable["w0"];
         assert!(w0.writes.contains(&AccessRegion::Unknown("acc".into())));
         assert!(ranges(&w0.writes).is_empty());
+    }
+
+    #[test]
+    fn minimum_coefficient_cannot_supply_a_representable_stride() {
+        let domain = LoopDomain {
+            lo: Affine::constant(0),
+            hi: Affine::constant(0),
+        };
+        let loops = BTreeMap::from([(0, domain)]);
+        let scaled = Affine::loop_var(0).scale(i128::MIN).unwrap();
+        assert!(matches!(collapse(&scaled, &loops), Collapse::Unknown));
     }
 
     #[test]

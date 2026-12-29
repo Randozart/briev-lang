@@ -1666,3 +1666,74 @@ fn private_array_access_preserves_shared_region_precision() {
     assert!(worker.regions_complete, "{worker:?}");
     assert!(worker.races_with(&map.of("other")).is_none());
 }
+
+#[test]
+fn region_loop_entry_accounts_for_later_iterations() {
+    for (binding, access, rebind) in [
+        ("let p = &data[0];", "p[0] = 4;", "p = &data[2];"),
+        ("let k = 0;", "data[k] = 4;", "k = 2;"),
+        ("let k = 0;", "let v = data[k];", "when i == 0 { k = 2; }"),
+    ] {
+        let program = format!(
+            "let data: Int[4];
+            defn worker() {{ {binding} foreach i in 0..2 {{ {access} {rebind} }} }}
+            defn other() {{ data[2] = 8; }}"
+        );
+        let map = analyze_resource_effects(&parse_items(&program), &HashSet::new());
+        let worker = map.of("worker");
+        assert!(
+            worker.races_with(&map.of("other")).is_some(),
+            "{program} {worker:?}"
+        );
+    }
+}
+
+#[test]
+fn region_joins_preserve_outer_offsets_when_inner_names_are_written() {
+    let source = "
+        let data: Int[4];
+        let flag: Bool = false;
+        defn worker() {
+            let p = &data[0];
+            let k = 1;
+            when flag { let p = &data[1]; p = &data[2]; }
+            foreach i in 0..2 { let k = i; k = 2; }
+            p[0] = data[k];
+        }
+        defn other() { data[2] = 8; }";
+    let map = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    let worker = map.of("worker");
+    assert!(worker.regions_complete, "{worker:?}");
+    assert!(worker.races_with(&map.of("other")).is_none(), "{worker:?}");
+}
+
+#[test]
+fn region_casts_cannot_reuse_source_indices_without_conversion_evidence() {
+    let source = "
+        let data: Int[512];
+        defn worker() { data[256 as UInt8] = 4; }
+        defn other() { data[0] = 8; }";
+    let map = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    let worker = map.of("worker");
+    assert!(worker.races_with(&map.of("other")).is_some(), "{worker:?}");
+}
+
+#[test]
+fn region_pointer_casts_and_choices_do_not_hide_accesses() {
+    for stmt in [
+        "let p = &data[0] as Ptr<UInt8>; p[1] = 4;",
+        "let p = match flag { true => &data[0], _ => &data[1] }; *p = 4;",
+    ] {
+        let program = format!(
+            "let data: Int[4]; let flag: Bool = false;
+            defn worker() {{ data[3] = 1; {stmt} }}
+            defn other() {{ data[0] = 8; }}"
+        );
+        let map = analyze_resource_effects(&parse_items(&program), &HashSet::new());
+        let worker = map.of("worker");
+        assert!(
+            worker.races_with(&map.of("other")).is_some(),
+            "{program} {worker:?}"
+        );
+    }
+}
