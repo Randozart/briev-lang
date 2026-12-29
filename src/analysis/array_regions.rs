@@ -132,6 +132,7 @@ impl Affine {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Value {
+    PrivateArray,
     Affine(Affine),
     Opaque,
 }
@@ -378,6 +379,11 @@ impl<'a> Analyzer<'a> {
 
     fn record_place(&self, place: &Place, write: bool, state: &WalkState, run: &mut RunState) {
         let Root::Global(name) = &place.root else {
+            // 2026-12-29: one known access cannot cover another access
+            // lost at a join. Use whole-name effects until all roots resolve.
+            if matches!(place.root, Root::Opaque) {
+                run.sink.complete = false;
+            }
             return;
         };
         let region = self.place_region(name, place, state);
@@ -426,41 +432,54 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    fn bind_let(&self, stmt: &Statement, state: &mut WalkState, run: &mut RunState) {
+        let Statement::Let {
+            name,
+            names,
+            ty,
+            expr,
+            ..
+        } = stmt
+        else {
+            return;
+        };
+        if let Some(expr) = expr {
+            self.visit_expr(expr, state, run);
+        }
+        let place = expr
+            .as_ref()
+            .and_then(|e| self.pointer_expr_place(e, state))
+            .or_else(|| {
+                ty.as_ref()
+                    .is_some_and(pointer_like_type)
+                    .then(Place::opaque)
+            });
+        if let Some(place) = place {
+            state.pointers.insert(name.clone(), place);
+            state.values.remove(name);
+            return;
+        }
+        if names.len() > 1 {
+            for bound in names {
+                state.values.insert(bound.clone(), Value::Opaque);
+                state.pointers.remove(bound);
+            }
+            return;
+        }
+        let value = match expr {
+            None if matches!(ty, Some(Type::Vector(..))) => Value::PrivateArray,
+            Some(e) => self
+                .eval_affine(e, state)
+                .map_or(Value::Opaque, Value::Affine),
+            None => Value::Opaque,
+        };
+        state.values.insert(name.clone(), value);
+        state.pointers.remove(name);
+    }
+
     fn visit_stmt(&self, stmt: &Statement, state: &mut WalkState, run: &mut RunState) {
         match stmt {
-            Statement::Let {
-                name,
-                names,
-                ty,
-                expr,
-                ..
-            } => {
-                if let Some(expr) = expr {
-                    self.visit_expr(expr, state, run);
-                }
-                let place = expr
-                    .as_ref()
-                    .and_then(|e| self.pointer_expr_place(e, state));
-                if let Some(place) = place {
-                    state.pointers.insert(name.clone(), place);
-                    state.values.remove(name);
-                } else if ty.as_ref().is_some_and(pointer_like_type) {
-                    state.pointers.insert(name.clone(), Place::opaque());
-                    state.values.remove(name);
-                } else if names.len() > 1 {
-                    for bound in names {
-                        state.values.insert(bound.clone(), Value::Opaque);
-                        state.pointers.remove(bound);
-                    }
-                } else {
-                    let value = expr
-                        .as_ref()
-                        .and_then(|e| self.eval_affine(e, state))
-                        .map_or(Value::Opaque, Value::Affine);
-                    state.values.insert(name.clone(), value);
-                    state.pointers.remove(name);
-                }
-            }
+            Statement::Let { .. } => self.bind_let(stmt, state, run),
             Statement::Assign(lhs, rhs) => {
                 self.visit_expr(rhs, state, run);
                 self.visit_assignment(lhs, state, run);
@@ -681,6 +700,7 @@ impl<'a> Analyzer<'a> {
                     self.bind_pattern(&arm.pattern, &mut inner);
                     if let Some(guard) = &arm.guard {
                         self.visit_expr(guard, &mut inner, run);
+                        invalidate_assigned_expr(guard, state);
                     }
                     self.visit_expr(&arm.body, &mut inner, run);
                     invalidate_assigned_expr(&arm.body, state);
@@ -1307,6 +1327,9 @@ impl<'a> Analyzer<'a> {
         if let Some(place) = state.pointers.get(name) {
             return place.clone();
         }
+        if matches!(state.values.get(name), Some(Value::PrivateArray)) {
+            return Place::local();
+        }
         if state.values.contains_key(name) || self.global_is_pointer_value(name) {
             return Place::opaque();
         }
@@ -1338,7 +1361,7 @@ impl<'a> Analyzer<'a> {
                 }
                 match state.values.get(name) {
                     Some(Value::Affine(value)) => Some(value.clone()),
-                    Some(Value::Opaque) => None,
+                    Some(Value::Opaque | Value::PrivateArray) => None,
                     None if self.is_global(name) => None,
                     None => self
                         .consts
@@ -1524,79 +1547,36 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
     a
 }
 
+// 2026-12-29: the assignment visitor covers statement bodies. The
+// expression visitor finds additional statement lists under arbitrary
+// expressions. Never carry a pre-branch offset across a hidden rebind.
 fn invalidate_assigned(body: &[Statement], state: &mut WalkState) {
-    let mut names = BTreeSet::new();
-    for stmt in body {
-        collect_assigned_names(stmt, &mut names);
-    }
-    for name in names {
-        if state.pointers.contains_key(&name) {
-            state.pointers.insert(name, Place::opaque());
-        } else if state.values.contains_key(&name) {
-            state.values.insert(name, Value::Opaque);
-        }
-    }
+    invalidate_targets(body, state);
+    crate::ast::visit::walk_stmts(body, &mut |expr| invalidate_block(expr, state));
 }
 
 fn invalidate_assigned_expr(expr: &Expr, state: &mut WalkState) {
-    match expr {
-        Expr::Block(body) => invalidate_assigned(body, state),
-        Expr::If(_, then_branch, else_branch) => {
-            invalidate_assigned_expr(then_branch, state);
-            if let Some(branch) = else_branch {
-                invalidate_assigned_expr(branch, state);
-            }
-        }
-        Expr::Match(_, arms) => {
-            for arm in arms {
-                invalidate_assigned_expr(&arm.body, state);
-            }
-        }
-        _ => {}
+    crate::ast::visit::walk_expr(expr, &mut |inner| invalidate_block(inner, state));
+}
+
+fn invalidate_block(expr: &Expr, state: &mut WalkState) {
+    if let Expr::Block(body) = expr {
+        invalidate_targets(body, state);
     }
 }
 
-fn collect_assigned_names(stmt: &Statement, names: &mut BTreeSet<String>) {
-    match stmt {
-        Statement::Assign(lhs, _) => collect_target_names(lhs, names),
-        Statement::ArrowAssign {
-            target: Some(lhs), ..
-        } => collect_target_names(lhs, names),
-        Statement::Guarded(_, body)
-        | Statement::Block(body)
-        | Statement::SyncBlock(body)
-        | Statement::Defer(body)
-        | Statement::Mutex(body) => {
-            for stmt in body {
-                collect_assigned_names(stmt, names);
-            }
+fn invalidate_targets(body: &[Statement], state: &mut WalkState) {
+    crate::ast::visit::walk_assign_targets(body, &mut |target| {
+        // An element store changes contents, not the pointer or array binding.
+        let Expr::Identifier(name) = target else {
+            return;
+        };
+        if let Some(place) = state.pointers.get_mut(name) {
+            *place = Place::opaque();
+        } else if let Some(value) = state.values.get_mut(name) {
+            *value = Value::Opaque;
         }
-        Statement::Foreach { body, .. } => {
-            for stmt in body {
-                collect_assigned_names(stmt, names);
-            }
-        }
-        Statement::Match { arms, .. } => {
-            for arm in arms {
-                for stmt in &arm.body {
-                    collect_assigned_names(stmt, names);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_target_names(expr: &Expr, names: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Identifier(name) => {
-            names.insert(name.clone());
-        }
-        Expr::Index(base, _) | Expr::Field(base, _) | Expr::Deref(base) => {
-            collect_target_names(base, names);
-        }
-        _ => {}
-    }
+    });
 }
 
 #[cfg(test)]

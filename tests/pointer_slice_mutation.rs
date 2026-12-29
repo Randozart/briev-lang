@@ -1537,3 +1537,132 @@ fn pointer_reads_keep_both_roots_after_conditional_reassignment() {
     assert_eq!(effects.of("load").param_reads, [0, 1].into());
     assert_eq!(effects.of("relay").param_reads, [1, 2].into());
 }
+
+#[test]
+fn lexical_writes_distinguish_local_storage_from_shared_storage() {
+    let source = "
+        let shared: Int = 0;
+        let values: Int[2];
+        defn private_write() {
+            let shared = 1;
+            let values: Int[2];
+            shared = 2;
+            values[0] = shared;
+        }
+        defn visible_write(n: Int) {
+            when n > 0 { let shared = 3; shared = 4; }
+            shared = n;
+            values[0] = n;
+        }";
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert!(effects.of("private_write").writes.is_empty());
+    assert_eq!(
+        effects.of("visible_write").writes,
+        ["shared".into(), "values".into()].into()
+    );
+}
+
+#[test]
+fn expression_block_writes_reach_callers() {
+    let source = "
+        let shared: Int = 0;
+        defn write(n: Int) -> Int {
+            term match n { 0 => { shared = 2; 1 }, _ => 0 };
+        }
+        defn relay(n: Int) -> Int { term write(n); }";
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert!(effects.of("relay").writes.contains("shared"));
+}
+
+#[test]
+fn uncertain_pointer_access_cannot_hide_behind_another_region_on_the_same_array() {
+    let source = "
+        let data: Int[4];
+        let flag: Bool = false;
+        defn worker() {
+            let p = &data[1];
+            when flag { p = &data[2]; }
+            data[0] = 3;
+            p[0] = 7;
+        }
+        defn other() { data[2] = 8; }";
+    let map = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    let worker = map.of("worker");
+    assert!(worker.writes.contains("data"));
+    assert!(worker.races_with(&map.of("other")).is_some(), "{worker:?}");
+}
+
+#[test]
+fn conditional_pointer_reads_require_complete_regions() {
+    let source = "
+        let data: Int[4];
+        let flag: Bool = false;
+        defn worker() -> Int {
+            let p = &data[1];
+            when flag { p = &data[2]; }
+            term data[0] + p[0];
+        }
+        defn other() { data[2] = 8; }";
+    for (program, conflict) in [
+        (source.to_owned(), true),
+        (source.replace("when flag { p = &data[2]; }", ""), false),
+    ] {
+        let map = analyze_resource_effects(&parse_items(&program), &HashSet::new());
+        let worker = map.of("worker");
+        assert_eq!(
+            worker.races_with(&map.of("other")).is_some(),
+            conflict,
+            "{worker:?}"
+        );
+    }
+}
+
+#[test]
+fn expression_block_pointer_rebinding_reaches_callers() {
+    let source = "
+        let a: Int[4];
+        let b: Int[4];
+        defn write(x: Ptr<Int>, y: Ptr<Int>, n: Int) -> Int {
+            let p = x;
+            let v = match n { 0 => { p = y; 1 }, _ => 0 };
+            p[0] = v;
+            term v;
+        }
+        defn relay(n: Int) -> Int { term write(&a[0], &b[0], n); }";
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert_eq!(effects.of("relay").writes, ["a".into(), "b".into()].into());
+}
+
+#[test]
+fn guarded_expression_writes_invalidate_outer_pointer_offsets() {
+    let source = "
+        let data: Int[4];
+        let flag: Bool = false;
+        defn worker() {
+            let p = &data[1];
+            when flag {
+                let v = match flag { true => { p = &data[2]; 1 }, _ => 0 };
+            }
+            p[0] = 7;
+        }
+        defn other() { data[2] = 8; }";
+    let map = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    let worker = map.of("worker");
+    assert!(worker.races_with(&map.of("other")).is_some(), "{worker:?}");
+}
+
+#[test]
+fn private_array_access_preserves_shared_region_precision() {
+    let source = "
+        let data: Int[4];
+        defn worker() {
+            let scratch: Int[4];
+            scratch[0] = 1;
+            data[1] = scratch[0];
+        }
+        defn other() { data[2] = 8; }";
+    let map = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    let worker = map.of("worker");
+    assert!(worker.regions_complete, "{worker:?}");
+    assert!(worker.races_with(&map.of("other")).is_none());
+}

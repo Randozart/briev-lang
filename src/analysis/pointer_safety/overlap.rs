@@ -109,6 +109,28 @@ impl Analysis<'_> {
         }
     }
 
+    // 2026-12-29: resolve each place after alias convergence. A field
+    // containing a pointer is not evidence that the pointee lives in the
+    // enclosing object. Keep such projections opaque until typed field
+    // provenance is available.
+    fn record_write(&self, target: &HirExpr, direct: &mut ResourceEffects) {
+        use crate::analysis::resource_effects::add_pointer_access;
+        let mut place = target;
+        while let E::Field { receiver, .. } = &place.kind {
+            place = receiver;
+        }
+        if let E::Index(base, _) = &place.kind
+            && matches!(base.kind, E::Field { .. } | E::Index(..))
+        {
+            for root in self.value(base).into_keys() {
+                add_pointer_access(pointer_root(root), direct, true);
+            }
+        }
+        for root in self.address(target).into_keys() {
+            add_pointer_access(pointer_root(root), direct, true);
+        }
+    }
+
     fn project(&self, base: &HirExpr) -> Roots {
         if let Some(alias) = self.alias(base) {
             return alias.roots.clone();
@@ -576,19 +598,11 @@ pub(in crate::analysis) fn collect_edges(
     let callable = &body.callable;
     let calls = super::Calls::new();
     let analysis = analyze(callable, &body.bindings.uses, globals, &calls);
-    for (_, root, _) in analysis.accesses() {
-        match root {
-            Root::Param(i) => {
-                direct.param_writes.insert(*i);
-            }
-            Root::Global(name) => {
-                direct.writes.insert(name.clone());
-            }
-            _ => {}
-        }
-    }
     let mut edges = Vec::new();
     walk::walk_body(&callable.body.statements, &mut |expr| {
+        if body.bindings.write_targets.contains(&expr.id) {
+            analysis.record_write(expr, direct);
+        }
         let (receiver, args) = match &expr.kind {
             E::Call { args, .. } => (None, args),
             E::MethodCall { receiver, args, .. } => (Some(receiver.as_ref()), args),

@@ -7,6 +7,14 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[H1 writes and region joins](plans/2026-12-29-183252-hir-authority-and-native-qualification.md).**
+Prepared HIR bodies resolve assignment targets through lexical keys and
+converged aliases, including assignments in expression blocks. A lost
+pointer offset at a branch now blocks a disjointness proof. A private
+fixed array can still coexist with disjoint shared writes. Function-value
+rewrites come from the same preparation pass and force a fresh check.
+Neither persistent proof reuse nor a wall-time improvement is established.
+
 **[H1 function values and reads](plans/2026-12-29-165215-hir-function-values.md).**
 HIR resolves call-only copies of a unique free definition in the outer
 body of a free callable. Both native routes consume the direct call.
@@ -65,8 +73,8 @@ on either edge. No elapsed-time improvement has been established.
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
 Extend target identity to nested and escaping values where provable. Keep duplicate
-direct declarations conservative. Migrate remaining opaque reads, AST writes
-and the region walker before granting finer disjointness. Keep pre-guard
+direct declarations conservative. Migrate opaque reads and writes and the remaining AST region walker.
+Carry per-access identity through joins before granting finer disjointness. Keep pre-guard
 IDs local to their revision
 and share checked callables with other consumers only on an exact match.
 The check revision now has one owner. Measure per-owner reclamation separately

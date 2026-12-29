@@ -1830,6 +1830,11 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     }
 
     fn assign_to(&mut self, lhs: &HirExpr, info: ExprInfo) {
+        // 2026-12-29: keep the place occurrence through lexical resolution,
+        // including writes nested in expression blocks. Resolve aliases later.
+        if let Some(projection) = &mut self.body_projection {
+            projection.write_targets.insert(lhs.id);
+        }
         let HirExprKind::Identifier(name) = &lhs.kind else {
             self.record_composite_assignment(lhs);
             return;
@@ -3325,6 +3330,7 @@ fn contains_local_borrow(stmt: &HirStmt) -> bool {
 #[derive(Default)]
 pub(crate) struct BodyBindings {
     pub bound_names: BTreeSet<String>,
+    pub write_targets: BTreeSet<NodeId>,
     pub opaque: bool,
     pub uses: BTreeMap<NodeId, HirValueKey>,
     pub shadowed: BTreeMap<NodeId, Option<HirValueKey>>,

@@ -165,6 +165,11 @@ direct calls and removes their call-only bindings before restarting the
 check with fresh evidence. Each restart removes at least one declaration.
 Typed callbacks and both native routes therefore see checked direct calls.
 Standalone resource analysis performs the same projection locally.
+The pre-guard preparation pass also supplies the replacement bodies.
+After successful signature checking the driver takes those edits, drops
+the old revision before applying them and restarts before deriving
+summaries. The immutable checker still checks the projected body. An
+earlier type error prevents mutation.
 
 Unresolved function values have no edge to a same-named free declaration. Checked
 signatures and lexical parameter or local signatures establish possible
@@ -178,10 +183,23 @@ The [effect graph](../../src/analysis/resource_effects.rs) propagates global
 access and observable effects to a fixed point. Each edge maps formal
 reads and writes back through actual storage roots. The preparation scan
 selects every body mentioning a global identifier. HIR excludes resolved
-locals from global reads and uses converged roots at indexing and
-dereference sites. Opaque bodies retain conservative AST read coverage.
-The AST still contributes writes, observability and scalar call edges. The HIR alias projection retains
-writes through shadowed parameters. Calls without pointer inputs can use
+locals from global reads and writes. The binding projection records
+assignment targets by occurrence, including arrow assignments and
+expression blocks. Resolve those places after pointer roots converge.
+Rebinding a local pointer writes its binding. Indexing through the pointer
+can write any of its possible pointees. A pointer field alone cannot prove
+its pointee belongs to the enclosing object. Opaque and unprepared bodies
+retain conservative AST fallbacks. Observability, scalar edges and affine
+regions still depend on syntax.
+
+The [region pass](../../src/analysis/array_regions.rs) invalidates rebindings
+inside nested expressions at scope joins. An opaque indexed access or
+dereference makes the summary incomplete even if another access to the
+same array has a precise range. A local fixed array declared without an
+initializer has private storage for this analysis. An element write does
+not rebind the array. See the [failure cases](../plans/2026-12-29-183252-hir-authority-and-native-qualification.md).
+
+Calls without pointer inputs can use
 the cheaper scalar edge scan. The name-only API unions declarations after
 convergence. The region walker refuses a complete proof for ambiguous names
 and their callers. The public namespace forbids overloading. When duplicate direct declarations

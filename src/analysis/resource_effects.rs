@@ -24,7 +24,7 @@
 //!   serialising the pair; a false negative would ship a race.
 //! - **Globals only.** `writes`/`reads` list top-level `let` names. Locals are
 //!   per-call and cannot be shared between workers, so they are not effects. A
-//!   resolved local read is excluded. Opaque bodies and writes retain the conservative scan.
+//!   resolved local read or write is excluded. Opaque bodies retain the conservative scan.
 //! - **One definition of "observable".** The purity probe already owns that
 //!   notion (`analysis::purity::body_has_observable_effect`); this pass consumes
 //!   it rather than growing a second, drift-prone definition.
@@ -650,10 +650,14 @@ fn direct_effects(
     globals: &HashSet<String>,
     user_names: &HashSet<String>,
 ) -> ResourceEffects {
-    let writes: BTreeSet<String> = collect_assigned_identifiers(body)
-        .into_iter()
-        .filter(|name| globals.contains(name))
-        .collect();
+    let mut writes = BTreeSet::new();
+    if prepared.is_none_or(|b| b.bindings.opaque) {
+        writes.extend(
+            collect_assigned_identifiers(body)
+                .into_iter()
+                .filter(|name| globals.contains(name)),
+        );
+    }
     let mut reads = BTreeSet::new();
     if let Some(body) = prepared.filter(|b| !b.bindings.opaque) {
         crate::hir::walk::walk_body(&body.callable.body.statements, &mut |expr| {
@@ -1128,9 +1132,9 @@ pub(super) fn declaration_effects(
     let mut graph = Vec::new();
     for d in &declarations.entries {
         let mut direct = direct_effects(bodies.get(&d.id), d.body, &names, &users);
-        let roots = collect_pointer_roots(d.body, d.params, &names, globals);
-        apply_direct_pointer_effects(&mut direct, d.body, &roots, &scope);
         if bodies.get(&d.id).is_none_or(|body| body.bindings.opaque) {
+            let roots = collect_pointer_roots(d.body, d.params, &names, globals);
+            apply_direct_pointer_effects(&mut direct, d.body, &roots, &scope);
             fallback_pointer_reads(&mut direct, d.body, &roots, &scope);
         }
         direct.allocates = needs_arena.contains(d.name);
