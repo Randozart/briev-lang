@@ -1168,3 +1168,174 @@ fn exported_callable_cannot_return_a_local_address() {
         "{errors:?}"
     );
 }
+
+fn pointer_diagnostics(source: &str) -> String {
+    briev_compiler::analysis::pointer_safety::check(&parse_items(source))
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn declaration_effects_survive_reordering_and_forwarding() {
+    let both = "defn fill(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; q[0] = 2; }";
+    let one = "defn fill(p: Ptr<Int>, q: Ptr<Int>, r: Ptr<Int>) { p[0] = 3; }";
+    for pair in [format!("{both}\n{one}"), format!("{one}\n{both}")] {
+        let base = format!(
+            "let a: Int[2]; let b: Int[2]; {pair}
+            defn relay(p: Ptr<Int>, q: Ptr<Int>, r: Ptr<Int>) {{ fill(r, p); }}"
+        );
+        let effects = analyze_resource_effects(&parse_items(&base), &HashSet::new());
+        assert_eq!(effects.param_writes("relay"), [0, 2].into());
+        for call in ["fill(&a[0], &a[0])", "relay(&a[0], &b[0], &a[0])"] {
+            let errors = pointer_diagnostics(&format!("{base} defn bad() {{ {call}; }}"));
+            assert!(
+                errors.contains("multiple mutable pointers"),
+                "{call}: {errors}"
+            );
+        }
+        let errors = pointer_diagnostics(&format!(
+            "{base} defn good() {{
+            fill(&a[0], &a[0], &a[0]); relay(&a[0], &a[0], &b[0]); }}"
+        ));
+        assert!(errors.is_empty(), "{errors}");
+    }
+}
+
+#[test]
+fn declaration_effects_include_exports_and_ambiguous_candidates() {
+    let both = "defn fill(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; q[0] = 2; }";
+    for decl in [
+        format!("export {both}"),
+        format!("{both} defn fill(p: Ptr<Int>, q: Ptr<Int>) {{ p[0] = 3; }}"),
+    ] {
+        let errors = pointer_diagnostics(&format!(
+            "let a: Int[2]; {decl} defn bad() {{ fill(&a[0], &a[0]); }}"
+        ));
+        assert!(errors.contains("multiple mutable pointers"), "{errors}");
+    }
+}
+
+#[test]
+fn declaration_effects_separate_receivers_and_free_functions() {
+    let base = "let a: Int[2];
+        obj Writer { x: Int; defn paint(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; q[0] = 2; } }
+        obj Reader { x: Int; defn paint(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; } }
+        defn paint(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 3; }";
+    let bad = pointer_diagnostics(&format!(
+        "{base} defn bad(w: Writer) {{ w.paint(&a[0], &a[0]); }}"
+    ));
+    assert!(bad.contains("multiple mutable pointers"), "{bad}");
+    let good = pointer_diagnostics(&format!(
+        "{base} defn good(w: Reader) {{ w.paint(&a[0], &a[0]); paint(&a[0], &a[0]); }}"
+    ));
+    assert!(good.is_empty(), "{good}");
+}
+
+#[test]
+fn declaration_effects_distinguish_fresh_and_forwarded_storage() {
+    let source = "let shared: Int[2];
+        defn make(n: Int) -> Ptr<Int> {
+            let buf: Ptr<Int> = Malloc#(n * 8) as Ptr<Int>;
+            foreach j in 0..n { buf[j] = 0; }
+            term buf;
+        }
+        defn use_buffers() {
+            let p: Ptr<Int> = make(2);
+            let q: Ptr<Int> = make(2);
+            p[0] = 1; q[0] = 2;
+        }";
+    let good = pointer_diagnostics(source);
+    assert!(good.is_empty(), "{good}");
+    for result in [
+        "term &shared[0];",
+        "when n > 1 { term &shared[0]; } term buf;",
+        "buf = &shared[0]; term buf;",
+    ] {
+        let errors = pointer_diagnostics(&source.replace("term buf;", result));
+        assert!(errors.contains("overlap"), "{result}: {errors}");
+    }
+}
+
+#[test]
+fn declaration_effects_use_the_receiver_in_forwarded_calls() {
+    let source = "
+        obj Writer { x: Int; defn paint(w: Writer, p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; q[0] = 2; } }
+        obj Reader { x: Int; defn paint(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; } }
+        defn route(w: Reader, p: Ptr<Int>, q: Ptr<Int>) { w.paint(q, p); }
+        defn route_both(w: Writer, p: Ptr<Int>, q: Ptr<Int>) { w.paint(q, p); }
+        defn mixed(w: Reader, other: Writer, p: Ptr<Int>, q: Ptr<Int>) {
+            when p[0] > 0 { let w: Writer = other; w.paint(q,p); }
+            w.paint(p,q);
+        }";
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert_eq!(effects.param_writes("route"), [2].into());
+    assert_eq!(effects.param_writes("route_both"), [1, 2].into());
+    assert_eq!(effects.param_writes("mixed"), [2, 3].into());
+}
+
+#[test]
+fn declaration_effects_follow_parameter_identity_after_shadowing() {
+    let source = "let a: Int[2]; let b: Int[2];
+        defn write(p: Ptr<Int>, q: Ptr<Int>) {
+            when q[0] > 0 { let p: Ptr<Int> = &b[0]; p[0] = 2; }
+            p[0] = 3; q[0] = 1;
+        }
+        defn bad() { write(&a[0], &a[0]); }";
+    let errors = pointer_diagnostics(source);
+    assert!(errors.contains("multiple mutable pointers"), "{errors}");
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert_eq!(effects.param_writes("write"), [0, 1].into());
+}
+
+#[test]
+fn receiver_return_and_lexical_shadow_control_address_escape() {
+    let source = "
+        obj Reader { n: Int; defn pick(p: Ptr<Int>) -> Int { term p[0]; } }
+        obj Holder { n: Int; defn pick(p: Ptr<Int>) -> Ptr<Int> { term p; } }
+        defn pick(p: Ptr<Int>) -> Int { term p[0]; }
+        defn probe(r: Reader, h: Holder) -> Int {
+            let local: Int[2] = [1,2];
+            when local[0] == 0 { let r: Holder = h; }
+            term r.pick(&local[0]);
+        }";
+    let safe = pointer_diagnostics(source);
+    assert!(safe.is_empty(), "{safe}");
+    let leak = pointer_diagnostics(&source.replace("term r.pick", "term h.pick"));
+    assert!(leak.contains("dangling pointer error"), "{leak}");
+    let hidden = pointer_diagnostics(
+        "defn pick(p: Ptr<Int>) -> Int { term p[0]; }
+        defn probe(pick: Ptr<Int> -> Ptr<Int>) -> Ptr<Int> {
+            let local: Int[2] = [1,2]; term pick(&local[0]);
+        }",
+    );
+    assert!(hidden.contains("dangling pointer error"), "{hidden}");
+}
+
+#[test]
+fn bounded_rest_and_repeated_call_effects_stay_declaration_relative() {
+    let source = "defn pick(p: Ptr<Int>, ...args: Int[<=1]) -> Ptr<Int> { term p; }
+        defn pick(p: Ptr<Int>, x: Int, y: Int) -> Int { term x; }
+        defn probe() -> Int { let local: Int[2] = [1,2]; term pick(&local[0], 1, 2); }";
+    let safe = pointer_diagnostics(source);
+    assert!(safe.is_empty(), "{safe}");
+    let leak = pointer_diagnostics(&source.replace("], 1, 2);", "], 1);"));
+    assert!(leak.contains("dangling pointer error"), "{leak}");
+    let effects = analyze_resource_effects(
+        &parse_items(
+            "
+        let a: Int[4];
+        defn store(p: Ptr<Int>) { p[0] = 4; }
+        defn store() { a[3] = 5; }
+        defn cycle(p: Ptr<Int>, q: Ptr<Int>) { cycle(q,p); store(p); }
+        defn outer() { store(&a[0]); }",
+        ),
+        &HashSet::new(),
+    );
+    assert_eq!(effects.param_writes("cycle"), [0, 1].into());
+    assert!(effects.of("cycle").writes.is_empty());
+    assert!(effects.of("outer").writes.contains("a"));
+    assert!(!effects.of("outer").regions_complete);
+    assert!(!effects.of("store").regions_complete);
+}

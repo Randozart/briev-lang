@@ -132,12 +132,32 @@ mutable overlap and scalar borrow checks share that callable and the
 declaration projection of its use map. Scratch effects and ownership facts
 expire with this check. IDs do not survive a Typed edit or guard elimination.
 
-Return summaries consider all same-name candidates compatible with the
-argument count. Variadic candidates remain possible. A missing match or
-an unresolved receiver cannot prove that a local address is absent.
-Same-arity candidates retain the union until resolution supplies the
-declaration. The write summary still uses names, so this change cannot
-license narrower call-site effects. See the [migration record](../plans/2026-12-29-132857-portable-only-hir-callables.md).
+The [pre-guard declaration index](../../src/analysis/resource_effects/declarations.rs)
+reserves a DefId even when a body needs no pointer analysis. It traverses
+exports, sync groups, cells, type members and inherent implementations.
+Each selected body records the compatible targets at each HIR call node.
+Scope, bounded rest arity, declared receiver type and receiver offset
+constrain the candidates. A receiver binding is identified by its HIR key,
+so a nested local of the same name expires with its scope. Inferred and
+dynamic receivers can remain unresolved. Never infer a scalar or fresh
+return from an unresolved receiver or a shadowed direct call.
+
+The [effect graph](../../src/analysis/resource_effects.rs) propagates global
+access and observable effects to a fixed point. Each edge maps formal
+reads and writes back through actual storage roots. The AST direct scan
+still contributes conservative effects. The HIR alias projection retains
+writes through shadowed parameters. Calls without pointer inputs can use
+the cheaper scalar edge scan. The name-only API unions declarations after
+convergence. The region walker refuses a complete proof for ambiguous names
+and their callers. Same-arity overloads retain all compatible candidates
+until the typechecker supplies a unique declaration.
+
+A fresh pointer result requires every target to prove a new allocation.
+The current proof accepts a direct allocation or an unchanged local
+allocation returned after element initialization. Rebinding, early returns,
+opaque calls and unknown dispatch block this proof. Each successful call
+site has a distinct heap root. This is local overlap evidence only.
+See the [identity plan](../plans/2026-12-29-143423-hir-callable-effects.md).
 
 Address-of a pointer or slice root follows the pointee, while address-of a
 value root retains the binding's storage origin; unknown shapes keep both

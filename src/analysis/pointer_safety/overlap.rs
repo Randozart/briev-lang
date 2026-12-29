@@ -7,7 +7,8 @@
 //! versioned memory regions cover all continuing paths.
 
 use super::{is_mutable_pointer_type, is_pointer_type};
-use crate::analysis::resource_effects::ResourceMap;
+use crate::analysis::resource_effects::{Edge, PointerRoot, ResourceEffects};
+
 use crate::ast::Type;
 use crate::errors::TypeError;
 use crate::hir::expr::{HirExpr, HirExprKind as E, HirLiteral};
@@ -74,6 +75,7 @@ struct Alias {
 }
 
 struct Analysis<'a> {
+    calls: &'a super::Calls,
     uses: &'a Bindings,
     globals: &'a HashMap<String, Option<Type>>,
     aliases: BTreeMap<Key, Alias>,
@@ -171,12 +173,14 @@ impl Analysis<'_> {
                 shift(self.value(receiver), None)
             }
             E::Call { callee, .. }
-                if matches!(
-                    callee.as_str(),
-                    "Malloc#" | "Alloc#" | "Calloc#" | "Realloc#" | "New#"
-                ) =>
+                if crate::analysis::resource_effects::heap_allocation_call(callee) =>
             {
                 Roots::from([(Root::Heap(expr.id), Some(0))])
+            }
+            E::Call { .. } | E::MethodCall { .. }
+                if self.calls.get(&expr.id).is_some_and(|c| c.fresh) =>
+            {
+                Roots::from([(Root::Heap(expr.id), None)])
             }
             _ => Roots::from([(Root::Unknown, None)]),
         }
@@ -210,6 +214,7 @@ impl Analysis<'_> {
             E::Match { arms, .. } => arms.iter().any(|arm| self.pointer_like(&arm.body)),
             E::AddrOf(_)
             | E::Call { .. }
+            | E::MethodCall { .. }
             | E::Field { .. }
             | E::Index(..)
             | E::Slice { .. }
@@ -392,14 +397,13 @@ impl Analysis<'_> {
         &self,
         callee: &str,
         args: &[HirExpr],
-        resources: &ResourceMap,
+        written: &BTreeSet<usize>,
     ) -> Option<TypeError> {
-        let written = resources.param_writes(callee);
         if written.len() < 2 {
             return None;
         }
         let mut seen = BTreeSet::new();
-        for arg in written.into_iter().filter_map(|i| args.get(i)) {
+        for arg in written.iter().filter_map(|&i| args.get(i)) {
             let roots = self.value(arg);
             if let Some(root) = roots.keys().find(|r| {
                 seen.contains(*r)
@@ -427,14 +431,15 @@ fn writes_overlap(a: &BTreeSet<Offset>, b: &BTreeSet<Offset>) -> bool {
     a.contains(&None) || b.contains(&None) || !a.is_disjoint(b)
 }
 
-pub(super) fn check(
+fn analyze<'a>(
     callable: &crate::hir::HirCallable,
-    uses: &Bindings,
-    globals: &HashMap<String, Option<Type>>,
-    resources: &ResourceMap,
-) -> Vec<TypeError> {
+    uses: &'a Bindings,
+    globals: &'a HashMap<String, Option<Type>>,
+    calls: &'a super::Calls,
+) -> Analysis<'a> {
     let body = &callable.body.statements;
     let mut analysis = Analysis {
+        calls,
         uses,
         globals,
         aliases: BTreeMap::new(),
@@ -472,11 +477,101 @@ pub(super) fn check(
             break;
         }
     }
+    analysis
+}
+
+pub(super) fn check(
+    callable: &crate::hir::HirCallable,
+    uses: &Bindings,
+    globals: &HashMap<String, Option<Type>>,
+    calls: &super::Calls,
+) -> Vec<TypeError> {
+    let body = &callable.body.statements;
+    let analysis = analyze(callable, uses, globals, calls);
     let mut errors = analysis.write_errors();
     walk::walk_body(body, &mut |expr| {
-        if let E::Call { callee, args, .. } = &expr.kind {
-            errors.extend(analysis.call_error(callee, args, resources));
-        }
+        let (name, args) = match &expr.kind {
+            E::Call { callee, args, .. } => (callee, args),
+            E::MethodCall { name, args, .. } => (name, args),
+            _ => return,
+        };
+        errors.extend(analysis.call_error(name, args, &calls[&expr.id].writes));
     });
     errors
+}
+
+impl Analysis<'_> {
+    fn edge<'a>(
+        &self,
+        callee: &super::CallableInfo<'_>,
+        args: impl Iterator<Item = &'a HirExpr>,
+    ) -> Edge {
+        let mut actuals = Vec::new();
+        for (i, arg) in args.enumerate() {
+            let formal = callee.formal(i);
+            if !callee
+                .params
+                .get(formal)
+                .is_some_and(|(_, ty)| is_pointer_type(ty))
+            {
+                continue;
+            }
+            actuals.extend(self.value(arg).into_keys().map(|root| {
+                (
+                    formal,
+                    match root {
+                        Root::Global(name) => PointerRoot::Global(name),
+                        Root::Param(i) => PointerRoot::Param(i),
+                        Root::Local(_) => PointerRoot::Local,
+                        Root::Heap(_) => PointerRoot::Heap,
+                        _ => PointerRoot::Opaque,
+                    },
+                )
+            }));
+        }
+        Edge {
+            callee: callee.id,
+            actuals,
+        }
+    }
+}
+
+/// Project HIR alias roots through the same declaration keys as the
+/// overlap check. Name-based AST roots alone lose shadowed parameters.
+pub(in crate::analysis) fn collect_edges(
+    body: &super::PreparedBody,
+    declarations: &super::Declarations<'_>,
+    globals: &HashMap<String, Option<Type>>,
+    direct: &mut ResourceEffects,
+) -> Vec<Edge> {
+    let callable = &body.callable;
+    let calls = super::Calls::new();
+    let analysis = analyze(callable, &body.bindings.uses, globals, &calls);
+    for (_, root, _) in analysis.accesses() {
+        match root {
+            Root::Param(i) => {
+                direct.param_writes.insert(*i);
+            }
+            Root::Global(name) => {
+                direct.writes.insert(name.clone());
+            }
+            _ => {}
+        }
+    }
+    let mut edges = Vec::new();
+    walk::walk_body(&callable.body.statements, &mut |expr| {
+        let (receiver, args) = match &expr.kind {
+            E::Call { args, .. } => (None, args),
+            E::MethodCall { receiver, args, .. } => (Some(receiver.as_ref()), args),
+            _ => return,
+        };
+        for target in &body.sites[&expr.id].targets {
+            let actuals = receiver
+                .filter(|_| target.offset == 1)
+                .into_iter()
+                .chain(args);
+            edges.push(analysis.edge(declarations.get(target.id), actuals));
+        }
+    });
+    edges
 }

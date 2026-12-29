@@ -34,9 +34,13 @@
 //! - **Deterministic.** Every collection is ordered; no iteration feeds LLVM IR
 //!   from a `HashMap`.
 
-use crate::analysis::array_regions;
+pub(super) mod declarations;
+use crate::analysis::{array_regions, pointer_safety};
 use crate::ast::{Expr, Statement, TopLevel, Type};
 use crate::backend::{collect_assigned_identifiers, collect_read_identifiers};
+use crate::hir::ids::{DefId, IdSupply};
+use declarations::Declarations;
+pub(crate) use declarations::{CallableInfo, callable_bodies};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A proven set of state indices touched by one callable.
@@ -566,42 +570,23 @@ pub(crate) fn analyze_base_resource_effects(
     needs_arena: &HashSet<String>,
 ) -> ResourceMap {
     let globals = global_bindings(items);
-    let global_names: HashSet<String> = globals.iter().map(|(n, _)| (*n).to_owned()).collect();
-    let global_types: HashMap<String, Option<Type>> = globals
+    let global_types = globals
         .iter()
         .map(|(n, t)| ((*n).to_owned(), t.cloned()))
         .collect();
-    let callables = callable_bodies(items);
-    let user_names: HashSet<String> = callables.iter().map(|c| c.name.clone()).collect();
-    let mut direct: BTreeMap<String, ResourceEffects> = BTreeMap::new();
-    let mut roots_by_callable: BTreeMap<String, HashMap<String, PointerInfo>> = BTreeMap::new();
-    let mut body_by_callable: BTreeMap<String, &[Statement]> = BTreeMap::new();
-    let pointer_scope = PointerScope {
-        globals: &global_names,
-        global_types: &global_types,
-    };
-    for callable in &callables {
-        let mut effects = direct_effects(callable.body, &global_names, &user_names);
-        let roots = collect_pointer_roots(
-            callable.body,
-            &callable.params,
-            &global_names,
-            &global_types,
-        );
-        apply_direct_pointer_effects(&mut effects, callable.body, &roots, &pointer_scope);
-        effects.allocates = needs_arena.contains(&callable.name);
-        direct.insert(callable.name.clone(), effects);
-        roots_by_callable.insert(callable.name.clone(), roots);
-        body_by_callable.insert(callable.name.clone(), callable.body);
+    let mut ids = IdSupply::default();
+    let declarations = Declarations::new(items, &mut ids);
+    let bodies = pointer_safety::prepare_bodies(&declarations, &mut ids, &global_types);
+    let mut summaries = declaration_effects(&declarations, &global_types, needs_arena, &bodies);
+    // Name-only consumers receive the union after convergence. Never use
+    // this projection to instantiate a call in the declaration graph.
+    let mut effects = BTreeMap::new();
+    for d in declarations.entries.iter().filter(|d| !d.member) {
+        let row = summaries
+            .remove(&d.id)
+            .expect("every declaration has a summary");
+        merge_into(effects.entry(d.name.to_owned()).or_default(), row);
     }
-    let graph = build_call_graph(&callables);
-    let effects = propagate(
-        direct,
-        &graph,
-        &body_by_callable,
-        &roots_by_callable,
-        &pointer_scope,
-    );
     ResourceMap {
         effects,
         fixed_arrays: globals
@@ -644,12 +629,6 @@ fn attach_regions(items: &[TopLevel], resources: &mut ResourceMap) {
     resources.global_types = region_analysis.global_types;
 }
 
-/// Every user-defined callable in the program. A call to a name outside this
-/// set is an intrinsic or an import, which reaches the outside world.
-fn user_callable_names(items: &[TopLevel]) -> HashSet<String> {
-    callable_bodies(items).into_iter().map(|c| c.name).collect()
-}
-
 /// Top-level `let` names — the only names that can be shared across workers.
 pub(crate) fn global_bindings(items: &[TopLevel]) -> Vec<(&str, Option<&Type>)> {
     items
@@ -661,58 +640,6 @@ pub(crate) fn global_bindings(items: &[TopLevel]) -> Vec<(&str, Option<&Type>)> 
             },
             _ => None,
         })
-        .collect()
-}
-
-/// One callable's name, declared parameter list, and body. Parameters are
-/// needed to map a pointer write inside the body back to the caller's
-/// argument root.
-pub(crate) struct CallableInfo<'a> {
-    pub(crate) name: String,
-    pub(crate) params: Vec<(String, Type)>,
-    pub(crate) body: &'a [crate::ast::Statement],
-}
-
-/// Every callable in program order, including cell and sync-wrapped members.
-pub(crate) fn callable_bodies(items: &[TopLevel]) -> Vec<CallableInfo<'_>> {
-    let mut out = Vec::new();
-    for item in items {
-        match item {
-            TopLevel::Transaction(t) => out.push(CallableInfo {
-                name: t.name.clone(),
-                params: t.parameters.clone(),
-                body: t.body.as_slice(),
-            }),
-            TopLevel::Definition(d) => out.push(CallableInfo {
-                name: d.name.clone(),
-                params: d.parameters.clone(),
-                body: d.body.as_slice(),
-            }),
-            TopLevel::Cell(cell) => out.extend(cell_bodies(cell)),
-            TopLevel::SyncGroup { item, .. } => {
-                out.extend(callable_bodies(std::slice::from_ref(item.as_ref())));
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// A cell owns its own transactions and definitions; index both so a call into
-/// a cell member is summarised like any other callable.
-fn cell_bodies(cell: &crate::ast::CellDef) -> Vec<CallableInfo<'_>> {
-    cell.transactions
-        .iter()
-        .map(|t| CallableInfo {
-            name: t.name.clone(),
-            params: t.parameters.clone(),
-            body: t.body.as_slice(),
-        })
-        .chain(cell.definitions.iter().map(|d| CallableInfo {
-            name: d.name.clone(),
-            params: d.parameters.clone(),
-            body: d.body.as_slice(),
-        }))
         .collect()
 }
 
@@ -743,7 +670,7 @@ fn direct_effects(
 /// what lets the thread gate turn a callee's `p[i] = v` into a write of the
 /// caller's named state array while refusing an unrooted address.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum PointerRoot {
+pub(super) enum PointerRoot {
     Global(String),
     Param(usize),
     Local,
@@ -761,7 +688,7 @@ pub(crate) fn pointer_like_type(ty: &Type) -> bool {
     matches!(ty, Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. })
 }
 
-fn heap_allocation_call(name: &str) -> bool {
+pub(super) fn heap_allocation_call(name: &str) -> bool {
     matches!(name, "Malloc#" | "Alloc#" | "Calloc#" | "Realloc#" | "New#")
 }
 
@@ -1066,39 +993,6 @@ fn apply_direct_pointer_effects(
     });
 }
 
-/// Calls through pointer parameters: map the callee's `param_writes` and
-/// `param_reads` to the caller's argument roots. This is the interprocedural
-/// step that turns `decode(&scratch)` into a write of `scratch`.
-fn pointer_call_effects(
-    body: &[Statement],
-    effects: &BTreeMap<String, ResourceEffects>,
-    roots: &HashMap<String, PointerInfo>,
-    scope: &PointerScope<'_>,
-) -> ResourceEffects {
-    let mut out = ResourceEffects::default();
-    crate::ast::visit::walk_stmts(body, &mut |expr| {
-        let Expr::Call(callee, args, _) = expr else {
-            return;
-        };
-        let Some(callee_effects) = effects.get(callee) else {
-            return;
-        };
-        for &index in &callee_effects.param_writes {
-            if let Some(arg) = args.get(index) {
-                let root = root_of_expr(arg, roots, scope.globals, scope.global_types);
-                add_pointer_access(root, &mut out, true);
-            }
-        }
-        for &index in &callee_effects.param_reads {
-            if let Some(arg) = args.get(index) {
-                let root = root_of_expr(arg, roots, scope.globals, scope.global_types);
-                add_pointer_access(root, &mut out, false);
-            }
-        }
-    });
-    out
-}
-
 /// Does this body reach the outside world directly?
 ///
 /// Ordering-relevant effects only. A plain assignment to a global is *not* one:
@@ -1185,98 +1079,107 @@ fn terminating_statement(stmt: &crate::ast::Statement) -> bool {
     )
 }
 
-/// Callee edges per callable (transactions and definitions alike).
-fn build_call_graph(callables: &[CallableInfo<'_>]) -> BTreeMap<String, Vec<String>> {
-    callables
-        .iter()
-        .map(|callable| {
-            // 2026-12-16 (#273): walk the same bodies as the direct summary.
-            // A separate top-level scan lost call edges under sync wrappers.
-            let mut callees = Vec::new();
-            crate::ast::visit::walk_stmts(callable.body, &mut |expr| {
-                if let crate::ast::Expr::Call(callee, _, _) = expr {
-                    callees.push(callee.clone());
-                }
-            });
-            callees.sort();
-            callees.dedup();
-            (callable.name.clone(), callees)
-        })
-        .collect()
+/// 2026-12-29: formal indices belong to a declaration. Compute each edge
+/// once, then substitute actual roots on every fixed-point iteration.
+pub(super) struct Edge {
+    pub callee: DefId,
+    pub actuals: Vec<(usize, PointerRoot)>,
 }
 
-/// Push each callee's effects into its callers until nothing changes — the
-/// same fixpoint shape as `call_graph::propagate_arena_need`, extended to the
-/// full effect set.
-fn propagate(
-    mut effects: BTreeMap<String, ResourceEffects>,
-    graph: &BTreeMap<String, Vec<String>>,
-    bodies: &BTreeMap<String, &[Statement]>,
-    roots: &BTreeMap<String, HashMap<String, PointerInfo>>,
-    scope: &PointerScope<'_>,
-) -> BTreeMap<String, ResourceEffects> {
-    loop {
-        if !propagate_once(&mut effects, graph, bodies, roots, scope) {
-            break;
-        }
+pub(super) fn declaration_effects(
+    declarations: &Declarations<'_>,
+    globals: &HashMap<String, Option<Type>>,
+    needs_arena: &HashSet<String>,
+    bodies: &BTreeMap<DefId, pointer_safety::PreparedBody>,
+) -> BTreeMap<DefId, ResourceEffects> {
+    let names = globals.keys().cloned().collect();
+    let scope = PointerScope {
+        globals: &names,
+        global_types: globals,
+    };
+    let users = declarations
+        .entries
+        .iter()
+        .filter(|d| !d.member)
+        .map(|d| d.name.to_owned())
+        .collect();
+    let mut effects = BTreeMap::new();
+    let mut graph = Vec::new();
+    for d in &declarations.entries {
+        let mut direct = direct_effects(d.body, &names, &users);
+        let roots = collect_pointer_roots(d.body, d.params, &names, globals);
+        apply_direct_pointer_effects(&mut direct, d.body, &roots, &scope);
+        direct.allocates = needs_arena.contains(d.name);
+        let edges = match bodies.get(&d.id) {
+            Some(body) => {
+                pointer_safety::overlap::collect_edges(body, declarations, globals, &mut direct)
+            }
+            None => scalar_edges(d, declarations),
+        };
+        graph.push((d.id, edges));
+        effects.insert(d.id, direct);
     }
+    while propagate_once(&graph, &mut effects) {}
     effects
 }
 
 fn propagate_once(
-    effects: &mut BTreeMap<String, ResourceEffects>,
-    graph: &BTreeMap<String, Vec<String>>,
-    bodies: &BTreeMap<String, &[Statement]>,
-    roots: &BTreeMap<String, HashMap<String, PointerInfo>>,
-    scope: &PointerScope<'_>,
+    graph: &[(DefId, Vec<Edge>)],
+    effects: &mut BTreeMap<DefId, ResourceEffects>,
 ) -> bool {
-    let names: Vec<String> = effects.keys().cloned().collect();
     let mut changed = false;
-    for name in &names {
-        let before = effects.get(name).cloned().unwrap_or_default();
-        let _ = merge_callees(name, graph, effects);
-        if let (Some(body), Some(caller_roots)) = (bodies.get(name), roots.get(name)) {
-            let call_effects = pointer_call_effects(body, effects, caller_roots, scope);
-            if let Some(slot) = effects.get_mut(name) {
-                let _ = merge_into(slot, call_effects);
-            }
+    for (caller, edges) in graph {
+        if edges.is_empty() {
+            continue;
         }
-        changed |= effects.get(name).cloned().unwrap_or_default() != before;
+        let mut merged = ResourceEffects::default();
+        edges
+            .iter()
+            .for_each(|edge| edge.apply(&effects[&edge.callee], &mut merged));
+        changed |= merge_into(effects.entry(*caller).or_default(), merged);
     }
     changed
 }
 
-/// Fold one callable's callees into its own summary. Returns whether it grew.
-fn merge_callees(
-    name: &str,
-    graph: &BTreeMap<String, Vec<String>>,
-    effects: &mut BTreeMap<String, ResourceEffects>,
-) -> bool {
-    let Some(callees) = graph.get(name) else {
-        return false;
-    };
-    let merged = callees
-        .iter()
-        .fold(ResourceEffects::default(), |mut acc, callee| {
-            let Some(e) = effects.get(callee) else {
-                // Unknown callee: an intrinsic or an import. Only the ones that
-                // cross the process boundary count (the same rule the direct
-                // scan uses), so `Alloc#`/`Store#` do not read as output.
-                if leaves_the_process(callee, false) {
-                    acc.observable = true;
-                }
-                return acc;
-            };
-            acc.writes.extend(e.writes.iter().cloned());
-            acc.reads.extend(e.reads.iter().cloned());
-            acc.observable |= e.observable;
-            acc.allocates |= e.allocates;
-            acc
-        });
-    let Some(slot) = effects.get_mut(name) else {
-        return false;
-    };
-    merge_into(slot, merged)
+/// 2026-12-16 (#273): include wrapped bodies. The prefilter only leaves
+/// calls with no pointer formals here. Preserve their transitive globals.
+fn scalar_edges(caller: &CallableInfo<'_>, declarations: &Declarations<'_>) -> Vec<Edge> {
+    let mut edges = Vec::new();
+    crate::ast::visit::walk_stmts(caller.body, &mut |expr| {
+        let Expr::Call(name, args, _) = expr else {
+            return;
+        };
+        edges.extend(
+            declarations
+                .direct(caller.id, name, args.len())
+                .into_iter()
+                .map(|t| Edge {
+                    callee: t.id,
+                    actuals: Vec::new(),
+                }),
+        );
+    });
+    edges
+}
+
+impl Edge {
+    /// Turn e.g. decode(&scratch) into a write of scratch, never a
+    /// write of the caller's unrelated parameter at the same position.
+    fn apply(&self, callee: &ResourceEffects, out: &mut ResourceEffects) {
+        out.writes.extend(callee.writes.iter().cloned());
+        out.reads.extend(callee.reads.iter().cloned());
+        out.observable |= callee.observable;
+        out.allocates |= callee.allocates;
+        out.opaque_pointer_writes |= callee.opaque_pointer_writes;
+        for (formal, root) in &self.actuals {
+            if callee.param_writes.contains(formal) {
+                add_pointer_access(root.clone(), out, true);
+            }
+            if callee.param_reads.contains(formal) {
+                add_pointer_access(root.clone(), out, false);
+            }
+        }
+    }
 }
 
 /// Fold a callee summary into a caller's slot. Returns whether anything grew.

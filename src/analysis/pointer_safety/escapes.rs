@@ -7,8 +7,7 @@
 //! across writes until path-specific proofs cover all continuing edges.
 
 use super::{
-    Taint, call_may_carry_pointer, dangling_return_error, dangling_state_error,
-    escaped_param_error, is_pointer_type,
+    Taint, dangling_return_error, dangling_state_error, escaped_param_error, is_pointer_type,
 };
 use crate::errors::TypeError;
 use crate::hir::HirCallable;
@@ -22,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn check(
     callable: &HirCallable,
     uses: &BTreeMap<NodeId, Key>,
-    carriers: &super::Carriers<'_>,
+    calls: &super::Calls,
 ) -> Vec<TypeError> {
     let body = &callable.body.statements;
     let pointer_bindings = pointer_bindings(callable, uses);
@@ -30,7 +29,7 @@ pub(super) fn check(
         uses,
         pointer_bindings,
         values: BTreeMap::new(),
-        carriers,
+        calls,
         changed: false,
     };
     for (index, _) in callable
@@ -73,7 +72,7 @@ struct Origins<'a> {
     /// storage. Unknown binding shapes keep the conservative local origin.
     pointer_bindings: BTreeSet<Key>,
     values: BTreeMap<Key, Taint>,
-    carriers: &'a super::Carriers<'a>,
+    calls: &'a super::Calls,
     changed: bool,
 }
 
@@ -284,14 +283,13 @@ impl Origins<'_> {
                 self.combine(items.iter())
             }
             E::StructLiteral { fields, .. } => self.combine(fields.iter().map(|(_, value)| value)),
-            E::Call { callee, args, .. }
-                if call_may_carry_pointer(callee, args.len(), self.carriers) =>
-            {
+            E::Call { args, .. } if self.calls.get(&expr.id).is_none_or(|c| c.carries) => {
                 self.combine(args.iter())
             }
-            E::MethodCall { receiver, args, .. } => {
-                // Method dispatch has a receiver. A same-named free function
-                // cannot establish that its result is scalar.
+            E::MethodCall { receiver, args, .. }
+                if self.calls.get(&expr.id).is_none_or(|c| c.carries) =>
+            {
+                // A missing receiver identity cannot establish a scalar result.
                 self.combine(std::iter::once(receiver.as_ref()).chain(args))
             }
             _ => Taint::default(),
@@ -450,7 +448,7 @@ defn probe(n: Int) -> Int {
 "#,
         );
         let body = &callable.body.statements;
-        let uses = fact_layer::body_bindings(&callable);
+        let uses = fact_layer::body_bindings(&callable).uses;
         let mut keys = Vec::new();
         walk::walk_body(body, &mut |expr| {
             if matches!(&expr.kind, E::Identifier(name) if name == "r") {
