@@ -60,7 +60,7 @@ $defn generate_bridge(exports: Selection, bridge_name: String) -> String {
     term code;
 };
 
-$(Normalized @ highest) {
+$(Typed @ highest) {
     let exports = Tag$("export");
     when exports.IsEmpty$() {
         EmitInfo$("no exports found, nothing to generate");

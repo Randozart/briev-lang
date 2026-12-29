@@ -5,6 +5,7 @@
 #   all        — build C + Briev .so files
 #   c          — build C reference .so only
 #   briev      — build Briev bridge .so only
+#   protocol   — generate and link the text protocol driver
 #   run        — build all and run benchmark
 #   clean      — remove build artifacts
 
@@ -15,7 +16,7 @@ CC ?= gcc
 CFLAGS ?= -shared -fPIC -O2
 BRIEVC ?= $(PROJECT_ROOT)/target/release/brievc
 
-.PHONY: all c briev run clean
+.PHONY: all c briev run clean protocol
 
 all: c briev
 
@@ -47,6 +48,16 @@ $(BRIDGE_DIR)/libpp_types.so: $(PROJECT_ROOT)/pp-types.bv $(PROJECT_ROOT)/lib/pp
 	  rm -f $(BRIDGE_DIR)/pp-types.o $(BRIDGE_DIR)/pp-types.ll $(BRIDGE_DIR)/briev_rt.o
 	@echo "  Briev .so: $@"
 	@ls -la $(BRIDGE_DIR)/libpp_types.so
+
+# 2026-12-29: The shim is published only on successful build. Compile
+# it here so a generator cannot consume a stale file from a previous run.
+protocol: | $(BRIDGE_DIR)
+	cd $(BRIDGE_DIR) && BRIEV_HOME=$(PROJECT_ROOT) $(BRIEVC) build \
+	  $(PROJECT_ROOT)/benchmarks/bridge/proto_bridge.bv --allow-write --llvm --out .
+	clang -O2 -shared -fPIC $(BRIDGE_DIR)/proto_bridge.ll $(PROJECT_ROOT)/lib/runtime/briev_rt.c \
+	  -lm -o $(BRIDGE_DIR)/libproto_bridge.so
+	$(CC) -O2 $(BRIDGE_DIR)/glue-build_out/proto_shim.c -L$(BRIDGE_DIR) \
+	  -lproto_bridge -Wl,-rpath,'$$ORIGIN' -o $(BRIDGE_DIR)/proto_shim
 
 # ── Run benchmark ──────────────────────────────────────────────────────
 

@@ -334,28 +334,10 @@ fn validate_nodes_for_stage(nodes: &[TopLevel], stage: StageKind) -> Result<(), 
             ));
         }
     }
-    // Before Typed stage: all nodes are acceptable (no type info required yet).
-    if stage <= StageKind::Typed {
-        return Ok(());
-    }
-    // At or after Typed: reject nodes that lack type annotations.
-    // A node is "untyped" if it's a Statement::Let with ty: None,
-    // or an Expr::Call with no known type in the type universe.
-    for node in nodes {
-        if let TopLevel::Statement(stmt) = node {
-            if let Statement::Let {
-                ty: None,
-                expr: Some(_),
-                ..
-            } = stmt.as_ref()
-            {
-                return Err(format!(
-                    "stage {:?}: cannot insert untyped let binding — \
-                     all let bindings must have explicit type annotations at this stage",
-                    stage
-                ));
-            }
-        }
+    if !stage.is_ast_stage() {
+        return Err(format!(
+            "stage {stage:?} cannot accept syntax edits. Use Parsed, Resolved or Typed"
+        ));
     }
     Ok(())
 }
@@ -569,9 +551,9 @@ mod tests {
             expr: Some(Expr::Decimal(42)),
             modifiers: vec![],
         }))];
-        let result = validate_nodes_for_stage(&nodes, StageKind::Normalized);
+        let result = validate_nodes_for_stage(&nodes, StageKind::Checked);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("untyped let binding"));
+        assert!(result.unwrap_err().contains("cannot accept syntax edits"));
     }
 
     #[test]

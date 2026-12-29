@@ -7911,22 +7911,10 @@ mod probe_float_defect_tmp {
     }
 
     #[test]
-    fn probe_prelex_dot_row() {
-        let Ok(fixture) = std::fs::read_to_string("/tmp/opencode/dot_row_ref.abv") else {
-            eprintln!("dot_row fixture absent — skipping temporary probe");
-            return;
-        };
+    fn authored_source_preserves_comments_without_a_transform() {
         let mut pm = crate::plugin::PluginManager::new();
-        let opts = crate::pipeline::BuildOptions::default();
-        pm = crate::pipeline::build_plugin_manager("/tmp/opencode/dot_row_ref.abv", &opts)
-            .expect("system plugins");
-        let mut source = fixture.clone();
-        pm.run_source(crate::ast::StageKind::PreLex, &mut source)
-            .expect("prelex");
-        // The comment must survive intact.
-        for line in source.lines().filter(|l| l.trim_start().starts_with("//")) {
-            println!("COMMENT-LINE: {}", line.trim());
-        }
+        let fixture = "// dot row\nlet n: Int = 1;";
+        assert_eq!(pm.authored_source(fixture).unwrap(), fixture);
     }
 
     #[test]

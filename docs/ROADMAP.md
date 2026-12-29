@@ -7,13 +7,13 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
-**[Portable language stages](plans/2026-12-29-113254-portable-language-stages.md).**
-[SPEC §18.3](../spec/SPEC.md#183-stages) defines seven guarantees.
-Native builds support registered Source transforms, Parsed, Resolved and
-Typed callbacks and diagnostic observers at Checked, Realized and Produced.
-The eight older implementation hooks remain available. Late reflection,
-validated late transformations and dependency scheduling for compile-time
-laws remain open under T9–T10.
+**[Portable stages and pre-guard callable identity](plans/2026-12-29-132857-portable-only-hir-callables.md).**
+Only the seven [language milestones](../spec/SPEC.md#183-stages) remain.
+Typed closes program edits. Bridge generators moved to Typed. Native late
+observers support literal diagnostics. General reflection and automatic
+law scheduling remain open under T9–T10. The early pointer pass now shares
+one HIR callable across escape, borrow and overlap checks, with real
+parameter IDs and arity-aware return summaries.
 
 **[Shared check revision](plans/2026-12-29-102422-checked-advisory-owner.md).**
 Watchdog, termination, casing and checked validation share one whole-program
@@ -38,19 +38,13 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Portable milestones take precedence over H1.** Qualify the initial
-[plugin profile](architecture/features/plugins.md#pipeline-stages) across
-build, check and test, including failed publication and unsupported edits.
-Resume the migration below only with these observable boundaries protected.
-Keep internal pass names out of portable programs.
-
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
-Early pointer escapes, mutable writes and calls now share one standalone
-body and declaration map. Next, connect that boundary to a checked callable
-shared with the other consumers. Track arity and declaration identity through
-callee summaries before allowing finer call-site disjointness proofs.
+Resolve calls to exact declarations across scopes and receivers. Carry
+the same identity through parameter-write summaries before granting
+finer call-site disjointness. Keep pre-guard IDs local to their revision
+and share checked callables with other consumers only on an exact match.
 The check revision now has one owner. Measure per-owner reclamation separately
 and distinguish pre-guard, normalized and final revisions before further reuse.
 Keep persistent proof hits disabled pending checked replay.

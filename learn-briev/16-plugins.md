@@ -48,7 +48,7 @@ Resolved, Typed, Checked, Realized and Produced. Source needs an external
 registration because an inline block is discovered during parsing. The last
 three currently accept diagnostics with a single string literal. See the
 [plugin guide](../docs/architecture/features/plugins.md#pipeline-stages)
-for priorities and implementation-specific hooks.
+for priorities and migration from retired pass names. Typed is the last point for program edits.
 
 ## What exists only at build time?
 

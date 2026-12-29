@@ -116,19 +116,17 @@ supplies the string type before lowering HIR.
 
 - [Portable stages](../../spec/SPEC.md#183-stages) follow Source, Parsed,
   Resolved, Typed, Checked, Realized and Produced. The last three dispatch
-  diagnostic observers without passing any mutable representation. Eight
-  [compatibility hooks](features/plugins.md#pipeline-stages) remain separate.
+  diagnostic observers without passing any mutable representation.
   A BEAST snapshot does not constitute a language milestone.
-- AST stages call `on_ast(&mut Vec<TopLevel>, &mut TypeUniverse)` on the live
-  program; IR stages call `on_ir(&mut String)` with backend IR text; Linked
-  calls `on_bin(path)`. No serialization in the data path.
+- Source receives authored text. Parsed, Resolved and Typed operate on the
+  live tree. See the [plugin schedule](features/plugins.md#pipeline-stages).
 - Inline `$(Stage)` blocks are extracted before their stage and registered;
   system plugins live in `plugins/<stage>/`; selection is per-extension via
   `config/targets.dbvl`.
 - `.beast` is authoring/debug output only; plugins operate on the live AST.
 - Build, check and test obtain the Typed AST from
   `pipeline::prepare_frontend`. That helper owns lockfile handling, registered Source
-  transforms, preprocessing/PreLex, parsing, `###` module-config extraction, the
+  transforms, preprocessing, parsing, `###` module-config extraction, the
   Parsed/Resolved plugin stages, import resolution, ordered syntax expansion
   and the Typed boundary. Entry points supply only policy in
   `FrontendConfig` (package resolve mode, ABV compiler, ISR mechanism and the
@@ -148,17 +146,10 @@ supplies the string type before lowering HIR.
   Typed. The first check uses an elaborated copy when a law is present.
   Plugins edit the authored bodies and laws, and an edit invalidates the
   copy. The final typecheck sees the regenerated writes.
-- The late AST stages (`Normalized`, `Verified`, `Allocated`, `Provenanced`)
-  can still edit the live AST. Build rebuilds the type universe and repeats
-  typing, normalization and the semantic checks preceding the edited stage.
-  Guard elimination waits until the final editable revision if a late AST
-  callback is scheduled. Edits to programs with software hold assignments
-  belong at Typed or earlier, where the maintained writes can be derived
-  again. See the [plugin stage contract](features/plugins.md#pipeline-stages).
-- Verification: an end-to-end test compiles a program with an inline
-  `$(Generated)` `Ir$` rewrite and asserts the emitted `.ll` changed; a
-  `$(Typed)` `EmitInfo$` proves live-AST stage execution. See
-  `tests/plugin_pipeline.rs`.
+- Typed is the last plugin edit. All three native frontends consume the
+  resulting guard proofs without a deferred second plugin path. The
+  [lifecycle tests](../../tests/plugin_pipeline.rs) cover the retired names,
+  contract violations, ownership, thread placement, hold laws and bridge output.
 
 After Typed, a semantic consumer builds HIR through
 `hir::lower_checked_typed`, which rejects unresolved frontend nodes,

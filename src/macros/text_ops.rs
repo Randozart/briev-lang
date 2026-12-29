@@ -1,10 +1,4 @@
-// ── Text & Binary Operations ───────────────────────────────────────────
-// 2026-07-21: Text selection operations for Source$ and Ir$ targets,
-// and binary operations for Bin$ target. Both use a shared pattern
-// engine for find/replace. Max 2 levels. Flat dispatch.
-
-use std::path::Path;
-
+// 2026-12-29: Only authored source is a mutable text target (SPEC §18.3).
 /// A set of matched byte ranges in a text buffer.
 #[derive(Debug, Clone)]
 pub struct TextSelection {
@@ -118,59 +112,6 @@ pub fn prepend(text: &mut String, content: &str) {
 /// Append text to the end of the buffer.
 pub fn append(text: &mut String, content: &str) {
     text.push_str(content);
-}
-
-// ── Binary Operations ──────────────────────────────────────────────────
-
-/// Get the path to the binary as a string.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn binary_path(bin_path: &Path) -> String {
-    bin_path.to_string_lossy().to_string()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// Get the file size of the binary.
-pub fn binary_size(bin_path: &Path) -> Result<u64, String> {
-    bin_path
-        .metadata()
-        .map_err(|e| format!("cannot stat binary: {}", e))
-        .map(|m| m.len())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// Read bytes from the binary at given offset and length.
-pub fn binary_read_bytes(bin_path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
-    use std::fs::File;
-    use std::io::Read;
-    let mut file = File::open(bin_path).map_err(|e| format!("cannot open binary: {}", e))?;
-    use std::io::Seek;
-    file.seek(std::io::SeekFrom::Start(offset))
-        .map_err(|e| format!("cannot seek binary: {}", e))?;
-    let mut buf = vec![0u8; len];
-    let n = file
-        .read(&mut buf)
-        .map_err(|e| format!("cannot read binary: {}", e))?;
-    buf.truncate(n);
-    Ok(buf)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// Run an external command with {{path}} template substitution.
-pub fn binary_run(bin_path: &Path, cmd_template: &str) -> Result<(), String> {
-    let cmd_str = cmd_template.replace("{{path}}", &binary_path(bin_path));
-    let parts: Vec<&str> = cmd_str.split_whitespace().collect();
-    if parts.is_empty() {
-        return Err("empty command".into());
-    }
-    let output = std::process::Command::new(parts[0])
-        .args(&parts[1..])
-        .output()
-        .map_err(|e| format!("cannot run '{}': {}", cmd_str, e))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("command '{}' failed: {}", cmd_str, stderr.trim()));
-    }
-    Ok(())
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

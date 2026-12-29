@@ -962,6 +962,65 @@ fn evaluate_stage_stmt(
 
 // ── Intrinsic Dispatch ─────────────────────────────────────────────────
 
+fn evaluate_file_write(
+    args: &[Expr],
+    sandbox: &mut Sandbox,
+    pm: &mut Option<&mut PluginManager>,
+    mut evaluate: impl FnMut(
+        &Expr,
+        &mut Sandbox,
+        &mut Option<&mut PluginManager>,
+    ) -> Result<NavValue, String>,
+) -> Result<NavValue, String> {
+    // 2026-12-29: Typed generators also run during check. Validate
+    // output expressions under the active sandbox without creating
+    // a publishable artifact. VFS effects retain their normal checks.
+    let persist = matches!(args.get(2), Some(Expr::Bool(true)));
+    let check_only = persist && pm.as_ref().is_some_and(|p| p.check_outputs_only);
+    if !check_only {
+        sandbox.check(Capability::DiskWrite, "FileWrite$")?;
+    }
+    let mut argument = |index: usize| -> Result<String, String> {
+        let expr = args
+            .get(index)
+            .ok_or_else(|| format!("FileWrite$: missing argument {index}"))?;
+        let value = evaluate(expr, sandbox, pm)?;
+        match value {
+            NavValue::Str(text) => Ok(text),
+            NavValue::Int(_) | NavValue::Count(_) | NavValue::Bool(_) => Ok(nav_to_string(&value)),
+            _ => Err(format!(
+                "FileWrite$: argument {index} must be text or a scalar"
+            )),
+        }
+    };
+    let path = argument(0)?;
+    let content = argument(1)?;
+    if check_only && !path.starts_with("virtual://") {
+        return Ok(NavValue::Void);
+    }
+    if check_only {
+        sandbox.check(Capability::DiskWrite, "FileWrite$")?;
+    }
+    if path.starts_with("virtual://") || !persist {
+        // Default: write to in-memory virtual filesystem
+        let vfs_path = path.strip_prefix("virtual://").unwrap_or(&path).to_string();
+        if let Some(pm_inner) = pm.as_mut() {
+            pm_inner.vfs.insert(vfs_path, content);
+        }
+    } else {
+        // 2026-12-01 (stage-validation plan S2): explicit persist
+        // STAGES the artifact instead of writing immediately. The
+        // build flushes staged artifacts to disk only at success —
+        // a failed build leaves no partial artifacts on disk. Last
+        // write wins per path; the flush is idempotent.
+        let Some(pm_inner) = pm.as_mut() else {
+            return Err("FileWrite$: persist needs a PluginManager to stage the artifact".into());
+        };
+        pm_inner.staged_artifacts.insert(path, content);
+    }
+    Ok(NavValue::Void)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_nav_call(
     name: &str,
@@ -1498,37 +1557,9 @@ fn eval_nav_call(
         }
 
         // ── File I/O (2026-07-22) ────────────────────────────────────
-        "FileWrite$" => {
-            sandbox.check(Capability::DiskWrite, "FileWrite$")?;
-            let path = expect_str_arg(args, 0, "FileWrite$", scope)?;
-            let content = expect_str_arg(args, 1, "FileWrite$", scope)?;
-            // Third argument: `{ persist: true }` to flush to physical disk
-            let persist = args
-                .get(2)
-                .map(|a| matches!(a, Expr::Bool(true)))
-                .unwrap_or(false);
-
-            if path.starts_with("virtual://") || !persist {
-                // Default: write to in-memory virtual filesystem
-                let vfs_path = path.strip_prefix("virtual://").unwrap_or(&path).to_string();
-                if let Some(pm_inner) = pm.as_mut() {
-                    pm_inner.vfs.insert(vfs_path, content);
-                }
-            } else {
-                // 2026-12-01 (stage-validation plan S2): explicit persist
-                // STAGES the artifact instead of writing immediately. The
-                // build flushes staged artifacts to disk only at success —
-                // a failed build leaves no partial artifacts on disk. Last
-                // write wins per path; the flush is idempotent.
-                let Some(pm_inner) = pm.as_mut() else {
-                    return Err(
-                        "FileWrite$: persist needs a PluginManager to stage the artifact".into(),
-                    );
-                };
-                pm_inner.staged_artifacts.insert(path.clone(), content);
-            }
-            Ok(NavValue::Void)
-        }
+        "FileWrite$" => evaluate_file_write(args, sandbox, pm, |expr, sandbox, pm| {
+            eval_nav_chain(expr, program, universe, stage, scope, sandbox, pm)
+        }),
         "FileRead$" => {
             sandbox.check(Capability::DiskRead, "FileRead$")?;
             let path = expect_str_arg(args, 0, "FileRead$", scope)?;
@@ -1988,7 +2019,7 @@ fn expect_str_arg(
         arg,
         &mut dummy_program,
         &mut dummy_universe,
-        StageKind::Normalized,
+        StageKind::Typed,
         scope,
         &mut dummy_sandbox,
         &mut dummy_pm,

@@ -19,6 +19,7 @@
 use crate::analysis::resource_effects::analyze_base_resource_effects;
 use crate::ast::{Expr, Statement, TopLevel, Type};
 use crate::errors::TypeError;
+use crate::hir::{HirCallable, HirCallableKind, ids::IdSupply, lower};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod overlap;
@@ -28,28 +29,85 @@ pub fn check(items: &[TopLevel]) -> Vec<TypeError> {
     let global_types = top_level_globals(items);
     let resources = analyze_base_resource_effects(items, &HashSet::new());
     let callables = callables(items);
-    let return_carriers: HashMap<String, bool> = callables
-        .iter()
-        .map(|c| (c.name.clone(), c.returns_may_carry_pointer))
-        .collect();
+    let mut carriers = Carriers::new();
+    for callable in &callables {
+        let (name, summary) = callable.summary();
+        carriers.entry(name).or_default().push(summary);
+    }
+    // One supply for this pre-guard revision. Never reuse its IDs after a
+    // Typed edit or guard elimination. Skip lowering bodies with no obligations.
+    let mut ids = IdSupply::default();
     let mut errors = Vec::new();
     for callable in &callables {
         errors.extend(check_body(
-            &callable.params,
-            callable.body,
+            callable,
+            &mut ids,
             &global_types,
             &resources,
-            &return_carriers,
+            &carriers,
         ));
     }
     errors
 }
 
-struct Callable<'a> {
-    name: String,
-    params: Vec<(String, Type)>,
-    body: &'a [Statement],
-    returns_may_carry_pointer: bool,
+// Keep all candidates until call resolution supplies a unique declaration.
+// Returning the last declaration's summary can erase a local address.
+type Carriers<'a> = HashMap<&'a str, Vec<ReturnSummary>>;
+
+struct ReturnSummary {
+    arity: usize,
+    variadic: bool,
+    may_carry_pointer: bool,
+}
+
+enum Callable<'a> {
+    Definition(&'a crate::ast::Definition),
+    Transaction(&'a crate::ast::Transaction),
+}
+
+impl Callable<'_> {
+    fn inputs(&self) -> (&[(String, Type)], &[Statement]) {
+        match self {
+            Self::Definition(d) => (&d.parameters, &d.body),
+            Self::Transaction(t) => (&t.parameters, &t.body),
+        }
+    }
+
+    fn summary(&self) -> (&str, ReturnSummary) {
+        let (name, outputs, result, variadic) = match self {
+            Self::Definition(d) => (
+                &d.name,
+                &d.outputs,
+                &d.output_type,
+                d.variadic_param.is_some(),
+            ),
+            Self::Transaction(t) => (
+                &t.name,
+                &t.outputs,
+                &t.output_type,
+                t.variadic_param.is_some(),
+            ),
+        };
+        (
+            name,
+            ReturnSummary {
+                arity: self.inputs().0.len(),
+                variadic,
+                may_carry_pointer: outputs_may_carry_pointer(outputs, result),
+            },
+        )
+    }
+
+    fn lower(&self, ids: &mut IdSupply) -> HirCallable {
+        match self {
+            Self::Definition(d) => {
+                lower::lower_definition(d, HirCallableKind::Defn, false, None, ids)
+            }
+            Self::Transaction(t) => {
+                lower::lower_transaction(t, HirCallableKind::Transaction, false, None, ids)
+            }
+        }
+    }
 }
 
 fn type_may_carry_pointer(ty: &Type) -> bool {
@@ -99,9 +157,14 @@ fn outputs_may_carry_pointer(
         .is_some_and(|out| out.all_types().iter().any(type_may_carry_pointer))
 }
 
-fn call_may_carry_pointer(name: &str, return_carriers: &HashMap<String, bool>) -> bool {
-    if let Some(value) = return_carriers.get(name) {
-        return *value;
+fn call_may_carry_pointer(name: &str, arity: usize, carriers: &Carriers<'_>) -> bool {
+    if let Some(candidates) = carriers.get(name) {
+        let mut matches = candidates
+            .iter()
+            .filter(|c| c.arity == arity || c.variadic)
+            .peekable();
+        // A missing arity is an unresolved call, never a scalar proof.
+        return matches.peek().is_none() || matches.any(|c| c.may_carry_pointer);
     }
     let Some(sig) = crate::intrinsic_signatures::get_intrinsic_signature(name) else {
         // An external/imported call may retain its pointer argument; keep the
@@ -127,44 +190,13 @@ fn callables(items: &[TopLevel]) -> Vec<Callable<'_>> {
 
 fn push_item_callables<'a>(item: &'a TopLevel, out: &mut Vec<Callable<'a>>) {
     match item {
-        TopLevel::Definition(d) => out.push(Callable {
-            name: d.name.clone(),
-            params: d.parameters.clone(),
-            body: &d.body,
-            returns_may_carry_pointer: outputs_may_carry_pointer(&d.outputs, &d.output_type),
-        }),
-        TopLevel::Transaction(t) => out.push(Callable {
-            name: t.name.clone(),
-            params: t.parameters.clone(),
-            body: &t.body,
-            returns_may_carry_pointer: outputs_may_carry_pointer(&t.outputs, &t.output_type),
-        }),
-        TopLevel::SyncGroup { item, .. } => {
-            out.extend(callables(std::slice::from_ref(item.as_ref())));
-        }
+        TopLevel::Definition(d) => out.push(Callable::Definition(d)),
+        TopLevel::Transaction(t) => out.push(Callable::Transaction(t)),
+        TopLevel::SyncGroup { item, .. } => push_item_callables(item, out),
+        TopLevel::Export(export) => push_item_callables(&export.inner, out),
         TopLevel::Cell(cell) => {
-            for t in &cell.transactions {
-                out.push(Callable {
-                    name: t.name.clone(),
-                    params: t.parameters.clone(),
-                    body: &t.body,
-                    returns_may_carry_pointer: outputs_may_carry_pointer(
-                        &t.outputs,
-                        &t.output_type,
-                    ),
-                });
-            }
-            for d in &cell.definitions {
-                out.push(Callable {
-                    name: d.name.clone(),
-                    params: d.parameters.clone(),
-                    body: &d.body,
-                    returns_may_carry_pointer: outputs_may_carry_pointer(
-                        &d.outputs,
-                        &d.output_type,
-                    ),
-                });
-            }
+            out.extend(cell.transactions.iter().map(Callable::Transaction));
+            out.extend(cell.definitions.iter().map(Callable::Definition));
         }
         _ => {}
     }
@@ -243,14 +275,13 @@ fn escaped_param_error(index: usize) -> TypeError {
 mod escapes;
 
 fn check_body(
-    params: &[(String, Type)],
-    body: &[Statement],
+    source: &Callable<'_>,
+    ids: &mut IdSupply,
     global_types: &HashMap<String, Option<Type>>,
     resources: &crate::analysis::resource_effects::ResourceMap,
-    return_carriers: &HashMap<String, bool>,
+    return_carriers: &Carriers<'_>,
 ) -> Vec<TypeError> {
-    // 2026-12-29: let all three early checks borrow the same declarations.
-    // Replace this standalone owner once the checker supplies a checked callable.
+    let (params, body) = source.inputs();
     let mut escape = params.iter().any(|(_, ty)| is_pointer_type(ty));
     let mut overlap = false;
     crate::ast::visit::walk_stmts(body, &mut |expr| match expr {
@@ -267,18 +298,12 @@ fn check_body(
     if !escape && !overlap {
         return Vec::new();
     }
-    let body = crate::hir::lower_body_statements(body);
-    let uses = crate::hir::fact_layer::body_bindings(params, &body);
+    let callable = source.lower(ids);
+    let uses = crate::hir::fact_layer::body_bindings(&callable);
     let mut errors = Vec::new();
     if escape {
-        errors.extend(escapes::check(params, &body, &uses, return_carriers));
+        errors.extend(escapes::check(&callable, &uses, return_carriers));
     }
-    errors.extend(overlap::check(
-        params,
-        &body,
-        &uses,
-        global_types,
-        resources,
-    ));
+    errors.extend(overlap::check(&callable, &uses, global_types, resources));
     errors
 }

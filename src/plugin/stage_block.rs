@@ -76,13 +76,15 @@ impl Plugin for StageBlockPlugin {
     }
 
     fn on_source(&self, source: &mut String) -> Result<(), String> {
-        macros::ir_eval::evaluate_source_block(&self.body, source)
+        macros::source_eval::evaluate_source_block(&self.body, source)
     }
 
     fn on_milestone(&self, stage: StageKind) -> Result<(), String> {
         use crate::ast::{Expr, Statement};
         let unsupported = || {
-            format!("$({stage:?}) is read-only. Use EmitInfo$, EmitWarning$ or EmitError$ with one string literal. Move program edits to $(Typed) or earlier")
+            format!(
+                "$({stage:?}) is read-only. Use EmitInfo$, EmitWarning$ or EmitError$ with one string literal. Move program edits to $(Typed) or earlier"
+            )
         };
         for statement in &self.body {
             let Statement::Expression(Expr::Call(name, args, _)) = statement else {
@@ -108,13 +110,6 @@ impl Plugin for StageBlockPlugin {
         universe: &mut TypeUniverse,
     ) -> Result<(), String> {
         self.evaluate_body(program, universe, None)
-    }
-
-    fn on_ir(&self, ir: &mut String) -> Result<(), String> {
-        // 2026-11-10: IR-stage blocks operate on the live backend IR text
-        // (Find$/ReplaceWith$/InsertBefore$/InsertAfter$/Delete$/queries).
-        // Unsupported statements error rather than silently no-op.
-        macros::ir_eval::evaluate_ir_block(&self.body, ir)
     }
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {

@@ -527,12 +527,12 @@
     "stage-blocks": {
       "patterns": [
         {
-          "match": "\\$\\((Source|Parsed|Resolved|Typed|Checked|Realized|Produced|PreLex|Normalized|Verified|Allocated|Provenanced|Generated|Optimized|Linked)(?:\\s*@\\s*(?:[0-9]+|lowest|low|normal|high|highest))?\\)",
+          "match": "\\$\\((Source|Parsed|Resolved|Typed|Checked|Realized|Produced)(?:\\s*@\\s*(?:[0-9]+|lowest|low|normal|high|highest))?\\)",
           "name": "entity.name.function.stage-block.briev"
         },
         {
-          "match": "\\$\\((Front|Mid|Post|Back)\\)",
-          "name": "entity.name.function.stage-block.deprecated.briev"
+          "match": "\\$\\((Front|Mid|Post|Back|PreLex|Normalized|Verified|Allocated|Provenanced|Generated|Optimized|Linked)\\)",
+          "name": "invalid.illegal.stage-block.briev"
         }
       ]
     },

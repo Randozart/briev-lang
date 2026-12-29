@@ -50,7 +50,7 @@ $defn gen_rust_bridge(exports: Selection, bridge_name: String) -> String {
     term code;
 };
 
-$(Normalized @ highest) {
+$(Typed @ highest) {
     let exports = Tag$("export");
     when exports.Count$() > 0 {
         let code = gen_rust_bridge(exports, "briev_bridge");

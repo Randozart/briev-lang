@@ -40,7 +40,7 @@ $(Parsed) {
 | `TypeInfo$(sel, "name")` | Extract type info from AST node |
 | `ConfigGet$("rust", "templates.x")` | Read glue.toml config |
 | `StrReplace$(tmpl, "{{x}}", val)` | Template substitution |
-| `FileWrite$("path", content, true)` | Write file to disk |
+| `FileWrite$("path", content, true)` | Validate during check, publish during build with `--allow-write` |
 | `EmitInfo$(msg)` | Print compile-time diagnostic |
 | `Insert$(pos, nodes...)` | Insert AST nodes |
 | `Delete$(sel)` | Remove AST nodes |

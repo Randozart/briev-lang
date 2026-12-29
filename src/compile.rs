@@ -4,11 +4,8 @@
 // 2026-07-14: Wire real LlvmBackend instead of stub codegen.
 //             Add binary compilation via clang. Add --out / --optimize-budget flags.
 // 2026-07-14: Plugin path — serialize to BEAST, run external plugins, deserialize.
-// 2026-07-15: Phase 2 — Wire per-stage plugin dispatch into pipeline.
-//             Front: on_ast after parse, Mid: on_ast after typecheck,
-//             Post/Back: on_ir after codegen. Per-extension plugin selection
-//             from config/targets.dbvl. System plugin discovery from
-//             plugins/{front,mid,post,back}/.
+// 2026-12-29: the 2026-07-15 pass hooks are retired. The frontend
+// dispatches portable edit stages. Backend snapshots stay independent.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,7 +15,7 @@ use briev_compiler::abv_import::CompileAbv;
 use briev_compiler::ast::{StageKind, TopLevel};
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::backend::spirv::runner::RunnerArtifact;
-use briev_compiler::target::{get_extension, BackendKind};
+use briev_compiler::target::{BackendKind, get_extension};
 use briev_compiler::type_universe::TypeUniverse;
 
 /// Re-export the LLVM backend's TrgUnresolvedAction for CLI flag parsing.
@@ -26,14 +23,14 @@ use briev_compiler::type_universe::TypeUniverse;
 pub use briev_compiler::backend::llvm::TrgUnresolvedAction;
 // 2026-08-23 (Phase 10): frontend pipeline moved into the LIB so the sweep
 // and library consumers run the real path.
-use briev_compiler::pipeline::{
-    beast_requested, compile_view, effective_view_html, emit_beast_snapshot, load_target_config,
-    resolve_bind_routes, snapshot_base, view_external_roots, view_root_signals, CompiledView,
-    ViewMountSpecs,
-};
 pub use briev_compiler::pipeline::{
-    check_data_source, check_source, compile_to_typed, BeastFilter, BeastPosition, BeastStage,
-    BuildOptions,
+    BeastFilter, BeastPosition, BeastStage, BuildOptions, check_data_source, check_source,
+    compile_to_typed,
+};
+use briev_compiler::pipeline::{
+    CompiledView, ViewMountSpecs, beast_requested, compile_view, effective_view_html,
+    emit_beast_snapshot, load_target_config, resolve_bind_routes, snapshot_base,
+    view_external_roots, view_root_signals,
 };
 
 /// Pipeline stage at which to emit a BEAST snapshot or IR snapshot.
@@ -421,7 +418,6 @@ fn compile_program(
                 .and_then(|e| e.target_triple.clone())
                 .and_then(|t| briev_compiler::config_tuning::target_settings_for(&t).isr_mechanism)
         });
-    let late_isr_mechanism = check_isr_mechanism.clone();
     struct PhaseEnd {
         enabled: bool,
         start: std::time::Instant,
@@ -442,7 +438,7 @@ fn compile_program(
         *start = std::time::Instant::now();
     };
     // Keep the authored root text for view-origin diagnostics; `source` below
-    // is the prelexed Briev-only text with RBV markup masked.
+    // is the preprocessed Briev-only text with RBV markup masked.
     let original_source = source.to_string();
     let prepared = briev_compiler::pipeline::prepare_frontend(
         file_path,
@@ -457,7 +453,7 @@ fn compile_program(
             compile_abv: Some(abv_compiler(opts.clone(), read_only)),
             isr_mechanism: check_isr_mechanism,
             validate_bad_gpu_target: true,
-            runs_late_ast_plugins: true,
+            publish_plugin_outputs: capture_abv.is_none() && !opts.validate_ir && !opts.diff_mode,
         },
     )?;
     let briev_compiler::pipeline::PreparedFrontend {
@@ -469,8 +465,6 @@ fn compile_program(
         source,
         pre_macro_items,
         root_facts,
-        deferred_guard_lowering,
-        elaborated_software_hold,
     } = prepared;
     let mut items = items;
     let mut universe = universe;
@@ -511,17 +505,6 @@ fn compile_program(
     validate_task_ownership_gates(&items, &universe, opts)?;
     apply_typed_rewrites(&mut items, &universe);
     validate_reactive_laws(&items, opts, opts.explain_causality)?;
-    let late_validation = LateValidationContext {
-        file_path,
-        source: &source,
-        opts,
-        strict_profile,
-        write_strict_report,
-        elaborated_software_hold,
-        isr_mechanism: late_isr_mechanism.as_deref(),
-        own_decl_names: &own_decl_names,
-        imported_decl_names: &imported_decl_names,
-    };
     mark_phase("frontend", &mut phase_start);
 
     // ── Normalizer pass ───────────────────────────────────────────────
@@ -537,14 +520,6 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    if pm.run_ast_with_edits(StageKind::Normalized, &mut items, &mut universe)? {
-        revalidate_after_late_stage(
-            &late_validation,
-            StageKind::Normalized,
-            &mut items,
-            &mut universe,
-        )?;
-    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Normalize,
@@ -566,7 +541,6 @@ fn compile_program(
                 own: &own_decl_names,
                 imported: &imported_decl_names,
             },
-            true,
         )?;
     }
     validate_watchdogs_and_roundtrips(&items, &universe)?;
@@ -579,14 +553,6 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    if pm.run_ast_with_edits(StageKind::Verified, &mut items, &mut universe)? {
-        revalidate_after_late_stage(
-            &late_validation,
-            StageKind::Verified,
-            &mut items,
-            &mut universe,
-        )?;
-    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Verify,
@@ -604,7 +570,7 @@ fn compile_program(
 
     validate_escape_frees(&mut items)?;
 
-    let mut allocation_facts = analyze_allocation_and_threads(&mut items, opts)?;
+    let allocation_facts = analyze_allocation_and_threads(&mut items, opts)?;
     mark_phase("allocation", &mut phase_start);
 
     emit_beast_snapshot(
@@ -615,16 +581,6 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    if pm.run_ast_with_edits(StageKind::Allocated, &mut items, &mut universe)? {
-        revalidate_after_late_stage(
-            &late_validation,
-            StageKind::Allocated,
-            &mut items,
-            &mut universe,
-        )?;
-        allocation_facts = analyze_allocation_and_threads(&mut items, opts)
-            .map_err(|error| late_stage_error(StageKind::Allocated, file_path, error))?;
-    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Alloc,
@@ -644,18 +600,6 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    if pm.run_ast_with_edits(StageKind::Provenanced, &mut items, &mut universe)? {
-        revalidate_after_late_stage(
-            &late_validation,
-            StageKind::Provenanced,
-            &mut items,
-            &mut universe,
-        )?;
-        allocation_facts = analyze_allocation_and_threads(&mut items, opts)
-            .map_err(|error| late_stage_error(StageKind::Provenanced, file_path, error))?;
-        validate_dangling_pointers(&items)
-            .map_err(|error| late_stage_error(StageKind::Provenanced, file_path, error))?;
-    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Provenance,
@@ -664,17 +608,6 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    if deferred_guard_lowering {
-        // Allocation IDs belong to the body that will be emitted. Stamping
-        // them again also covers calls removed by the final guard proof.
-        briev_compiler::pipeline::check_types(
-            &mut items,
-            &universe,
-            late_validation.isr_mechanism,
-            file_path.ends_with(".ebv"),
-        )?;
-        allocation_facts = analyze_allocation_and_threads(&mut items, opts)?;
-    }
     if opts.explain_thread {
         explain_thread_placement(&items, &allocation_facts.thread_plan);
     }
@@ -1004,11 +937,7 @@ fn compile_program(
         opts,
     )?;
 
-    // ── Generated stage: IR text manipulation ──────────────────────────
-    let mut output = codegen_output;
-    pm.run_ir(StageKind::Generated, &mut output)?;
-    // Apply final text edits before writing the artifact seen by downstream tools.
-    pm.run_ir(StageKind::Optimized, &mut output)?;
+    let output = codegen_output;
 
     // ── Write output ──────────────────────────────────────────────────
     let out_path = determine_out_path(file_path, opts.out_dir.as_deref())?;
@@ -1485,10 +1414,6 @@ fn compile_program(
                 }
             }
         }
-
-        // ── Linked stage: binary processing ───────────────────────────
-        let bin_path = std::path::Path::new(&binary_path);
-        pm.run_bin(bin_path)?;
     } else if emitting_llvm_ir(opts, ext) && pm.staged_artifacts.is_empty() {
         // 2026-12-22: a requested smoke IR build needs the same input
         // evidence as a native test. A copy cannot replay persistent writes.
@@ -1544,16 +1469,8 @@ fn compile_program(
     Ok(())
 }
 
-// ── Late-stage validation helpers ────────────────────────────────────────
-// 2026-12-15: late plugin stages can edit typed bodies. Each helper below is
-// shared by the normal pipeline point and by post-edit revalidation so the
-// same rule and diagnostic cannot drift between the two callers.
-
-// 2026-08-04: unreachable code after a terminating term must be diagnosed on
-// the typed AST, before the backend sees semantics the interpreter unwinds.
-fn validate_termination(items: &[TopLevel]) -> Result<(), String> {
-    briev_compiler::analysis::advisories::Advisories::new(items).validate_termination()
-}
+// 2026-12-29: Typed is the last plugin edit. Run each subsequent check
+// once. Termination and casing are checked together on the typed revision.
 
 // 2026-08-22 (SPEC §3.2): the .s strict profile promotes representation
 // fallbacks to hard errors and writes the trust-boundary report on success.
@@ -1749,7 +1666,6 @@ fn verify_body_contracts(
     items: &[TopLevel],
     universe: &TypeUniverse,
     origins: BodyVerifyOrigins<'_>,
-    announce: bool,
 ) -> Result<(), String> {
     let proof_bits = match opts.backend {
         BackendKind::Llvm => {
@@ -1766,30 +1682,28 @@ fn verify_body_contracts(
         origins.own.clone(),
         origins.imported.clone(),
     );
-    if announce {
-        match crate::run_freshness_check() {
-            Ok(()) => eprintln!(
-                "info: --verify-bodies: brievc {} (fresh build)",
-                env!("CARGO_PKG_VERSION")
-            ),
-            Err(stale) => eprintln!("warning: --verify-bodies: {stale}"),
-        }
-        for line in &report.unproven {
-            eprintln!("warning: --verify-bodies could not prove: {line}");
-        }
-        for line in &report.skipped {
-            eprintln!("info: --verify-bodies skipped: {line}");
-        }
-        let (own_proven, _) = origin_table.count(&report.proven);
-        let (own_skipped, _) = origin_table.count(&report.skipped);
-        eprintln!(
-            "info: --verify-bodies: {} proven ({} own), {} skipped ({} own)",
-            report.proven.len(),
-            own_proven,
-            report.skipped.len(),
-            own_skipped
-        );
+    match crate::run_freshness_check() {
+        Ok(()) => eprintln!(
+            "info: --verify-bodies: brievc {} (fresh build)",
+            env!("CARGO_PKG_VERSION")
+        ),
+        Err(stale) => eprintln!("warning: --verify-bodies: {stale}"),
     }
+    for line in &report.unproven {
+        eprintln!("warning: --verify-bodies could not prove: {line}");
+    }
+    for line in &report.skipped {
+        eprintln!("info: --verify-bodies skipped: {line}");
+    }
+    let (own_proven, _) = origin_table.count(&report.proven);
+    let (own_skipped, _) = origin_table.count(&report.skipped);
+    eprintln!(
+        "info: --verify-bodies: {} proven ({} own), {} skipped ({} own)",
+        report.proven.len(),
+        own_proven,
+        report.skipped.len(),
+        own_skipped
+    );
     if let Some(path) = &opts.verify_report {
         let json = serde_json::to_string_pretty(&report.to_json_with_origins(&origin_table))
             .map_err(|e| format!("cannot serialise the verify report: {e}"))?;
@@ -1803,7 +1717,7 @@ fn verify_body_contracts(
 }
 
 // 2026-08-01: watchdog trigger/handler checks and on-fire callbacks run with
-// the protocol round-trip proof, and must see any late AST edit.
+// the protocol round-trip proof on the final plugin revision.
 fn validate_watchdogs_and_roundtrips(
     items: &[TopLevel],
     universe: &TypeUniverse,
@@ -2003,105 +1917,7 @@ fn normalize_for_backend(
     Ok(())
 }
 
-struct LateValidationContext<'a> {
-    file_path: &'a str,
-    source: &'a str,
-    opts: &'a BuildOptions,
-    strict_profile: bool,
-    write_strict_report: bool,
-    elaborated_software_hold: bool,
-    isr_mechanism: Option<&'a str>,
-    own_decl_names: &'a HashSet<String>,
-    imported_decl_names: &'a HashSet<String>,
-}
-
-fn late_stage_error(stage: StageKind, file_path: &str, error: String) -> String {
-    format!("after {stage:?} plugin edits in {file_path}:\n{error}")
-}
-
-fn revalidate_after_late_stage(
-    ctx: &LateValidationContext<'_>,
-    stage: StageKind,
-    items: &mut Vec<TopLevel>,
-    universe: &mut TypeUniverse,
-) -> Result<(), String> {
-    revalidate_late_stage_checks(ctx, stage, items, universe)
-        .map_err(|error| late_stage_error(stage, ctx.file_path, error))
-}
-
-fn revalidate_late_stage_checks(
-    ctx: &LateValidationContext<'_>,
-    stage: StageKind,
-    items: &mut Vec<TopLevel>,
-    universe: &mut TypeUniverse,
-) -> Result<(), String> {
-    briev_compiler::pipeline::validate_late_hold_edits(
-        items,
-        ctx.file_path,
-        ctx.elaborated_software_hold,
-    )?;
-    briev_compiler::pipeline::resolve_array_extents(items);
-    briev_compiler::pipeline::validate_array_extents(items)?;
-    let mut refreshed = TypeUniverse::new();
-    briev_compiler::backend::register_types::register_typedefs(
-        items,
-        &mut refreshed,
-        ctx.opts.int_bits,
-    )?;
-    briev_compiler::pipeline::check_types_before_guard_lowering(
-        items,
-        &refreshed,
-        ctx.isr_mechanism,
-        ctx.file_path.ends_with(".ebv"),
-    )?;
-    briev_compiler::hardware_validator::HardwareValidator::enforce_silicon(
-        ctx.file_path,
-        items,
-        ctx.source,
-    )?;
-    validate_termination(items)?;
-    validate_strict_profile(
-        ctx.file_path,
-        items,
-        ctx.strict_profile,
-        ctx.write_strict_report,
-    )?;
-    validate_task_ownership_gates(items, &refreshed, ctx.opts)?;
-    apply_typed_rewrites(items, &refreshed);
-    validate_reactive_laws(items, ctx.opts, false)?;
-    normalize_for_backend(items, &mut refreshed, ctx.opts.backend, ctx.opts.int_bits)?;
-    *universe = refreshed;
-    if !matches!(
-        stage,
-        StageKind::Verified | StageKind::Allocated | StageKind::Provenanced
-    ) {
-        return Ok(());
-    }
-    validate_protocol_definitions(items)?;
-    validate_frgn_call_guards(items)?;
-    validate_contract_tautologies(items)?;
-    if ctx.opts.verify_bodies || ctx.strict_profile {
-        verify_body_contracts(
-            ctx.opts,
-            items,
-            universe,
-            BodyVerifyOrigins {
-                own: ctx.own_decl_names,
-                imported: ctx.imported_decl_names,
-            },
-            false,
-        )?;
-    }
-    validate_watchdogs_and_roundtrips(items, universe)?;
-    if matches!(stage, StageKind::Allocated | StageKind::Provenanced) {
-        briev_compiler::analysis::narrow_slice::narrow_slices(items);
-        validate_escape_frees(items)?;
-    }
-    Ok(())
-}
-
-/// Code generation: dispatch to the selected backend, run Post/Back
-/// plugin IR stages, and return (output_text, extension).
+/// Target generation follows the final checked revision.
 /// 2026-07-15: Phase 2 — Extracted from compile_source for flat flow.
 /// 2026-09-30 (KernelPlan Phase 2, item (B)): carry PTX companion kernels
 /// 2026-10-01 (bad-ptx-family plan M4, `2026-10-01-bad-ptx-family.md`):
@@ -2518,7 +2334,14 @@ fn check_backend_errors(errors: &[String]) -> Result<(), String> {
 // existing codegen interval. Remove these checkpoints together if the
 // driver replaces phase timings with a structured trace.
 fn report_codegen_timings(marks: [Option<std::time::Instant>; 5]) {
-    let [Some(start), Some(analysis), Some(validation), Some(backend), Some(end)] = marks else {
+    let [
+        Some(start),
+        Some(analysis),
+        Some(validation),
+        Some(backend),
+        Some(end),
+    ] = marks
+    else {
         return;
     };
     eprintln!(
@@ -4620,8 +4443,8 @@ mod tests {
     /// error naming both symbol and path.
     #[test]
     fn test_extern_missing_source_is_hard_error() {
-        use briev_compiler::ast::top::*;
         use briev_compiler::ast::TopLevel;
+        use briev_compiler::ast::top::*;
         let cell = TopLevel::Cell(CellDef {
             name: "Ghost".into(),
             type_params: vec![],
@@ -4648,7 +4471,7 @@ mod tests {
     }
 
     use super::*;
-    use briev_compiler::pipeline::{preprocess_source_for_path, PreprocessedSource};
+    use briev_compiler::pipeline::{PreprocessedSource, preprocess_source_for_path};
 
     /// 2026-08-31 (plan abv-gpu-by-default B3): `.abv` assumes GPU. The
     /// extension selects the try-all compiler mode without annotations; an

@@ -19,9 +19,9 @@
 use crate::ast::{Expr, StageKind, TopLevel, Type};
 pub use crate::backend::llvm::TrgUnresolvedAction;
 use crate::lexer::Token;
-use crate::plugin::loader::{discover_system_plugins, extract_inline_stage_blocks};
 use crate::plugin::PluginManager;
-use crate::target::{get_extension, BackendKind};
+use crate::plugin::loader::{discover_system_plugins, extract_inline_stage_blocks};
+use crate::target::{BackendKind, get_extension};
 use crate::type_universe::TypeUniverse;
 use crate::{analysis, dbriev, macros};
 use std::collections::HashMap;
@@ -589,7 +589,7 @@ pub fn emit_beast_snapshot(
 /// `warn:` policy is enforced module-wide. Errors are never silenceable (D29).
 pub fn enforce_module_config(items: &mut Vec<TopLevel>) -> Result<(), String> {
     use crate::ast::TopLevel;
-    use crate::config_tuning::{apply_module_config, IrrPolicy};
+    use crate::config_tuning::{IrrPolicy, apply_module_config};
     let Some(pos) = items
         .iter()
         .position(|i| matches!(i, TopLevel::ModuleConfig(_)))
@@ -1269,7 +1269,7 @@ pub fn check_source_with_abv(
 /// CLI is a fresh process per invocation — that is the boundary where the
 /// config belongs.
 pub fn install_contract_gate_from_config() {
-    use crate::config_tuning::{install_contract_gate_policy, ContractGatePolicy};
+    use crate::config_tuning::{ContractGatePolicy, install_contract_gate_policy};
     let path = crate::resource_root().join("config/contracts.dbvl");
     let Ok(content) = std::fs::read_to_string(&path) else {
         return;
@@ -1348,7 +1348,7 @@ fn path_within(source_path: &str, root: &str) -> bool {
 
 /// Install the gate for a compile of `source_path`, honouring an exempt root.
 pub fn install_contract_gate_for_source(source_path: &str) {
-    use crate::config_tuning::{install_contract_gate_policy, ContractGatePolicy};
+    use crate::config_tuning::{ContractGatePolicy, install_contract_gate_policy};
     install_contract_gate_from_config();
     let Some(root) = contract_gate_exempt_roots()
         .into_iter()
@@ -1373,7 +1373,7 @@ pub fn install_contract_gate_for_source(source_path: &str) {
 /// so the information is not lost, only the refusal.
 pub fn install_contract_gate_for_inspection() {
     use crate::config_tuning::{
-        contract_gate_policy, install_contract_gate_policy, ContractGatePolicy,
+        ContractGatePolicy, contract_gate_policy, install_contract_gate_policy,
     };
     install_contract_gate_from_config();
     if contract_gate_policy() == ContractGatePolicy::Deny {
@@ -1559,8 +1559,8 @@ pub struct FrontendConfig {
     pub isr_mechanism: Option<String>,
     /// Build-only: reject `bad<ptx>` units on a non-accelerator backend.
     pub validate_bad_gpu_target: bool,
-    /// Build may run late AST plugins which can invalidate guard proofs.
-    pub runs_late_ast_plugins: bool,
+    /// Whether this invocation can publish persistent plugin artifacts.
+    pub publish_plugin_outputs: bool,
 }
 
 /// Facts that must be captured before import resolution merges modules.
@@ -1578,15 +1578,11 @@ pub struct PreparedFrontend {
     pub plugins: PluginManager,
     pub resolver: crate::import_resolver::ImportResolver,
     pub preprocessed: PreprocessedSource,
-    /// Source after PreLex, matching what downstream validation saw before.
+    /// Preprocessed Briev text used for parsing and validation.
     pub source: String,
     /// Pre-macro AST captured for `--diff`, when requested.
     pub pre_macro_items: Option<Vec<TopLevel>>,
     pub root_facts: RootFacts,
-    /// True if build must prove and lower guards after its last AST stage.
-    pub deferred_guard_lowering: bool,
-    /// Assignment laws have already been projected onto AST by Typed.
-    pub elaborated_software_hold: bool,
 }
 
 fn validate_bad_gpu_target(
@@ -1656,13 +1652,10 @@ fn prepare_parsed_frontend(
     opts: &BuildOptions,
     plugins: &mut PluginManager,
 ) -> Result<ParsedFrontend, String> {
-    // 2026-08-11: keep `preprocessed` for later view compilation; PreLex
-    // mutates a separate source buffer whose post-transform form downstream
-    // validation receives.
+    // Keep view sections alongside the Briev text derived from the transformed input.
     let authored = plugins.authored_source(source)?;
     let preprocessed = preprocess_source_for_path(file_path, &authored)?;
-    let mut prelexed = preprocessed.briev_source.clone();
-    plugins.run_source(StageKind::PreLex, &mut prelexed)?;
+    let prelexed = preprocessed.briev_source.clone();
     let tokens = lex_for_path(file_path, &prelexed)?;
     let (mut items, parse_warnings) = parse_with_warnings(file_path, &tokens, &prelexed)?;
     for warning in &parse_warnings {
@@ -1799,8 +1792,7 @@ fn prepare_typed_boundary(
     isr_mechanism: Option<&str>,
     plugins: &mut PluginManager,
     items: &mut Vec<TopLevel>,
-    runs_late_ast_plugins: bool,
-) -> Result<(TypeUniverse, TypedBoundaryFacts), String> {
+) -> Result<TypeUniverse, String> {
     let mut universe = TypeUniverse::new();
     let boundary = TypedPluginBoundary::new(file_path, isr_mechanism, opts.int_bits);
     let typed = boundary.prepare(items, &mut universe)?;
@@ -1814,7 +1806,7 @@ fn prepare_typed_boundary(
         &universe,
         opts,
     )?;
-    let facts = typed.finish_with_policy(plugins, items, &mut universe, runs_late_ast_plugins)?;
+    typed.finish(plugins, items, &mut universe)?;
     emit_beast_snapshot(
         file_path,
         BeastStage::TypeCheck,
@@ -1823,7 +1815,7 @@ fn prepare_typed_boundary(
         &universe,
         opts,
     )?;
-    Ok((universe, facts))
+    Ok(universe)
 }
 
 /// Move resolved CSS imports out of the AST and place them before any inline
@@ -1890,7 +1882,7 @@ pub fn prepare_frontend(
         compile_abv,
         isr_mechanism,
         validate_bad_gpu_target: check_bad_gpu_target,
-        runs_late_ast_plugins,
+        publish_plugin_outputs,
     } = config;
     let timings_enabled = std::env::var("BRIEV_PHASE_TIMINGS").ok().as_deref() == Some("1");
     let mut rolling_start = timings_enabled.then(std::time::Instant::now);
@@ -1902,6 +1894,7 @@ pub fn prepare_frontend(
         elapsed
     };
     let mut plugins = prepare_plugin_manager(file_path, opts)?;
+    plugins.check_outputs_only = !publish_plugin_outputs;
     let setup = lap(&mut rolling_start);
     let ParsedFrontend {
         mut preprocessed,
@@ -1923,13 +1916,12 @@ pub fn prepare_frontend(
     let resolve_imports = lap(&mut rolling_start);
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
     let resolved_plugins = lap(&mut rolling_start);
-    let (universe, facts) = prepare_typed_boundary(
+    let universe = prepare_typed_boundary(
         file_path,
         opts,
         isr_mechanism.as_deref(),
         &mut plugins,
         &mut items,
-        runs_late_ast_plugins,
     )?;
     let typing = lap(&mut rolling_start);
     if let (Some(setup), Some(parse), Some(resolve_imports), Some(resolved_plugins), Some(typing)) =
@@ -1954,8 +1946,6 @@ pub fn prepare_frontend(
         source: prelexed,
         pre_macro_items,
         root_facts,
-        deferred_guard_lowering: facts.deferred_guard_lowering,
-        elaborated_software_hold: facts.elaborated_software_hold,
     })
 }
 
@@ -2063,7 +2053,7 @@ fn compile_to_typed_frontend(
             compile_abv: None,
             isr_mechanism: effective_isr_mechanism(opts),
             validate_bad_gpu_target: false,
-            runs_late_ast_plugins: false,
+            publish_plugin_outputs: false,
         },
     )
 }
@@ -2115,7 +2105,7 @@ fn parse_and_check_with_abv(
 ) -> Result<(Vec<TopLevel>, TypeUniverse), String> {
     // 2026-08-18 (check/build divergence): `brievc check` MUST run the SAME
     // pipeline stages as `brievc build` before check_types — plugin manager +
-    // lockfile, PreLex, inline stage blocks, comptime evaluation, the Parsed
+    // lockfile, Source, inline stage blocks, comptime evaluation, the Parsed
     // and Resolved plugin stages, import resolution, and comptime-ref
     // resolution. The check path was a stale LEAN pipeline (parse → resolve →
     // check) predating those stages; it silently diverged — e.g. `brievc check`
@@ -2138,7 +2128,7 @@ fn parse_and_check_with_abv(
             compile_abv,
             isr_mechanism: effective_isr_mechanism(opts),
             validate_bad_gpu_target: false,
-            runs_late_ast_plugins: false,
+            publish_plugin_outputs: false,
         },
     )?;
     // 2026-10-14 (fix/sbv-hardware-validator-gate): validate the program
@@ -2539,11 +2529,6 @@ pub struct PreparedTypedPlugins<'a> {
     elaborated: Option<Vec<TopLevel>>,
 }
 
-struct TypedBoundaryFacts {
-    deferred_guard_lowering: bool,
-    elaborated_software_hold: bool,
-}
-
 impl PreparedTypedPlugins<'_> {
     pub fn finish(
         self,
@@ -2551,23 +2536,7 @@ impl PreparedTypedPlugins<'_> {
         items: &mut Vec<TopLevel>,
         universe: &mut TypeUniverse,
     ) -> Result<(), String> {
-        self.finish_with_policy(plugins, items, universe, false)
-            .map(|_| ())
-    }
-
-    fn finish_with_policy(
-        self,
-        plugins: &mut PluginManager,
-        items: &mut Vec<TopLevel>,
-        universe: &mut TypeUniverse,
-        runs_late_ast_plugins: bool,
-    ) -> Result<TypedBoundaryFacts, String> {
-        let mut elaborated_software_hold = self.elaborated.is_some();
         let guards = if plugins.run_ast_with_edits(StageKind::Typed, items, universe)? {
-            elaborated_software_hold = self.boundary.is_software()
-                && items
-                    .iter()
-                    .any(crate::hir::software_hold::is_assignment_law);
             self.boundary
                 .check_after_edit(items, universe)
                 .map_err(|error| {
@@ -2582,54 +2551,11 @@ impl PreparedTypedPlugins<'_> {
             }
             self.guards
         };
-        let deferred_guard_lowering = runs_late_ast_plugins && plugins.has_late_ast_plugins();
-        // 2026-12-15: retain guarded bodies if a later callback can edit a
-        // premise. Checking a lowered body cannot recover an erased branch.
-        if !deferred_guard_lowering {
-            guards.lower_guards(items);
-        }
-        Ok(TypedBoundaryFacts {
-            deferred_guard_lowering,
-            elaborated_software_hold,
-        })
+        // Guard elimination must follow the last edit. Typed is now the
+        // final mutable milestone, so no later plugin can erase a premise.
+        guards.lower_guards(items);
+        Ok(())
     }
-}
-
-/// Keep late callbacks from invalidating software hold writes already
-/// projected onto AST. Typed callbacks can change the authored law and body.
-pub fn validate_late_hold_edits(
-    items: &[TopLevel],
-    file_path: &str,
-    elaborated_software_hold: bool,
-) -> Result<(), String> {
-    if !file_path.ends_with(".ebv")
-        && (elaborated_software_hold
-            || items
-                .iter()
-                .any(crate::hir::software_hold::is_assignment_law))
-    {
-        return Err("software hold assignments require program edits at Typed or earlier so maintained writes can be derived again".into());
-    }
-    Ok(())
-}
-
-/// Check the edited live revision while guard elimination is deferred.
-pub fn check_types_before_guard_lowering(
-    items: &mut [TopLevel],
-    universe: &TypeUniverse,
-    isr_mechanism: Option<&str>,
-    surface_electronics: bool,
-) -> Result<(), String> {
-    validate_array_extents(items)?;
-    validate_constraints(items)?;
-    crate::typechecker::check_before_guard_lowering(
-        items,
-        universe,
-        isr_mechanism,
-        surface_electronics,
-    )
-    .map(|_| ())
-    .map_err(render_type_errors)
 }
 
 fn render_type_errors(errors: Vec<crate::errors::TypeError>) -> String {

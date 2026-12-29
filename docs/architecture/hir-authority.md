@@ -125,12 +125,20 @@ restoring the enclosing checker and elaborator bindings.
 
 The early escape analysis tracks potential origins through match results,
 pattern bindings, nested loop and guard declarations, and block assignments.
-It lowers the body once and resolves each expression use to the declaration
-from that same immutable HIR body. Parameter keys use a private sentinel for
-one standalone lowering and never cross a callable, revision or compilation.
-Only the declaration projection is retained; scratch effects, versions and
-ownership facts are discarded. The keys retire when the checker consumes one
-shared checked callable. An AST occurrence index is no longer an authority.
+The pre-guard pass lowers each relevant definition or transaction once
+with the standard HIR callable constructors. The revision owns one ID
+supply. Parameter keys carry the actual callable ID. Escape analysis,
+mutable overlap and scalar borrow checks share that callable and the
+declaration projection of its use map. Scratch effects and ownership facts
+expire with this check. IDs do not survive a Typed edit or guard elimination.
+
+Return summaries consider all same-name candidates compatible with the
+argument count. Variadic candidates remain possible. A missing match or
+an unresolved receiver cannot prove that a local address is absent.
+Same-arity candidates retain the union until resolution supplies the
+declaration. The write summary still uses names, so this change cannot
+license narrower call-site effects. See the [migration record](../plans/2026-12-29-132857-portable-only-hir-callables.md).
+
 Address-of a pointer or slice root follows the pointee, while address-of a
 value root retains the binding's storage origin; unknown shapes keep both
 possibilities rather than weakening an escape diagnostic.
@@ -201,7 +209,7 @@ flowchart TD
     K --> M
 ```
 
-Compilation stages may run repeatedly. Each result belongs to a specific revision and set of premises. A changed input triggers fresh evaluation of dependent decisions. No later physical result can justify the premise used to select that same result.
+Internal checks may run repeatedly. Each scheduled language observer runs once at its milestone. Each result belongs to a specific revision and set of premises. A changed input triggers fresh evaluation of dependent decisions. No later physical result can justify the premise used to select that same result.
 
 ## Ownership of decisions
 

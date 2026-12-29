@@ -1300,10 +1300,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn bind_params(&mut self, callable: &HirCallable) {
         let contract_ranges = contract_param_intervals(callable);
         for (index, param) in callable.params.iter().enumerate() {
-            let key = HirValueKey::Param {
-                callable: callable.id,
-                index: index as u32,
-            };
+            let key = body_parameter(callable, index);
             self.state.bind(&param.name, key.clone());
             let generation = self.state.allocate_generation(&key);
             let version = ValueVersion {
@@ -3268,11 +3265,8 @@ fn contains_local_borrow(stmt: &HirStmt) -> bool {
 /// 2026-12-29: resolve uses on the exact pre-guard body checked for
 /// escapes. Keep only the declaration projection of the analysis. No
 /// scratch generation, effect or proof may survive into final lowering.
-/// Retire this entry point when all checkers share a checked callable.
-pub(crate) fn body_bindings(
-    params: &[(String, crate::ast::Type)],
-    body: &[HirStmt],
-) -> BTreeMap<NodeId, HirValueKey> {
+/// Use the same parameter identities and scope traversal as the fact layer.
+pub(crate) fn body_bindings(callable: &HirCallable) -> BTreeMap<NodeId, HirValueKey> {
     let semantics = EffectSemantics {
         globals: &BTreeMap::new(),
         callables_by_name: &BTreeMap::new(),
@@ -3282,14 +3276,10 @@ pub(crate) fn body_bindings(
         universe: None,
     };
     let mut scratch = HirFactLayer::default();
-    let mut analyzer = Analyzer::new(&semantics, &mut scratch, None, None);
+    let mut analyzer = Analyzer::new(&semantics, &mut scratch, Some(callable.id), None);
     analyzer.state.push_scope();
-    for (index, (name, _)) in params.iter().enumerate() {
-        let key = body_parameter(index);
-        analyzer.state.allocate_generation(&key);
-        analyzer.state.bind(name, key);
-    }
-    analyzer.visit_stmts(body);
+    analyzer.bind_params(callable);
+    analyzer.visit_stmts(&callable.body.statements);
     scratch
         .value_versions
         .expression_uses
@@ -3298,24 +3288,19 @@ pub(crate) fn body_bindings(
         .collect()
 }
 
-/// Standalone lowering has exactly one owner. These keys never cross bodies;
-/// the sentinel keeps them distinct from ordinary lowered callables.
-pub(crate) fn body_parameter(index: usize) -> HirValueKey {
-    const STANDALONE_BODY: DefId = DefId(u32::MAX);
+pub(crate) fn body_parameter(callable: &HirCallable, index: usize) -> HirValueKey {
     HirValueKey::Param {
-        callable: STANDALONE_BODY,
+        callable: callable.id,
         index: index as u32,
     }
 }
 
 // 2026-12-28: scalar loads can inherit address taint. Only the complete
 // structured proof for this same body can discharge a direct return.
-pub(crate) fn closed_scalar_borrows(
-    params: &[(String, crate::ast::Type)],
-    body: &[HirStmt],
-) -> bool {
-    let inputs = params.iter().map(|(name, ty)| (name.as_str(), ty));
-    LocalBorrows::structured(inputs, body).is_some_and(|proof| !proof.last.is_empty())
+pub(crate) fn closed_scalar_borrows(callable: &HirCallable) -> bool {
+    let inputs = callable.params.iter().map(|p| (p.name.as_str(), &p.ty));
+    LocalBorrows::structured(inputs, &callable.body.statements)
+        .is_some_and(|proof| !proof.last.is_empty())
 }
 
 fn borrow_retirements(callable: &HirCallable) -> BTreeMap<NodeId, BTreeSet<HirValueKey>> {
@@ -3857,11 +3842,7 @@ fn let_binding_key(
     name: &str,
 ) -> Option<HirValueKey> {
     let index = if names.is_empty() {
-        if binding == name {
-            Some(0)
-        } else {
-            None
-        }
+        if binding == name { Some(0) } else { None }
     } else {
         names.iter().position(|candidate| candidate == name)
     }?;
@@ -3989,12 +3970,13 @@ mod tests {
         assert_eq!(a.layer().stable_lines(), b.layer().stable_lines());
         assert_eq!(a.facts(), b.facts());
         assert!(a.layer().value_versions.latest.len() >= 2);
-        assert!(a
-            .layer()
-            .aliases
-            .keys()
-            .all(|key| !format!("{key:?}").contains("\"x\"")
-                && !format!("{key:?}").contains("\"y\"")));
+        assert!(
+            a.layer()
+                .aliases
+                .keys()
+                .all(|key| !format!("{key:?}").contains("\"x\"")
+                    && !format!("{key:?}").contains("\"y\""))
+        );
 
         let other_context = FactContext {
             target: Some("wasm32".to_string()),
@@ -4336,9 +4318,11 @@ mod tests {
         assert!(current_x.generation >= 2);
         match view.range_at_current(&x_key) {
             FactStatus::Defeated(terms) => {
-                assert!(terms
-                    .iter()
-                    .any(|term| matches!(term, DefeatTerm::BranchJoin(_))));
+                assert!(
+                    terms
+                        .iter()
+                        .any(|term| matches!(term, DefeatTerm::BranchJoin(_)))
+                );
             }
             other => panic!("branch join must defeat range, got {other:?}"),
         }
@@ -4564,9 +4548,11 @@ mod tests {
         let id = callable_id(&unknown_call, "tick");
         match unknown_view.loop_fact(id) {
             FactStatus::Defeated(terms) => {
-                assert!(terms
-                    .iter()
-                    .any(|term| matches!(term, DefeatTerm::UnknownEffectAt(_))));
+                assert!(
+                    terms
+                        .iter()
+                        .any(|term| matches!(term, DefeatTerm::UnknownEffectAt(_)))
+                );
             }
             other => panic!("unknown call must defeat the loop fact, got {other:?}"),
         }
@@ -4787,11 +4773,13 @@ mod tests {
             else {
                 panic!("missing effects")
             };
-            assert!(effects
-                .value()
-                .unwrap()
-                .writes
-                .contains(&MemoryAccess::Unknown));
+            assert!(
+                effects
+                    .value()
+                    .unwrap()
+                    .writes
+                    .contains(&MemoryAccess::Unknown)
+            );
         }
     }
 
@@ -4985,11 +4973,13 @@ mod tests {
             else {
                 panic!("missing relay")
             };
-            assert!(record
-                .value()
-                .unwrap()
-                .writes
-                .contains(&MemoryAccess::Unknown));
+            assert!(
+                record
+                    .value()
+                    .unwrap()
+                    .writes
+                    .contains(&MemoryAccess::Unknown)
+            );
         }
     }
 
@@ -5017,14 +5007,16 @@ mod tests {
         let FactStatus::Proven(record) = view.effects_for_callable(callee) else {
             panic!("bump effect summary");
         };
-        assert!(record
-            .value()
-            .unwrap()
-            .writes
-            .contains(&MemoryAccess::Param {
-                callable: callee,
-                index: 0,
-            }));
+        assert!(
+            record
+                .value()
+                .unwrap()
+                .writes
+                .contains(&MemoryAccess::Param {
+                    callable: callee,
+                    index: 0,
+                })
+        );
     }
 
     #[test]

@@ -71,19 +71,10 @@
 
 [SPEC §18.3](../../spec/SPEC.md#183-stages) defines the guarantees available
 to portable metaprograms. The [native plugin schedule](features/plugins.md#pipeline-stages)
-also accommodates existing plugins that operate on particular representations.
-A build may stop before later milestones.
+ends program edits at Typed. An invocation may stop at an earlier guarantee.
 
 ```
-Portable
 Source → Parsed → Resolved → Typed → Checked → Realized → Produced
-
-Native build with compatibility hooks
-Source → preprocessing → PreLex → parsing → Parsed → imports → Resolved
-→ typing → Typed → Normalized → Verified → Allocated → Provenanced
-→ final checks → Checked → target generation → Realized
-→ Generated → Optimized → output → optional linking and Linked
-→ publication → Produced
 
 Registered text plugins can run at Source. Tree plugins operate on the
 live tree. For example, a Parsed block can introduce an import.
@@ -99,19 +90,11 @@ Source ─► ... ─► Parsed ─► Resolved ─► Typed ─► ... ─► P
                     │            │          │                │
                .beast.parse  .beast.resolve .beast.types  .beast.prov
 
---emit-beast writes .beast files at each AST stage for programmer
-visualization, and REAL backend IR text (`.ir`) at Generated/Optimized.
-Plugins never read .beast — they operate on the live AST; IR-stage plugins
-receive the live IR text. `--emit-hir` writes canonical HIR at Typed and
-Provenanced. See `docs/architecture/ir-layers-and-naming.md`.
-
+--emit-beast writes compiler snapshots. --emit-hir captures the typed
+and provenance revisions. These tools do not define plugin milestones.
 
                           BACKEND DISPATCH (--backend selects)
-Source → Parse → Resolve → NORMALIZE → Codegen → Generated → Optimize → Binary
-                               │                      │           │
-                          Reads backend configs    Ir$ plugins  Ir$ plugins
-                          Walks AST once           (text ops)   (text ops)
-                          Attaches annotations
+Source → Parse → Resolve → Type → Normalize → Codegen → Optimize → Output
 
                      OPTIONAL PRE-CODEGEN ANALYSES
                          ┌─────────────────────┐
@@ -407,7 +390,7 @@ the convergent txn loops through SROA + loop unrolling.
 |------|---------|
 | `src/config.rs` | `TypeConfig`, `OpConfig`, `derive_llvm_type()` |
 | `src/target.rs` | `TargetConfig`, `BackendKind` resolution |
-| `src/compile.rs` | Compilation pipeline with portable and compatibility callbacks, `BeastStage` snapshots |
+| `src/compile.rs` | Compilation pipeline with portable callbacks, `BeastStage` snapshots |
 | `src/macros/` | AST navigation DSL: `selection.rs`, `pattern_live.rs`, `actions.rs`, `text_ops.rs`, `flow.rs` |
 | `src/main.rs` | CLI entry point with `--backend`, `--emit-beast [stage]` |
 | `src/lib.rs` | Crate root, module declarations |

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! 2026-11-10: plugin pipeline intent.
-//! AST stages run on the LIVE AST (`on_ast`); Generated/Optimized run on the
-//! live backend IR TEXT (`on_ir`). No serialization in the data path.
-//! Regression: `on_ir` used to be a no-op, so `$(Generated)` blocks silently
-//! did nothing.
+//! Portable plugins edit through Typed and observe later milestones.
 
 use std::path::Path;
 use std::process::Command;
@@ -252,9 +249,9 @@ irr node n [i < 1][i == 1] { i = i + 1; term; };
 }
 
 #[test]
-fn late_normalized_ast_edit_reaches_the_final_checked_hir() {
+fn typed_ast_edit_reaches_the_final_checked_hir() {
     let source = r#"
-$(Normalized) {
+$(Typed) {
     Named$("value").ReplaceWith$(Quote$("defn value() -> Int { term 41; }"));
 };
 defn value() -> Int { term 0; }
@@ -269,16 +266,16 @@ node start [beginprogram][true] {
         .split_once("define i64 @value(")
         .and_then(|(_, rest)| rest.split_once("\n}"))
         .map(|(body, _)| body)
-        .expect("normalized value() has an emitted body");
+        .expect("typed value() has an emitted body");
     assert!(
         body.contains("add i64 0, 41") || body.contains("ret i64 41"),
-        "normalized edit is missing from the emitted body:\n{body}"
+        "typed edit is missing from the emitted body:\n{body}"
     );
 }
 
 #[test]
-fn every_late_ast_stage_rejects_an_invalid_edit() {
-    for stage in ["Normalized", "Verified", "Allocated", "Provenanced"] {
+fn editable_stages_reject_invalid_references() {
+    for stage in ["Parsed", "Resolved", "Typed"] {
         let source = format!(
             r#"
 $({stage}) {{
@@ -294,10 +291,6 @@ node start [beginprogram][true] {{
         let (ok, log, _) = compile(&source);
         assert!(!ok, "{stage} accepted an invalid edit:\n{log}");
         assert!(
-            log.contains(&format!("after {stage} plugin edits")),
-            "{stage} did not identify the edited stage:\n{log}"
-        );
-        assert!(
             log.contains("undefined variable 'missing'"),
             "{stage} did not report the edited reference:\n{log}"
         );
@@ -305,68 +298,9 @@ node start [beginprogram][true] {{
 }
 
 #[test]
-fn every_late_ast_stage_preserves_a_valid_typed_edit() {
-    for stage in ["Normalized", "Verified", "Allocated", "Provenanced"] {
-        let source = format!(
-            r#"
-$({stage}) {{
-    Named$("value").ReplaceWith$(Quote$("defn value() -> Int {{ term 41; }}"));
-}};
-defn value() -> Int {{ term 0; }}
-node start [beginprogram][true] {{
-    when value() == 41 {{ endprogram 0; }}
-    endprogram 1;
-}}
-"#
-        );
-        let (ok, log, ir) = compile(&source);
-        assert!(ok, "{stage} rejected a valid edit:\n{log}");
-        let body = ir
-            .split_once("define i64 @value(")
-            .and_then(|(_, rest)| rest.split_once("\n}"))
-            .map(|(body, _)| body)
-            .unwrap_or_else(|| panic!("{stage} edit lost value() body:\n{ir}"));
-        assert!(
-            body.contains("add i64 0, 41") || body.contains("ret i64 41"),
-            "{stage} edit is missing from the emitted body:\n{body}"
-        );
-    }
-}
-
-#[test]
-fn late_edit_invalidates_a_previous_guard_proof() {
-    for stage in ["Normalized", "Verified", "Allocated", "Provenanced"] {
-        let source = format!(
-            r#"
-$({stage}) {{
-    Named$("LIMIT").ReplaceWith$(Quote$("const LIMIT: Int = 0;"));
-}};
-const LIMIT: Int = 1;
-defn checked() -> Int {{
-    when !(LIMIT == 1) {{ trap; }};
-    term 42;
-}}
-node start [beginprogram][true] {{ endprogram checked(); }}
-"#
-        );
-        let (ok, log, ir) = compile(&source);
-        assert!(ok, "{stage}: {log}");
-        let body = ir
-            .split_once("define i64 @checked(")
-            .and_then(|(_, rest)| rest.split_once("\n}"))
-            .map(|(body, _)| body)
-            .expect("checked function has an emitted body");
-        assert!(
-            body.contains("call void @llvm.trap()"),
-            "{stage} reused a stale guard proof:\n{body}"
-        );
-    }
-}
-
-#[test]
-fn late_edit_cannot_bypass_software_hold() {
+fn typed_edit_cannot_bypass_software_hold() {
     let source = r#"
-$(Provenanced) {
+$(Typed) {
     Named$("clear").ReplaceWith$(Quote$("defn clear() { indicator = false; }"));
 };
 let doorOpen: Bool = false;
@@ -380,16 +314,15 @@ node start [beginprogram][true] {
 }
 "#;
     let (ok, log, _) = compile(source);
-    assert!(!ok, "Provenanced edit bypassed a software hold:\n{log}");
-    assert!(log.contains("after Provenanced plugin edits"), "{log}");
-    assert!(log.contains("software hold assignments require"), "{log}");
+    assert!(!ok, "Typed edit bypassed a software hold:\n{log}");
+    assert!(log.contains("while its guard holds"), "{log}");
 }
 
 #[test]
-fn verified_edit_rechecks_body_contracts() {
+fn typed_edit_rechecks_body_contracts() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"
-$(Verified) {
+$(Typed) {
     Named$("value").ReplaceWith$(Quote$("defn value() [true][term == 42] -> Int { term 41; }"));
 };
 defn value() [true][term == 42] -> Int { term 42; }
@@ -399,19 +332,18 @@ node start [beginprogram][true] {
 }
 "#;
     let (ok, log, _) = compile_in(dir.path(), source, &["--verify-bodies"]);
-    assert!(!ok, "Verified edit bypassed body verification:\n{log}");
-    assert!(log.contains("after Verified plugin edits"), "{log}");
+    assert!(!ok, "Typed edit bypassed body verification:\n{log}");
     assert!(log.contains("contradicts the contract"), "{log}");
 }
 
 #[test]
-fn allocated_edit_recomputes_thread_plan() {
+fn typed_edit_recomputes_thread_plan() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"
 let shared: Int = 0;
 let left: Int = 0;
 let right: Int = 0;
-$(Allocated) {
+$(Typed) {
     Named$("a").ReplaceWith$(Quote$("async on thread 0 node a [left < 1][left == 1] { shared = shared + 1; term; }"));
     Named$("b").ReplaceWith$(Quote$("async on thread 1 node b [right < 1][right == 1] { shared = shared + 2; term; }"));
 };
@@ -419,19 +351,15 @@ async on thread 0 node a [left < 1][left == 1] { left = left + 1; term; };
 async on thread 1 node b [right < 1][right == 1] { right = right + 1; term; };
 "#;
     let (ok, log, _) = compile_in(dir.path(), source, &[]);
-    assert!(
-        !ok,
-        "Allocated edit bypassed the refreshed thread gate:\n{log}"
-    );
-    assert!(log.contains("after Allocated plugin edits"), "{log}");
+    assert!(!ok, "Typed edit bypassed the refreshed thread gate:\n{log}");
     assert!(log.contains("both touch 'shared'"), "{log}");
 }
 
 #[test]
-fn provenanced_edit_rechecks_pointer_lifetimes() {
+fn typed_edit_rechecks_pointer_lifetimes() {
     let source = r#"
 let pointer: Ptr<Int> = 0 as Ptr<Int>;
-$(Provenanced) {
+$(Typed) {
     Named$("start").ReplaceWith$(Quote$("node start [beginprogram][true] {
         let local: Int[2] = [0, 0];
         pointer = &local[0];
@@ -441,11 +369,7 @@ $(Provenanced) {
 node start [beginprogram][true] { endprogram 0; }
 "#;
     let (ok, log, _) = compile(source);
-    assert!(
-        !ok,
-        "Provenanced edit let a pointer to a local escape:\n{log}"
-    );
-    assert!(log.contains("after Provenanced plugin edits"), "{log}");
+    assert!(!ok, "Typed edit let a pointer to a local escape:\n{log}");
     assert!(log.contains("dangling pointer error"), "{log}");
 }
 
@@ -455,7 +379,7 @@ fn file_plugin_registration_obeys_read_permission_and_runs_at_the_later_stage() 
     let plugin = dir.path().join("later.bv");
     std::fs::write(
         &plugin,
-        r#"$(Normalized) { EmitInfo$("scheduled-plugin-ran"); };"#,
+        r#"$(Checked) { EmitInfo$("scheduled-plugin-ran"); };"#,
     )
     .unwrap();
     let path = serde_json::to_string(plugin.to_str().unwrap()).unwrap();
@@ -477,53 +401,6 @@ fn file_plugin_registration_obeys_read_permission_and_runs_at_the_later_stage() 
     );
 }
 
-const SOURCE: &str = r#"
-$(Typed) {
-    EmitInfo$("plugin-typed-ran");
-};
-
-$(Generated) {
-    Find$("x86_64-unknown-linux-gnu\"").InsertAfter$(" ; plugin-ran");
-};
-
-let done: Bool = false;
-node main [done == false][done == true] {
-    println!(1);
-    done = true;
-    term;
-};
-"#;
-
-#[test]
-fn ast_and_ir_stage_plugins_reach_emission() {
-    let (ok, log, ll) = compile(SOURCE);
-    assert!(ok, "build failed:\n{log}");
-    assert!(
-        log.contains("plugin-typed-ran"),
-        "live-AST stage ran:\n{log}"
-    );
-    assert!(
-        ll.contains("; plugin-ran"),
-        "IR stage mutated the emitted text:\n{ll}"
-    );
-}
-
-#[test]
-fn unsupported_ir_statement_is_a_loud_error() {
-    let src = r#"
-$(Generated) {
-    when true { Find$("target").Delete$(); };
-};
-let done: Bool = false;
-node main [done == false][done == true] { done = true; term; };
-"#;
-    let (ok, log, _) = compile(src);
-    assert!(!ok, "unsupported IR plugin statement must fail the build");
-    assert!(
-        log.contains("IR plugin: unsupported statement"),
-        "error names the IR-plugin surface:\n{log}"
-    );
-}
 fn ordered(log: &str, markers: &[&str]) {
     let mut from = 0;
     for marker in markers {
@@ -684,17 +561,6 @@ fn late_observers_reject_unsupported_operations() {
 }
 
 #[test]
-fn final_text_edits_reach_the_produced_module() {
-    let (ok, log, ir) = compile(&format!(
-        r#"{SOURCE}
-        $(Optimized) {{ Find$("; plugin-ran").ReplaceWith$("; final-edit"); }};
-        $(Produced) {{ EmitInfo$("output-ready"); }};"#
-    ));
-    assert!(ok && log.contains("output-ready"), "{log}");
-    assert!(ir.contains("; final-edit") && !ir.contains("; plugin-ran"));
-}
-
-#[test]
 fn registered_source_transform_runs_before_parsing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -755,4 +621,106 @@ fn priority_survives_formatting_and_rejects_overflow() {
     );
     let (ok, log) = run_check("$(Checked @ 4294967296) { }; endprogram 0;");
     assert!(!ok && log.contains("priority out of range"), "{log}");
+}
+
+#[test]
+fn retired_pass_names_are_diagnosed_instead_of_rescheduled() {
+    for name in [
+        "PreLex",
+        "Normalized",
+        "Verified",
+        "Allocated",
+        "Provenanced",
+        "Generated",
+        "Optimized",
+        "Linked",
+    ] {
+        let (ok, log) = run_check(&format!(
+            "$({name}) {{ EmitInfo$(\"obsolete-block-ran\"); }}; endprogram 0;"
+        ));
+        assert!(
+            !ok && log.contains(&format!("stage '{name}' was retired"))
+                && !log.contains("info: obsolete-block-ran"),
+            "{name}: {log}"
+        );
+    }
+}
+
+#[test]
+fn installed_legacy_plugin_cannot_disappear_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("lib")).unwrap();
+    std::fs::create_dir_all(root.join("plugins/generated")).unwrap();
+    let path = root.join("source.bv");
+    std::fs::write(&path, "endprogram 0;").unwrap();
+    for (folder, reason) in [
+        ("generated", "retired plugin directory"),
+        ("typed", "stage 'Generated' was retired"),
+    ] {
+        let folder = root.join("plugins").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let plugin = folder.join("example.bv");
+        std::fs::write(&plugin, "$(Generated) { };").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .arg("check")
+            .arg(&path)
+            .env("BRIEV_HOME", root)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && log.contains(reason), "{log}");
+        std::fs::remove_file(plugin).unwrap();
+    }
+}
+
+#[test]
+fn migrated_bridge_publishes_both_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("build")
+        .arg(repo.join("lib/glue/test_bridge.bv"))
+        .args(["--allow-write", "--llvm", "--out"])
+        .arg(dir.path())
+        .env("BRIEV_HOME", repo)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bridge = std::fs::read_to_string(dir.path().join("glue-out/bridge_pure.bv")).unwrap();
+    assert!(
+        bridge.contains("pybridge_add") && bridge.contains("pybridge_mul"),
+        "{bridge}"
+    );
+}
+
+#[test]
+fn checking_validates_persistent_output_without_granting_write_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("artifact");
+    let source = format!(
+        r#"
+        $(Typed) {{ FileWrite$("{}", "payload", true); EmitInfo$("evaluated-generator"); }};
+        endprogram 0;"#,
+        path.display()
+    );
+    let (ok, log) = run_check(&source);
+    assert!(ok && log.contains("evaluated-generator"), "{log}");
+    assert!(!path.exists());
+    let (ok, log) = run_check(&source.replace(r#""payload""#, r#"FileRead$("private")"#));
+    assert!(!ok && log.contains("DiskRead"), "{log}");
+    assert!(!path.exists());
+    let (ok, log, _) = compile(&source);
+    assert!(!ok && log.contains("DiskWrite"), "{log}");
+    assert!(!path.exists());
+    let (ok, log, _) = compile_in(dir.path(), &source, &["--allow-write"]);
+    assert!(ok, "{log}");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "payload");
+    let (ok, log) = run_check(&source.replace("\"payload\"", "Tag$(\"defn\")"));
+    assert!(!ok && log.contains("FileWrite$"), "{log}");
 }

@@ -10,7 +10,6 @@ pub mod compile_time;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod diff;
 pub mod eval;
-pub mod ir_eval;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lockfile;
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,6 +17,7 @@ pub mod memcheck;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pattern_live;
 pub mod selection;
+pub mod source_eval;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stage_target;
 pub mod text_ops;

@@ -51,7 +51,7 @@ $defn gen_c_header(exports: Selection, bridge_name: String) -> String {
     term code;
 };
 
-$(Normalized @ highest) {
+$(Typed @ highest) {
     let exports = Tag$("export");
     when exports.Count$() > 0 {
         let code = gen_c_header(exports, "briev_bridge");

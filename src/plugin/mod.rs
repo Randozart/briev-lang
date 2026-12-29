@@ -1,16 +1,8 @@
 // ── Plugin System — Stage-Based Architecture ────────────────────────────
 //
-// 2026-07-21: Expanded from 4 to 11 granular stages. The original hooks were
-// named for passes: PreLex, Parsed, Resolved, Typed, Normalized, Verified,
-// Allocated, Provenanced, Generated, Optimized, Linked. Each plugin declares
-// which stages it runs at via stages(). Plugins are sorted by priority
-// (lower = earlier) within each stage.
-//
-// 2026-12-29: SPEC §18.3 orders guarantees independently of compiler passes.
-// The native implementation interleaves its compatibility hooks here:
-//   Source(authored) → PreLex(source) → Parsed(ast) → Resolved(ast) → Typed(ast)
-//   → Normalized(ast) → Verified(ast) → Allocated(ast) → Provenanced(ast)
-//   → Checked → Realized → Generated(ir) → Optimized(ir) → Linked(bin) → Produced
+// 2026-12-29: SPEC §18.3 replaces the 2026-07-21 pass hooks.
+// Source → Parsed → Resolved → Typed → Checked → Realized → Produced.
+// Only the first four accept changes. Equal priorities preserve registration order.
 //
 // System plugins ship in plugins/{parsed,resolved,typed,...}/ directories.
 // User inline plugins are $(Stage) blocks parsed from source files.
@@ -47,14 +39,14 @@ use std::path::Path;
 use std::rc::Rc;
 
 /// 2026-07-23: In-memory virtual filesystem for macro-generated output.
-/// Files written to `virtual://` paths are stored here. Explicit persistent
-/// writes use the separate immediate disk path in the evaluator.
+/// Files written to `virtual://` paths are stored here. Persistent writes
+/// are staged separately for publication before Produced.
 pub type Vfs = HashMap<String, String>;
 
 /// A single compiler plugin.
 ///
 /// Each plugin declares which pipeline stages it participates in via
-/// `stages()`. The corresponding `on_source`/`on_ast`/`on_ir`/`on_bin`
+/// `stages()`. The corresponding `on_source` or `on_ast`
 /// method handles mutable targets. Implement `on_milestone` for read-only
 /// observations at Checked, Realized and Produced.
 pub trait Plugin: std::fmt::Debug {
@@ -66,10 +58,13 @@ pub trait Plugin: std::fmt::Debug {
 
     /// Observe a completed guarantee without access to mutable compiler state.
     fn on_milestone(&self, stage: StageKind) -> Result<(), String> {
-        Err(format!("plugin '{}' has no {stage:?} observer. Implement on_milestone or remove the registration", self.name()))
+        Err(format!(
+            "plugin '{}' has no {stage:?} observer. Implement on_milestone or remove the registration",
+            self.name()
+        ))
     }
 
-    /// Transform authored Source or preprocessed PreLex text.
+    /// Transform authored Source text.
     fn on_source(&self, _source: &mut String) -> Result<(), String> {
         Ok(())
     }
@@ -93,18 +88,6 @@ pub trait Plugin: std::fmt::Debug {
         universe: &mut TypeUniverse,
     ) -> Result<bool, String> {
         self.on_ast(program, universe).map(|()| true)
-    }
-
-    /// Transform the IR text after codegen.
-    /// Called for every stage where `stage.is_ir_stage()` is true.
-    fn on_ir(&self, _ir: &mut String) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// Transform the binary after linking. Runs at Linked stage only.
-    /// The callback receives the path to the compiled binary.
-    fn on_bin(&self, _bin_path: &std::path::Path) -> Result<(), String> {
-        Ok(())
     }
 
     /// 2026-07-21: Downcast support for StageBlockPlugin to access
@@ -169,6 +152,9 @@ pub struct PluginManager {
     /// have not yet been evaluated. Keyed by name, stores (expr, is_const).
     /// Evaluated in compile.rs after extraction, before stage block execution.
     pub pending_comptime: HashMap<String, (crate::ast::Expr, bool)>,
+    /// Check-only frontends validate persistent output arguments but never
+    /// enqueue or publish files. This grants no sandbox capabilities.
+    pub(crate) check_outputs_only: bool,
     /// 2026-12-01 (stage-validation plan S2): `FileWrite$(…, persist=true)`
     /// artifacts STAGED here instead of written immediately. The build only
     /// flushes them to disk at success — a failed build leaves no partial
@@ -200,6 +186,7 @@ impl PluginManager {
             fn_registry: HashMap::new(),
             comptime_vars: HashMap::new(),
             pending_comptime: HashMap::new(),
+            check_outputs_only: false,
             staged_artifacts: std::collections::BTreeMap::new(),
         }
     }
@@ -340,11 +327,6 @@ impl PluginManager {
         Ok(input)
     }
 
-    /// Run all active plugins' `on_source` at the given stage.
-    pub fn run_source(&mut self, stage: StageKind, source: &mut String) -> Result<(), String> {
-        self.dispatch(stage, |plugin| plugin.on_source(source))
-    }
-
     pub fn run_milestone(&mut self, stage: StageKind) -> Result<(), String> {
         self.dispatch(stage, |plugin| plugin.on_milestone(stage))
     }
@@ -370,7 +352,7 @@ impl PluginManager {
     }
 
     /// Run all active plugins' `on_ast` at the given stage.
-    /// Valid for all AST stages (Parsed through Provenanced).
+    /// Valid for all AST stages (Parsed through Typed).
     /// 2026-11-30: Own the scheduled callbacks independently of the
     /// registry while the evaluator borrows the manager. Stage$ edits
     /// reach the registry only after the stage succeeds.
@@ -382,16 +364,6 @@ impl PluginManager {
     ) -> Result<(), String> {
         self.run_ast_with_edits(stage, program, universe)
             .map(|_| ())
-    }
-
-    pub(crate) fn has_late_ast_plugins(&self) -> bool {
-        self.active_plugins(None).iter().any(|entry| {
-            entry
-                .plugin
-                .stages()
-                .iter()
-                .any(|stage| *stage > StageKind::Typed && stage.is_ast_stage())
-        })
     }
 
     pub(crate) fn record_program_edit(&mut self, changed: bool) {
@@ -411,6 +383,11 @@ impl PluginManager {
         program: &mut Vec<TopLevel>,
         universe: &mut TypeUniverse,
     ) -> Result<bool, String> {
+        if !stage.is_ast_stage() {
+            return Err(format!(
+                "$({stage:?}) cannot edit syntax. Use Parsed, Resolved or Typed"
+            ));
+        }
         let callbacks = self.callbacks(stage);
         self.pending_schedule = Some(ScheduleEdits::default());
         let result = callbacks.into_iter().try_for_each(|plugin| {
@@ -428,13 +405,7 @@ impl PluginManager {
                     self.record_program_edit(changed);
                     Ok(())
                 }
-                None => {
-                    plugin.on_ast(program, universe)?;
-                    // Native callbacks can mutate the AST or the universe.
-                    // Neither input has a structural revision counter.
-                    self.record_program_edit(stage > StageKind::Typed);
-                    Ok(())
-                }
+                None => plugin.on_ast(program, universe),
             }
         });
         let edits = self
@@ -451,17 +422,6 @@ impl PluginManager {
         let changed = edits.program_changed;
         self.apply_schedule_edits(edits);
         Ok(changed)
-    }
-
-    /// Run all active plugins' `on_ir` at the given stage.
-    /// Valid for Generated and Optimized.
-    pub fn run_ir(&self, stage: StageKind, ir: &mut String) -> Result<(), String> {
-        for entry in self.active_plugins(None) {
-            if entry.plugin.stages().contains(&stage) {
-                entry.plugin.on_ir(ir)?;
-            }
-        }
-        Ok(())
     }
 
     /// Flush staged `FileWrite$` artifacts to physical disk.
@@ -497,16 +457,6 @@ impl PluginManager {
         std::fs::write(path, content)
             .map_err(|e| format!("artifact publication: cannot write '{}': {}", path, e))?;
         println!("published {}", path);
-        Ok(())
-    }
-
-    /// Run all active plugins' `on_bin` at the Linked stage.
-    pub fn run_bin(&self, bin_path: &std::path::Path) -> Result<(), String> {
-        for entry in self.active_plugins(None) {
-            if entry.plugin.stages().contains(&StageKind::Linked) {
-                entry.plugin.on_bin(bin_path)?;
-            }
-        }
         Ok(())
     }
 
@@ -692,14 +642,14 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct LateMutator;
+    struct TypedMutator;
 
-    impl Plugin for LateMutator {
+    impl Plugin for TypedMutator {
         fn name(&self) -> &str {
-            "test:late-mutator"
+            "test:typed-mutator"
         }
         fn stages(&self) -> Vec<StageKind> {
-            vec![StageKind::Normalized]
+            vec![StageKind::Typed]
         }
         fn on_ast(
             &self,
@@ -714,14 +664,14 @@ mod tests {
     }
 
     #[test]
-    fn native_late_ast_mutation_is_reported() {
+    fn native_typed_ast_mutation_is_reported() {
         let mut mgr = PluginManager::new();
-        mgr.register(Box::new(LateMutator));
+        mgr.register(Box::new(TypedMutator));
         let (mut program, mut universe) = empty_state();
         assert!(
-            mgr.run_ast_with_edits(StageKind::Normalized, &mut program, &mut universe)
+            mgr.run_ast_with_edits(StageKind::Typed, &mut program, &mut universe)
                 .unwrap(),
-            "a native late-stage mutation must be reported for revalidation"
+            "a native Typed mutation must be reported for revalidation"
         );
         assert_eq!(program.len(), 1);
     }
@@ -734,9 +684,10 @@ mod tests {
             vec![StageKind::Parsed],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(mgr
-            .run_ast(StageKind::Parsed, &mut program, &mut universe)
-            .is_ok());
+        assert!(
+            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -747,31 +698,37 @@ mod tests {
             vec![StageKind::Typed],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(mgr
-            .run_ast(StageKind::Typed, &mut program, &mut universe)
-            .is_ok());
+        assert!(
+            mgr.run_ast(StageKind::Typed, &mut program, &mut universe)
+                .is_ok()
+        );
     }
 
     #[test]
-    fn test_generated_ir_continues() {
+    fn observers_cannot_request_a_mutable_program() {
         let mut mgr = PluginManager::new();
-        mgr.register(Box::new(TestPlugin::new(
-            "test:generated",
-            vec![StageKind::Generated],
-        )));
-        let mut ir = String::new();
-        assert!(mgr.run_ir(StageKind::Generated, &mut ir).is_ok());
+        let (mut items, mut universe) = empty_state();
+        for stage in [StageKind::Checked, StageKind::Realized, StageKind::Produced] {
+            assert!(
+                mgr.run_ast(stage, &mut items, &mut universe)
+                    .unwrap_err()
+                    .contains("cannot edit syntax")
+            );
+        }
     }
 
     #[test]
-    fn test_optimized_ir_continues() {
+    fn missing_observer_is_reported() {
         let mut mgr = PluginManager::new();
         mgr.register(Box::new(TestPlugin::new(
-            "test:optimized",
-            vec![StageKind::Optimized],
+            "observer",
+            vec![StageKind::Produced],
         )));
-        let mut ir = String::new();
-        assert!(mgr.run_ir(StageKind::Optimized, &mut ir).is_ok());
+        assert!(
+            mgr.run_milestone(StageKind::Produced)
+                .unwrap_err()
+                .contains("no Produced observer")
+        );
     }
 
     #[test]
@@ -788,9 +745,10 @@ mod tests {
         mgr = mgr.with_enabled_only(vec!["plugin:a".to_string()]);
 
         let (mut program, mut universe) = empty_state();
-        assert!(mgr
-            .run_ast(StageKind::Parsed, &mut program, &mut universe)
-            .is_ok());
+        assert!(
+            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
+                .is_ok()
+        );
 
         let names = mgr.enabled_names(None);
         assert_eq!(names.len(), 1);
@@ -823,13 +781,15 @@ mod tests {
             vec![StageKind::Typed],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(mgr
-            .run_ast(StageKind::Parsed, &mut program, &mut universe)
-            .is_ok());
+        assert!(
+            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
+                .is_ok()
+        );
         let (mut program2, mut universe2) = empty_state();
-        assert!(mgr
-            .run_ast(StageKind::Typed, &mut program2, &mut universe2)
-            .is_ok());
+        assert!(
+            mgr.run_ast(StageKind::Typed, &mut program2, &mut universe2)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -837,14 +797,15 @@ mod tests {
         let mut mgr = PluginManager::new();
         mgr.register(Box::new(TestPlugin::new(
             "test:dual",
-            vec![StageKind::Parsed, StageKind::Generated],
+            vec![StageKind::Parsed, StageKind::Typed],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(mgr
-            .run_ast(StageKind::Parsed, &mut program, &mut universe)
-            .is_ok());
-        let mut ir = String::new();
-        assert!(mgr.run_ir(StageKind::Generated, &mut ir).is_ok());
+        assert!(
+            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
+                .is_ok()
+        );
+        mgr.run_ast(StageKind::Typed, &mut program, &mut universe)
+            .unwrap();
     }
 
     fn register_block(mgr: &mut PluginManager, name: &str, source: &str) {

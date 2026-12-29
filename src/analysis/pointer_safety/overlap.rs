@@ -14,7 +14,7 @@ use crate::hir::expr::{HirExpr, HirExprKind as E, HirLiteral};
 use crate::hir::ids::NodeId;
 use crate::hir::pattern::{HirPattern, HirPatternKind};
 use crate::hir::stmt::{HirStmt, HirStmtKind as S};
-use crate::hir::{fact_layer, walk, HirValueKey as Key};
+use crate::hir::{HirValueKey as Key, fact_layer, walk};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type Bindings = BTreeMap<NodeId, Key>;
@@ -407,8 +407,14 @@ impl Analysis<'_> {
                     || (!seen.is_empty() && matches!(r, Root::Unknown))
             }) {
                 return Some(TypeError::InvalidOperation {
-                    operation: format!("call to '{}' passes multiple mutable pointers into '{}' that overlap or may overlap",callee,self.label(root)),
-                    type_name: "the callee writes both parameters; pass disjoint regions or one pointer".into(),
+                    operation: format!(
+                        "call to '{}' passes multiple mutable pointers into '{}' that overlap or may overlap",
+                        callee,
+                        self.label(root)
+                    ),
+                    type_name:
+                        "the callee writes both parameters; pass disjoint regions or one pointer"
+                            .into(),
                 });
             }
             seen.extend(roots.into_keys());
@@ -422,12 +428,12 @@ fn writes_overlap(a: &BTreeSet<Offset>, b: &BTreeSet<Offset>) -> bool {
 }
 
 pub(super) fn check(
-    params: &[(String, Type)],
-    body: &[HirStmt],
+    callable: &crate::hir::HirCallable,
     uses: &Bindings,
     globals: &HashMap<String, Option<Type>>,
     resources: &ResourceMap,
 ) -> Vec<TypeError> {
+    let body = &callable.body.statements;
     let mut analysis = Analysis {
         uses,
         globals,
@@ -436,8 +442,9 @@ pub(super) fn check(
         writes: BTreeMap::new(),
         changed: false,
     };
-    for (index, (name, ty)) in params.iter().enumerate() {
-        let key = fact_layer::body_parameter(index);
+    for (index, param) in callable.params.iter().enumerate() {
+        let (name, ty) = (&param.name, &param.ty);
+        let key = fact_layer::body_parameter(callable, index);
         analysis.names.insert(key.clone(), name.clone());
         if is_pointer_type(ty) {
             analysis.aliases.insert(

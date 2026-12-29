@@ -8,7 +8,7 @@ use briev_compiler::analysis::thread_plan::run_thread_gate;
 use briev_compiler::ast::{Expr, TopLevel, Type};
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::config_tuning::{
-    install_thread_local_contract_gate_policy, ContractGatePolicy,
+    ContractGatePolicy, install_thread_local_contract_gate_policy,
 };
 use briev_compiler::interpreter::Interpreter;
 use briev_compiler::lexer::tokenize;
@@ -1069,7 +1069,9 @@ defn probe(n: Int) -> Int {
             .unwrap();
         assert_eq!(result.as_i64(), Some(37));
     }
-    let run = format!("{source}\nnode start [beginprogram][true] {{ Print#(probe(0)); Print#(\" \"); Print#(probe(1)); endprogram; }}");
+    let run = format!(
+        "{source}\nnode start [beginprogram][true] {{ Print#(probe(0)); Print#(\" \"); Print#(probe(1)); endprogram; }}"
+    );
     for mode in ["0", "1"] {
         assert_eq!(
             build_native_output(&run, "shadow_writes", Some(mode)),
@@ -1115,4 +1117,54 @@ fn forwarding_and_address_roundtrips_preserve_possible_overlap() {
         let message = type_error(&source);
         assert!(message.contains("overlap"), "{message}");
     }
+}
+
+#[test]
+fn return_carrier_summaries_do_not_depend_on_declaration_order() {
+    let ptr = "defn project(p: Ptr<Int>) -> Ptr<Int> { term p; }";
+    let scalar = "defn project() -> Int { term 42; }";
+    let leak = "defn leak() -> Ptr<Int> { let local: Int[2] = [1,2]; term project(&local[0]); }";
+    for declarations in [format!("{ptr}\n{scalar}"), format!("{scalar}\n{ptr}")] {
+        let items = parse_items(&format!("{declarations}\n{leak}"));
+        let errors = briev_compiler::analysis::pointer_safety::check(&items);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.to_string().contains("dangling pointer error")),
+            "{declarations}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn scalar_annotation_cannot_hide_a_local_address_behind_another_arity() {
+    let source = "defn project(p: Ptr<Int>) -> Ptr<Int> { term p; }
+        defn project() -> Int { term 42; }
+        defn leak() -> Int { let local: Int[2] = [1,2]; term project(&local[0]); }";
+    assert!(type_error(source).contains("dangling pointer error"));
+}
+
+#[test]
+fn scalar_return_with_distinct_arity_does_not_inherit_address_taint() {
+    let items = parse_items(
+        "defn project(p: Ptr<Int>) -> Int { term 42; }
+        defn project(p: Ptr<Int>, n: Int) -> Ptr<Int> { term p; }
+        defn safe() -> Int { let local: Int[2] = [1,2]; term project(&local[0]); }",
+    );
+    let errors = briev_compiler::analysis::pointer_safety::check(&items);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn exported_callable_cannot_return_a_local_address() {
+    let items = parse_items(
+        "export defn leak() -> Ptr<Int> { let local: Int[2] = [1,2]; term &local[0]; }",
+    );
+    let errors = briev_compiler::analysis::pointer_safety::check(&items);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.to_string().contains("dangling pointer error")),
+        "{errors:?}"
+    );
 }

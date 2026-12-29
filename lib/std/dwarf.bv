@@ -8,7 +8,7 @@
 // Usage:
 //   import "std/dwarf";
 //
-//   $(Normalized @ highest) {
+//   $(Typed @ highest) {
 //       let layout = probe_struct_layout("/tmp/my_header.h", "MyStruct",
 //           "x:double", "y:double", "label:int64_t");
 //       InjectTypeLayout$("MyStruct", layout);

@@ -49,7 +49,7 @@ $defn gen_node_bridge(exports: Selection, bridge_name: String, so_path: String) 
     term code;
 };
 
-$(Normalized @ highest) {
+$(Typed @ highest) {
     let exports = Tag$("export");
     when exports.Count$() > 0 {
         let code = gen_node_bridge(exports, "briev_bridge", "./export_add.so");

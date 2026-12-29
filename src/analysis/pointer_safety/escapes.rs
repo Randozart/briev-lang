@@ -7,25 +7,25 @@
 //! across writes until path-specific proofs cover all continuing edges.
 
 use super::{
-    call_may_carry_pointer, dangling_return_error, dangling_state_error, escaped_param_error,
-    is_pointer_type, Taint,
+    Taint, call_may_carry_pointer, dangling_return_error, dangling_state_error,
+    escaped_param_error, is_pointer_type,
 };
-use crate::ast::Type;
 use crate::errors::TypeError;
+use crate::hir::HirCallable;
 use crate::hir::expr::{HirExpr, HirExprKind as E};
 use crate::hir::ids::NodeId;
 use crate::hir::pattern::{HirPattern, HirPatternKind};
 use crate::hir::stmt::{HirStmt, HirStmtKind as S};
-use crate::hir::{fact_layer, walk, HirValueKey as Key};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::hir::{HirValueKey as Key, fact_layer, walk};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn check(
-    params: &[(String, Type)],
-    body: &[HirStmt],
+    callable: &HirCallable,
     uses: &BTreeMap<NodeId, Key>,
-    carriers: &HashMap<String, bool>,
+    carriers: &super::Carriers<'_>,
 ) -> Vec<TypeError> {
-    let pointer_bindings = pointer_bindings(params, body, uses);
+    let body = &callable.body.statements;
+    let pointer_bindings = pointer_bindings(callable, uses);
     let mut origins = Origins {
         uses,
         pointer_bindings,
@@ -33,14 +33,15 @@ pub(super) fn check(
         carriers,
         changed: false,
     };
-    for (index, _) in params
+    for (index, _) in callable
+        .params
         .iter()
         .enumerate()
-        .filter(|(_, (_, ty))| is_pointer_type(ty))
+        .filter(|(_, param)| is_pointer_type(&param.ty))
     {
         origins
             .values
-            .entry(fact_layer::body_parameter(index))
+            .entry(fact_layer::body_parameter(callable, index))
             .or_default()
             .params
             .insert(index);
@@ -55,7 +56,7 @@ pub(super) fn check(
     }
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
-    let closed = std::cell::LazyCell::new(|| fact_layer::closed_scalar_borrows(params, body));
+    let closed = std::cell::LazyCell::new(|| fact_layer::closed_scalar_borrows(callable));
     origins.diagnose(body, Some(&|| *closed), &mut seen, &mut errors);
     walk::walk_body(body, &mut |expr| {
         if let E::Block(block) = &expr.kind {
@@ -72,7 +73,7 @@ struct Origins<'a> {
     /// storage. Unknown binding shapes keep the conservative local origin.
     pointer_bindings: BTreeSet<Key>,
     values: BTreeMap<Key, Taint>,
-    carriers: &'a HashMap<String, bool>,
+    carriers: &'a super::Carriers<'a>,
     changed: bool,
 }
 
@@ -112,16 +113,14 @@ fn pointer_value(expr: &HirExpr, uses: &BTreeMap<NodeId, Key>, pointers: &BTreeS
 /// Classify only declarations that definitely carry a pointer/slice value.
 /// Unknown shapes intentionally fall back to treating an address as local
 /// binding storage, never weakening an escape diagnostic.
-fn pointer_bindings(
-    params: &[(String, Type)],
-    body: &[HirStmt],
-    uses: &BTreeMap<NodeId, Key>,
-) -> BTreeSet<Key> {
-    let mut pointers: BTreeSet<Key> = params
+fn pointer_bindings(callable: &HirCallable, uses: &BTreeMap<NodeId, Key>) -> BTreeSet<Key> {
+    let body = &callable.body.statements;
+    let mut pointers: BTreeSet<Key> = callable
+        .params
         .iter()
         .enumerate()
-        .filter(|(_, (_, ty))| is_pointer_type(ty))
-        .map(|(index, _)| fact_layer::body_parameter(index))
+        .filter(|(_, param)| is_pointer_type(&param.ty))
+        .map(|(index, _)| fact_layer::body_parameter(callable, index))
         .collect();
     loop {
         let mut changed = scan_statement_lets(body, uses, &mut pointers);
@@ -285,15 +284,14 @@ impl Origins<'_> {
                 self.combine(items.iter())
             }
             E::StructLiteral { fields, .. } => self.combine(fields.iter().map(|(_, value)| value)),
-            E::Call { callee, args, .. } if call_may_carry_pointer(callee, self.carriers) => {
+            E::Call { callee, args, .. }
+                if call_may_carry_pointer(callee, args.len(), self.carriers) =>
+            {
                 self.combine(args.iter())
             }
-            E::MethodCall {
-                receiver,
-                name,
-                args,
-                ..
-            } if call_may_carry_pointer(name, self.carriers) => {
+            E::MethodCall { receiver, args, .. } => {
+                // Method dispatch has a receiver. A same-named free function
+                // cannot establish that its result is scalar.
                 self.combine(std::iter::once(receiver.as_ref()).chain(args))
             }
             _ => Taint::default(),
@@ -431,22 +429,17 @@ impl Origins<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Statement, TopLevel};
-
-    fn parse_body(src: &str) -> (Vec<(String, Type)>, Vec<Statement>) {
+    fn parse_body(src: &str) -> HirCallable {
         let tokens = crate::lexer::tokenize(src).expect("tokenize");
         let items = crate::parser::Parser::new(tokens, src)
             .parse_program()
             .expect("parse");
-        let TopLevel::Definition(definition) = &items[0] else {
-            panic!("expected one definition");
-        };
-        (definition.parameters.clone(), definition.body.clone())
+        crate::hir::lower_program(&items).callables.remove(0)
     }
 
     #[test]
     fn same_immutable_body_resolves_sibling_r_declarations_distinctly() {
-        let (params, body) = parse_body(
+        let callable = parse_body(
             r#"
 defn probe(n: Int) -> Int {
     let r: Int = 1;
@@ -456,10 +449,10 @@ defn probe(n: Int) -> Int {
 };
 "#,
         );
-        let body = crate::hir::lower_body_statements(&body);
-        let uses = fact_layer::body_bindings(&params, &body);
+        let body = &callable.body.statements;
+        let uses = fact_layer::body_bindings(&callable);
         let mut keys = Vec::new();
-        walk::walk_body(&body, &mut |expr| {
+        walk::walk_body(body, &mut |expr| {
             if matches!(&expr.kind, E::Identifier(name) if name == "r") {
                 keys.push(
                     uses.get(&expr.id)

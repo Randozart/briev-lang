@@ -1,8 +1,6 @@
 // ── Plugin Loader — Stage Block Plugin & System Discovery ───────────
 //
-// 2026-07-21: Stage directories updated from {front,mid,post,back} to
-// {parsed,resolved,typed,normalized,verified,allocated,provenanced,generated,
-// optimized,linked} as part of the granular pipeline expansion.
+// 2026-12-29: the portable directory list replaces pass-specific hooks.
 // 2026-07-15: Phase 2 — Provides StageBlockPlugin (wraps $(Stage) blocks
 // into Plugin trait) and discover_system_plugins() which scans
 // plugins/{stage}/ directories for .bv files and extracts their $(Stage) blocks.
@@ -27,7 +25,7 @@ use std::path::Path;
 /// The plugin runs at the stage specified by the block. Its body is a
 /// sequence of statements that may call compiler-known $ intrinsics
 /// (e.g., InsertRegistryImport$). The $ intrinsics are evaluated when
-/// the plugin's on_ast / on_ir method is called.
+/// the plugin's on_ast / on_milestone method is called.
 ///
 /// 2026-07-15: Phase 2 — StageBlockPlugin wraps parsed AST blocks.
 /// Phase 3 will implement the $ intrinsic dispatch.
@@ -39,21 +37,7 @@ pub use super::stage_block::StageBlockPlugin;
 /// Shared by discovery and macro lockfiles so a new stage cannot be missed
 /// by one of them. The block itself selects its callback.
 pub(crate) const STAGE_DIRS: &[&str] = &[
-    "source",
-    "prelex",
-    "parsed",
-    "resolved",
-    "typed",
-    "normalized",
-    "verified",
-    "allocated",
-    "provenanced",
-    "checked",
-    "realized",
-    "generated",
-    "optimized",
-    "linked",
-    "produced",
+    "source", "parsed", "resolved", "typed", "checked", "realized", "produced",
 ];
 
 /// Discover system plugins from the compiler's plugins/ directory.
@@ -84,75 +68,11 @@ pub fn discover_system_plugins(mgr: &mut PluginManager) -> Result<(), String> {
             root.join("plugins").display()
         ));
     };
+    reject_retired_directories(&base)?;
     let mut registered = 0usize;
     for dir_name in STAGE_DIRS {
-        let dir = base.join(dir_name);
-        if !dir.is_dir() {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("bv") {
-                continue;
-            }
-            let source = match std::fs::read_to_string(&path) {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-
-            // Parse the file to extract $(Stage) blocks.
-            // We create a temporary parse context — if parsing fails,
-            // skip the file with a warning.
-            let tokens = match crate::lexer::tokenize(&source) {
-                Ok(t) => t,
-                Err(_) => {
-                    eprintln!(
-                        "warning: system plugin '{}' failed to tokenize, skipping",
-                        path.display()
-                    );
-                    continue;
-                }
-            };
-            let mut parser = Parser::new(tokens, &source);
-            let items = match parser.parse_program() {
-                Ok(items) => items,
-                Err(e) => {
-                    eprintln!(
-                        "warning: system plugin '{}' parse error: {}, skipping",
-                        path.display(),
-                        e
-                    );
-                    continue;
-                }
-            };
-
-            // Extract StageBlock top-levels and register each.
-            let file_stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-            let mut block_idx = 0u32;
-            for item in &items {
-                if let TopLevel::StageBlock(block) = item {
-                    // Plugin name is the filestem (e.g. "prelude", "prelude-hw").
-                    // Multi-block files get suffixes ("prelude-1", etc).
-                    let plugin_name = if block_idx == 0 {
-                        file_stem.clone()
-                    } else {
-                        format!("{}-{}", file_stem, block_idx)
-                    };
-                    let plugin = StageBlockPlugin::new(plugin_name, block.clone());
-                    mgr.register_with_priority(Box::new(plugin), block.priority);
-                    block_idx += 1;
-                    registered += 1;
-                }
-            }
+        for path in plugin_files(&base.join(dir_name))? {
+            registered += register_file(mgr, &path)?;
         }
     }
     if registered == 0 {
@@ -161,6 +81,84 @@ pub fn discover_system_plugins(mgr: &mut PluginManager) -> Result<(), String> {
              is missing, so type-checking would silently degrade.",
             base.display()
         ));
+    }
+    Ok(())
+}
+
+fn plugin_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(format!(
+                "cannot read plugin directory '{}': {e}",
+                dir.display()
+            ));
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("cannot read entry in '{}': {e}", dir.display()))?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "bv") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// A malformed registration can remove a required check. Stop discovery
+/// and surface the parser's migration advice.
+fn register_file(mgr: &mut PluginManager, path: &Path) -> Result<usize, String> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read plugin '{}': {e}", path.display()))?;
+    let tokens = crate::lexer::tokenize(&source)
+        .map_err(|error| format!("cannot tokenize plugin '{}': {error:?}", path.display()))?;
+    let items = Parser::new(tokens, &source)
+        .parse_program()
+        .map_err(|error| format!("cannot parse plugin '{}': {error}", path.display()))?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("use a UTF-8 plugin filename for '{}'", path.display()))?;
+    let mut count = 0;
+    for item in items {
+        let TopLevel::StageBlock(block) = item else {
+            continue;
+        };
+        let name = if count == 0 {
+            stem.to_owned()
+        } else {
+            format!("{stem}-{count}")
+        };
+        let priority = block.priority;
+        mgr.register_with_priority(Box::new(StageBlockPlugin::new(name, block)), priority);
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// A stale installation must not silently lose a required transform.
+fn reject_retired_directories(base: &Path) -> Result<(), String> {
+    for name in [
+        "prelex",
+        "normalized",
+        "verified",
+        "allocated",
+        "provenanced",
+        "generated",
+        "optimized",
+        "linked",
+    ] {
+        let dir = base.join(name);
+        if !plugin_files(&dir)?.is_empty() {
+            return Err(format!(
+                "retired plugin directory '{}'. Move text transforms to source, program edits to parsed, resolved or typed, and diagnostics to checked, realized or produced",
+                dir.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -291,12 +289,7 @@ impl Plugin for ValidationPlugin {
     }
 
     fn stages(&self) -> Vec<StageKind> {
-        vec![
-            StageKind::Parsed,
-            StageKind::Typed,
-            StageKind::Generated,
-            StageKind::Optimized,
-        ]
+        vec![StageKind::Parsed, StageKind::Typed]
     }
 }
 
@@ -341,16 +334,15 @@ mod tests {
     }
 
     #[test]
-    fn test_stage_block_plugin_on_ir_ok() {
+    fn test_stage_block_plugin_observer() {
         let block = StageBlock {
-            stage: StageKind::Generated,
+            stage: StageKind::Produced,
             priority: 0,
             body: vec![],
             span: None,
         };
         let plugin = StageBlockPlugin::new("test:postblock".to_string(), block);
-        let mut ir = "define i32 @main() { ret i32 0 }".to_string();
-        assert!(plugin.on_ir(&mut ir).is_ok());
+        plugin.on_milestone(StageKind::Produced).unwrap();
     }
 
     #[test]

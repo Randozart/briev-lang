@@ -729,41 +729,21 @@ pub struct StageBlock {
 /// Pipeline stages at which compile-time plugins can run.
 /// 2026-07-21: Expanded from 4 to 11 granular stages.
 /// 2026-12-29: Ord represents callback order, independent of pass boundaries.
-/// Portable milestones (SPEC §18.3) coexist with these compatibility targets:
-///   PreLex        — Source$ (source text, mutable)
-///   Parsed–Provenanced — AST (implicit, tree operations)
-///   Generated–Optimized — Ir$ (text operations)
-///   Linked        — Bin$ (binary path operations)
+/// Only the seven language guarantees in SPEC §18.3 are schedulable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StageKind {
     /// Authored input before preprocessing.
     Source,
-    /// Raw source text before lexing. Default: Source$.
-    PreLex,
     /// Freshly parsed AST, imports not resolved. Default: AST.
     Parsed,
     /// All imports resolved and merged. Default: AST.
     Resolved,
     /// Type checking complete. Full TypeUniverse. Default: AST.
     Typed,
-    /// Backend normalization applied. Default: AST.
-    Normalized,
-    /// Protocol round-trip verification done. Default: AST.
-    Verified,
-    /// Allocation strategies assigned. Default: AST.
-    Allocated,
-    /// Pointer provenance validated. Default: AST.
-    Provenanced,
     /// Required checks succeeded for this revision and policy.
     Checked,
     /// Target implementation decisions are available.
     Realized,
-    /// Backend IR generated (.ll, .mlir, .ts). Default: Ir$.
-    Generated,
-    /// Backend optimizations applied. Default: Ir$.
-    Optimized,
-    /// Final binary linked. Default: Bin$.
-    Linked,
     /// The requested artifact was successfully produced.
     Produced,
 }
@@ -773,19 +753,8 @@ impl StageKind {
     pub fn is_ast_stage(&self) -> bool {
         matches!(
             self,
-            StageKind::Parsed
-                | StageKind::Resolved
-                | StageKind::Typed
-                | StageKind::Normalized
-                | StageKind::Verified
-                | StageKind::Allocated
-                | StageKind::Provenanced
+            StageKind::Parsed | StageKind::Resolved | StageKind::Typed
         )
-    }
-
-    /// True if this stage operates on IR text.
-    pub fn is_ir_stage(&self) -> bool {
-        matches!(self, StageKind::Generated | StageKind::Optimized)
     }
 }
 

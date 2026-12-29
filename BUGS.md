@@ -1,3 +1,21 @@
+## 2026-12-29 — Checking a bridge requested write access
+
+Moving bridge generators to Typed caused three conformance sources to
+fail with `DiskWrite` during check. The frontend now separates evaluating
+an output from publishing it. The [regression](tests/plugin_pipeline.rs)
+checks argument errors, nested read permissions and publication with
+and without explicit permission.
+
+## 2026-12-29 — A scalar declaration hid an address return
+
+A pointer-returning unary declaration followed by a same-named nullary
+scalar declaration lost its return taint. The [regression](tests/pointer_slice_mutation.rs)
+passed ordinary check when the caller declared an integer result. A pointer
+annotation separately triggered a type mismatch. The pre-guard checker
+now considers arity and retains all compatible origins. Export wrappers
+also participate. Selection of exact overloads across the entire compiler
+remains on the [roadmap](docs/ROADMAP.md#next-batch).
+
 ## 2026-12-29 — Plugin effects and emitted artifacts
 
 The [portable stage probes](tests/plugin_pipeline.rs) cover source-order

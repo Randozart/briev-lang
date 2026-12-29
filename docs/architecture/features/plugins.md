@@ -6,11 +6,20 @@ change from AST to HIR, a different backend, or a cached check can change
 how that guarantee is established. The order a plugin observes stays fixed.
 
 The 2026-07-21 redesign replaced Front/Mid/Post/Back and the
-`Collect$`/`MatchIR$` round trip with eleven hooks. Three also serve as portable
-milestones. The remaining eight are compatibility hooks. BEAST snapshots
-describe implementation work and have their own schedule.
+`Collect$`/`MatchIR$` round trip. The pass-specific hooks from that design
+are now retired. BEAST snapshots keep an independent schedule.
 
 ---
+
+## Generator outputs
+
+The frontend tells the plugin manager whether the invocation can publish
+files. A check runs generators through Typed and evaluates persistent
+output arguments in the caller’s sandbox. Physical outputs never enter
+the publication queue. A nested read still needs read permission and
+a virtual write still needs write permission. Use `build --allow-write`
+to publish physical outputs. Keep that decision independent of stage
+selection so checking and building inspect the same edits.
 
 ## How Plugins Work
 
@@ -57,7 +66,7 @@ Tag$("import") .First$() .Before$() .Insert$(Import$("std/x.bv"))
 ## Pipeline Stages
 
 **Portable order** is Source → Parsed → Resolved → Typed → Checked → Realized → Produced.
-The table interleaves native compatibility hooks in dispatch order.
+The table lists every schedulable milestone.
 The loader scans files in filename order within each directory. The block
 names its milestone. Its filename stem selects it in the extension configuration
 or with `build --enable-plugin`. Additional blocks in a file use numbered
@@ -72,24 +81,16 @@ $(Source) { Source$.Find$("INVALID_INPUT").ReplaceWith$("endprogram 0;"); };
 ```
 
 Text selections hold byte ranges. Repeat `Find$` after any write. Empty search
-strings are rejected. PreLex receives the preprocessed Briev buffer separately.
+strings are rejected.
 
 | Stage | Plugin directory | Data | What's available |
 |-------|-----------------|------|------------------|
 | `$(Source)` | `plugins/source/` | Text | Authored input before preprocessing |
-| `$(PreLex)` | `plugins/prelex/` | Source text (`Source$`) | Preprocessed Briev before lexing |
 | `$(Parsed)` | `plugins/parsed/` | AST (implicit) | Freshly parsed AST, no imports resolved |
 | `$(Resolved)` | `plugins/resolved/` | AST | All imports resolved and merged |
 | `$(Typed)` | `plugins/typed/` | AST | Full type universe available |
-| `$(Normalized)` | `plugins/normalized/` | AST | Backend type annotations attached |
-| `$(Verified)` | `plugins/verified/` | AST | Protocol round-trip verified |
-| `$(Allocated)` | `plugins/allocated/` | AST | Allocation strategies assigned |
-| `$(Provenanced)` | `plugins/provenanced/` | AST | Pointer provenance validated |
 | `$(Checked)` | `plugins/checked/` | Diagnostics | Required checks succeeded under the active policy |
 | `$(Realized)` | `plugins/realized/` | Diagnostics | Target decisions established |
-| `$(Generated)` | `plugins/generated/` | IR text (`Ir$`, live) | Emitted backend IR; `Find$`/`ReplaceWith$`/`InsertBefore$`/`InsertAfter$`/`Delete$`/queries operate on the text |
-| `$(Optimized)` | `plugins/optimized/` | IR text (`Ir$`) | Final text before writing, independent of external optimization |
-| `$(Linked)` | `plugins/linked/` | Binary path (`Bin$`) | Compiled binary |
 | `$(Produced)` | `plugins/produced/` | Diagnostics | Requested artifact available, including IR-only builds |
 
 The three diagnostic milestones accept one string literal per `EmitInfo$`,
@@ -101,16 +102,10 @@ fails the build and can leave the outputs in place. A captured module can
 supply an in-memory artifact. Observer callbacks have no mutable target.
 
 
-A late AST-stage plugin (`Normalized`, `Verified`, `Allocated`, `Provenanced`)
-can edit the live program. An edit triggers type checking and target
-normalization on a rebuilt type universe. Build repeats the semantic checks
-the program has already passed, including body verification when enabled.
-It refreshes allocation, thread and provenance facts before they are used.
-When a late AST callback is scheduled, guard elimination waits for the final
-editable revision so an earlier proof cannot erase a branch that an edit
-makes reachable. Programs with software `hold` assignments must make
-program edits at `Typed` or earlier, where the compiler can rederive the
-maintained writes.
+Typed is the final editable milestone. An edit invalidates the first check,
+including any software hold assignments and guard proofs. The frontend
+derives them again before guard elimination. Verification, allocation and
+provenance checks consume this revision without another plugin edit.
 
 ### Stage Priority
 
@@ -119,7 +114,7 @@ The `@` syntax sets execution priority (lower number = earlier):
 ```briev
 $(Parsed @ highest) { ... }     // maps to priority 1000
 $(Typed @ 100) { ... }          // explicit priority
-$(Verified @ lowest) { ... }    // maps to priority 0
+$(Checked @ lowest) { ... }    // maps to priority 0
 ```
 
 Numeric priorities run in ascending order, with registration order breaking
@@ -129,38 +124,18 @@ mean 0, 250, 500, 750 and 1000 respectively.
 
 ---
 
-## The Four Targets
+## Plugin targets
 
-Navigation operations target one of four data surfaces:
+| Target | Operations | Availability |
+|---|---|---|
+| `Source$` | Literal text selection and editing | Registered Source |
+| Program | Tree navigation and edits | Parsed, Resolved, Typed |
+| `Stage$` | Forward registration and removal | Tree callbacks |
+| Diagnostics | Literal diagnostic calls | Checked, Realized, Produced |
 
-| Target | Type | Operation style | Valid stages |
-|--------|------|----------------|--------------|
-| `Source$` | Source text | Text selections and edits with `Find$` | Registered Source and PreLex |
-| AST (implicit) | `Vec<TopLevel>` | Tree ops: `Tag$`, `Named$`, `foreach`, `Insert$`, `Delete$` | Parsed – Provenanced |
-| `Ir$` | IR text | Text ops: `Find$`, `ReplaceWith$`, `InsertBefore$`, `Text$()` | Generated, Optimized |
-| `Bin$` | Binary path | External: `Run$("command {{path}}")`, `Path$()`, `Size$()`, `ReadBytes$()` | Linked |
-| `Stage$` | Plugin registry | `Insert$(block)`, `Insert$(path)`, `Remove$(name)`, `List$()` | All (forward-only) |
-
-The default target at each stage is shown in the table above.  You can always
-override by prefixing with `Source$.`, `Ir$.`, or `Bin$.`:
-
-```briev
-$(Parsed) {
-    // Default: AST
-    Tag$("import").First$().Before$().Insert$(Import$("std/x.bv"));
-    // Explicit: source text (read-only at this stage)
-    Source$.Find$("#define").Count$();
-};
-
-$(Generated) {
-    // Default: Ir$
-    Find$("target triple").ReplaceWith$("target triple = \"riscv64\"");
-    // Still can access source for cross-referencing
-    Source$.Find$("// METADATA").Count$();
-};
-```
-
----
+A registered source plugin runs before preprocessing. Program edits must
+respect the type surface frozen after Resolved. A diagnostic observer has
+no access to mutable program state, backend text or a linked binary.
 
 ## Core Intrinsic Reference
 
@@ -175,11 +150,11 @@ $(Generated) {
 | `WithKey$(key)` | Selection | Nodes having metadata key `key` |
 | `WithAttr$(key, val)` | Selection | Nodes with metadata `key` = `val` |
 
-### Text Selectors (Source$, Ir$ target)
+### Text Selectors (Source$ target)
 
 | Intrinsic | Returns | Description |
 |-----------|---------|-------------|
-| `Find$(pattern)` | TextSelection | Lines/regions matching regex pattern |
+| `Find$(pattern)` | TextSelection | Non-overlapping literal matches |
 
 ### Selector Combinators
 
@@ -226,9 +201,8 @@ $(Generated) {
 | `.Set$(key, val)` | Tree only | Set metadata |
 | `.Wrap$(tag)` | Tree only | Enclose in container |
 | `.Rename$(name)` | Tree only | Rename identifier |
-| `.Prepend$(text)` | Text only | Prepend to entire buffer |
-| `.Append$(text)` | Text only | Append to entire buffer |
-| `.Run$(cmd)` | Binary only | Run external command with `{{path}}` |
+| `.InsertBefore$(text)` | Text | Insert before each match |
+| `.InsertAfter$(text)` | Text | Insert after each match |
 
 ### Introspection
 
@@ -293,19 +267,11 @@ plugins/
   parsed/
     prelude.bv        # Injects stdlib imports
     prelude-hw.bv     # Silicon prelude slot for .sbv (insert dropped — gap E9)
-  verified/
-    README.md         # Verified-stage plugin directory
+  typed/
+    exports.bv        # Example export generator
 ```
 
-Extension-specific plugin selection is configured in `config/targets.toml`:
-
-```toml
-[".bv"]
-plugins = ["prelude"]
-
-[".sbv"]
-plugins = ["prelude-hw"]
-```
+Extension-specific plugin selection is configured in `config/targets.dbvl`.
 
 Plugins listed in the extension's `plugins` array are active for that extension.
 Plugins not listed are skipped.
@@ -392,22 +358,10 @@ $(Parsed) {
 };
 ```
 
-### IR text modification
+### Observing successful output
 
 ```briev
-$(Generated) {
-    Find$("target triple = \"x86_64\"")
-        .ReplaceWith$("target triple = \"arm64\"");
-    Prepend$("; Optimized by Briev plugin\n");
-};
-```
-
-### Post-link binary stripping
-
-```briev
-$(Linked) {
-    Bin$.Run$("strip --strip-unnecessary {{path}}");
-};
+$(Produced) { EmitInfo$("output ready"); };
 ```
 
 ### Conditional plugin injection
@@ -565,13 +519,9 @@ briev build file.bv --emit-beast typed     # → file.beast.types
 briev build file.bv --emit-beast all       # all stages
 ```
 
-`.beast` snapshots show the AST exactly as the navigation DSL sees it at
-each stage.  This helps when writing `Tag$`, `Pattern$`, and `Named$`
-selectors.  `--emit-beast codegen|optimize` writes the REAL backend IR as
-`.ir`; `--emit-hir` writes canonical HIR at Typed/Provenanced. Plugins never
-read `.beast` text — AST-stage plugins operate on the live AST and IR-stage
-plugins receive the live IR text (unsupported IR statements are errors, not
-silent no-ops).
+BEAST and HIR snapshots record compiler implementation details.
+`--emit-beast codegen|optimize` emits backend text. `--emit-hir` captures
+the typed and provenance revisions. Neither option adds a stage callback.
 
 ---
 
@@ -586,11 +536,11 @@ The following table maps every removed intrinsic to its replacement:
 | `Collect$("pattern")` | `Tag$(...).Count$()` or `Pattern$("...").Count$()` |
 | `MatchIR$("pat", "rep")` | Pattern matching is handled by `foreach(match in Pattern$("pat")) { match.ReplaceWith$(...) }` |
 | `CheckReactive$()` | `If$(Tag$("txn").WithAttr$("reactive", true).Count$() > 0) { ... }` |
-| `$(Front)` for source | `$(Source)` | `plugins/source/` | Text | Authored input before preprocessing |
-| `$(PreLex)` |
-| `$(Front)` for AST | `$(Parsed)` |
-| `$(Mid)` | `$(Typed)` |
-| `$(Post)` | `$(Checked)` | `plugins/checked/` | Diagnostics | Required checks succeeded under the active policy |
-| `$(Realized)` | `plugins/realized/` | Diagnostics | Target decisions established |
-| `$(Generated)` |
-| `$(Back)` | `$(Optimized)` |
+| `Front` or `PreLex` text transforms | Register Source before parsing and review the preprocessing difference |
+| `Front` syntax edits | Parsed |
+| `Mid`, `Normalized`, `Verified`, `Allocated`, `Provenanced` edits | Choose Parsed, Resolved or Typed by dependency. Recheck any assumption about physical representation. |
+| `Post`, `Back`, `Generated`, `Optimized`, `Linked` | Use a separate artifact tool for edits. Choose Realized or Produced for supported observations. |
+
+Move installed files to the matching portable directories. A retired
+directory containing a Briev plugin fails discovery to prevent silent loss
+of a required transform. A retired stage inside a new directory also fails.

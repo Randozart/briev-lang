@@ -120,7 +120,7 @@ $defn gen_shm_shim(exports: Selection, bridge_name: String, so_name: String) -> 
     term code;
 };
 
-$(Normalized @ highest) {
+$(Typed @ highest) {
     let exports = Tag$("export");
     when exports.Count$() > 0 {
         let code = gen_shm_shim(exports, "proto_shm", "bench_add.so");

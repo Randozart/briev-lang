@@ -1,6 +1,6 @@
 // metropolitan.bv — Metropolitan FFI orchestrator
 // 2026-07-24: Imports all language-specific bridge generators.
-// Each gen_*.bv has its own $(Normalized @ highest) stage block that
+// Each gen_*.bv has its own $(Typed @ highest) stage block that
 // auto-executes on import — no extra stage block needed here.
 //
 // Usage: import "lib/ffi/metropolitan"
@@ -28,7 +28,7 @@ import "lib/ffi/gen_node";
 // bridge is ever needed again, write it fresh on the current syntax with a
 // real parameter count, not as a restoration.
 
-$(Normalized @ highest) {
+$(Typed @ highest) {
     let exports = Tag$("export");
     when exports.Count$() > 0 {
         EmitInfo$("metropolitan: bridges generated for all languages");

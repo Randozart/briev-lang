@@ -7,15 +7,15 @@
 //
 // Navigation intrinsics (Tag$, Named$, First$, Before$, Insert$, etc.)
 // are registered as callable built-in functions in the interpreter.
-// Source$, Ir$, Bin$, Stage$ are pre-bound identifiers.
+// Source$ and Stage$ are available only at their declared milestones.
 
 use super::actions::{
-    delete_selection, insert_items, rename_selection, replace_selection, set_metadata,
-    wrap_selection, Position,
+    Position, delete_selection, insert_items, rename_selection, replace_selection, set_metadata,
+    wrap_selection,
 };
 use super::selection::{
-    top_level_name, top_level_tag, AllSelector, NamedSelector, NodeRef, Selection, Selector,
-    TagSelector, WithAttrSelector, WithKeySelector,
+    AllSelector, NamedSelector, NodeRef, Selection, Selector, TagSelector, WithAttrSelector,
+    WithKeySelector, top_level_name, top_level_tag,
 };
 use super::text_ops::TextSelection;
 use crate::ast::top::*;
@@ -38,14 +38,10 @@ pub struct CTTextSelection(pub TextSelection);
 #[derive(Debug, Clone)]
 pub enum CTTarget {
     Diagnostics,
-    /// Source text at Source or PreLex.
+    /// Authored text at Source.
     Source(String),
     /// AST (live Vec<TopLevel>).
     Ast,
-    /// IR text (mutable at Generated/Optimized).
-    Ir(String),
-    /// Binary path (read-only).
-    Bin(std::path::PathBuf),
     /// Plugin registry (Stage$).
     Stage,
 }
@@ -56,7 +52,6 @@ pub struct EvalContext<'a> {
     pub program: &'a mut Vec<TopLevel>,
     pub universe: &'a mut TypeUniverse,
     pub stage: crate::ast::StageKind,
-    pub bin_path: Option<std::path::PathBuf>,
     /// Bindings from pattern variables (?name → NodeRef).
     pub pattern_bindings: std::collections::HashMap<String, NodeRef>,
     /// Active target for the current chain.
@@ -71,23 +66,14 @@ impl<'a> EvalContext<'a> {
     ) -> Self {
         use crate::ast::StageKind;
         let target = match stage {
-            StageKind::Source | StageKind::PreLex => CTTarget::Source(String::new()),
-            StageKind::Generated | StageKind::Optimized => CTTarget::Ir(String::new()),
-            StageKind::Linked => CTTarget::Bin(std::path::PathBuf::new()),
+            StageKind::Source => CTTarget::Source(String::new()),
             StageKind::Checked | StageKind::Realized | StageKind::Produced => CTTarget::Diagnostics,
-            StageKind::Parsed
-            | StageKind::Resolved
-            | StageKind::Typed
-            | StageKind::Normalized
-            | StageKind::Verified
-            | StageKind::Allocated
-            | StageKind::Provenanced => CTTarget::Ast,
+            StageKind::Parsed | StageKind::Resolved | StageKind::Typed => CTTarget::Ast,
         };
         EvalContext {
             program,
             universe,
             stage,
-            bin_path: None,
             pattern_bindings: std::collections::HashMap::new(),
             target,
         }

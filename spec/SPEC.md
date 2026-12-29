@@ -5662,13 +5662,25 @@ stage effects. Cyclic or unavailable requirements must be diagnosed.
 
 #### Implementation and migration
 
-The native compiler retains `PreLex`, `Normalized`, `Verified`, `Allocated`,
-`Provenanced`, `Generated`, `Optimized` and `Linked` as implementation-specific
-compatibility hooks. They are not aliases for portable guarantees. In
-particular, protocol verification alone does not establish Checked, and
-allocation planning alone does not establish Realized. Use the existing
-`$(Stage)` syntax for portable blocks. Target-specific output tools can
-continue to use legacy hooks during migration.
+Only the seven milestones above may appear in a stage block. The former
+`PreLex`, `Normalized`, `Verified`, `Allocated`, `Provenanced`, `Generated`,
+`Optimized` and `Linked` spellings are errors. No automatic substitution
+is valid. For example, a preprocessor may change the text between Source
+and lexing. A protocol check alone cannot establish Checked.
+
+In the native profile, `check` evaluates the path and content of a
+persistent `FileWrite$(path, content, true)` under the active sandbox.
+It discards the physical output without queuing a file or requiring write
+access. Nested operations still require their own capabilities. Virtual
+writes retain their normal permission checks. A build must have write
+permission to stage persistent files for publication.
+
+Register authored text transformations at Source. Move syntax and semantic
+edits to Parsed, Resolved or Typed according to their prerequisites.
+Typed is the final editable milestone in the native profile. Changes there
+invalidate affected checks before the program advances. Inspect compiler
+snapshots with diagnostic tooling. Run format-specific output processing
+as a separate build step. Produced supplies no implicit file or mutable IR.
 
 The initial native profile supports registered Source text plugins and
 diagnostic observers at Checked, Realized and Produced. The latter accept

@@ -1104,7 +1104,7 @@ fn lower_struct(def: &crate::ast::StructDef, ids: &mut IdSupply, top_index: usiz
     }
 }
 
-fn lower_definition(
+pub(crate) fn lower_definition(
     d: &Definition,
     kind: HirCallableKind,
     exported: bool,
@@ -1136,7 +1136,7 @@ fn lower_definition(
     )
 }
 
-fn lower_transaction(
+pub(crate) fn lower_transaction(
     t: &Transaction,
     kind: HirCallableKind,
     exported: bool,
@@ -1996,9 +1996,11 @@ mod protocol_lowering_tests {
             .find(|c| c.direction == HirCastDirection::From)
             .expect("CastFrom lane");
         assert_eq!(from.binding, "str_to_c");
-        assert!(program
-            .protocol_binding_fns
-            .contains(&"str_to_c".to_string()));
+        assert!(
+            program
+                .protocol_binding_fns
+                .contains(&"str_to_c".to_string())
+        );
     }
 }
 
