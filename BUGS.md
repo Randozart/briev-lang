@@ -1,3 +1,12 @@
+## 2026-12-29 — Lost receiver selection in cell bodies
+
+The checker copied cell bodies into temporary declarations. Pre-guard HIR
+then saw an inferred receiver without the selection recorded on the copy.
+An unrelated writer could cause a false overlap error. Checking the original
+statements fixes both cell forms. The [regression](tests/pointer_slice_mutation.rs)
+also swaps in the actual writer and requires rejection.
+See the [plan](docs/plans/2026-12-29-161657-borrowed-member-dispatch.md).
+
 ## 2026-12-29 — Inferred receivers and callback writes
 
 The [pointer tests](tests/pointer_slice_mutation.rs) reproduced two opposite

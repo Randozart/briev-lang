@@ -7643,6 +7643,35 @@ impl CheckedGuards {
     }
 }
 
+/// 2026-12-29: check the original member so dispatch survives projection
+/// onto pre-guard HIR. Retire this bridge when checking runs on HIR.
+enum MemberBody<'a> {
+    Transaction(&'a Transaction),
+    Definition(&'a Definition),
+    TraitDefault(&'a Definition),
+}
+
+fn check_member_body(
+    mut ctx: TypecheckContext<'_>,
+    member: MemberBody<'_>,
+    errors: &mut Vec<TypeError>,
+) {
+    ctx.in_defn = matches!(member, MemberBody::Definition(_));
+    let (params, output, body) = match member {
+        MemberBody::Transaction(t) => (&t.parameters, &t.output_type, &t.body),
+        MemberBody::Definition(d) | MemberBody::TraitDefault(d) => {
+            (&d.parameters, &d.output_type, &d.body)
+        }
+    };
+    ctx.bindings.extend(params.iter().cloned());
+    ctx.current_output_type = output.as_ref().map(output_type_to_type);
+    for stmt in body {
+        if let Err(e) = infer_statement(stmt, &mut ctx) {
+            errors.push(e);
+        }
+    }
+}
+
 pub(crate) fn check_before_guard_lowering(
     items: &mut [TopLevel],
     universe: &TypeUniverse,
@@ -8600,7 +8629,7 @@ pub(crate) fn check_before_guard_lowering(
                             ports_in: &[(String, crate::ast::Type)],
                             ports_out: &[(String, crate::ast::Type)],
                             slots: &[crate::ast::top::TypeDefSlot],
-                            member: &TopLevel,
+                            member_name: &str,
                             errors: &mut Vec<TypeError>|
      -> TypecheckContext<'_> {
         let mut mctx = TypecheckContext::new(universe);
@@ -8656,11 +8685,7 @@ pub(crate) fn check_before_guard_lowering(
         // the bare member name COLLIDES across types (List.Count vs
         // PiggyBank.Count), so resolving List.Count promoted the jar's
         // sealed-Count error.
-        mctx.current_owner = Some(format!(
-            "{}.{}",
-            type_name,
-            crate::ast_helpers::member_briev_name(member)
-        ));
+        mctx.current_owner = Some(format!("{type_name}.{member_name}"));
         mctx
     };
     for item in items.iter() {
@@ -8696,55 +8721,24 @@ pub(crate) fn check_before_guard_lowering(
                         bit_range: None,
                     });
                 }
-                let mut mctx = build_member_ctx(
+                let mctx = build_member_ctx(
                     &td.name,
                     &self_ty,
                     &td.ports_in,
                     &td.ports_out,
                     &member_slots,
-                    member,
+                    crate::ast_helpers::member_briev_name(member),
                     &mut errors,
                 );
                 match member {
                     TopLevel::Transaction(t) => {
-                        for (n, ty) in &t.parameters {
-                            mctx.bindings.insert(n.clone(), ty.clone());
-                        }
-                        mctx.current_output_type = t.output_type.as_ref().map(output_type_to_type);
-                        for stmt in &t.body {
-                            if let Err(e) = infer_statement(stmt, &mut mctx) {
-                                errors.push(e);
-                            }
-                        }
-                    }
-                    TopLevel::Definition(d) => {
-                        for (n, ty) in &d.parameters {
-                            mctx.bindings.insert(n.clone(), ty.clone());
-                        }
-                        mctx.current_output_type = d.output_type.as_ref().map(output_type_to_type);
-                        mctx.in_defn = true;
-                        for stmt in &d.body {
-                            if let Err(e) = infer_statement(stmt, &mut mctx) {
-                                errors.push(e);
-                            }
-                        }
-                        mctx.in_defn = false;
+                        check_member_body(mctx, MemberBody::Transaction(t), &mut errors)
                     }
                     // 2026-08-12 (Iterable protocol, op-as-member): an operator
                     // member typechecks exactly like a defn member — self +
                     // slots bound, params + output in scope.
-                    TopLevel::TypeDefOperator(d) => {
-                        for (n, ty) in &d.parameters {
-                            mctx.bindings.insert(n.clone(), ty.clone());
-                        }
-                        mctx.current_output_type = d.output_type.as_ref().map(output_type_to_type);
-                        mctx.in_defn = true;
-                        for stmt in &d.body {
-                            if let Err(e) = infer_statement(stmt, &mut mctx) {
-                                errors.push(e);
-                            }
-                        }
-                        mctx.in_defn = false;
+                    TopLevel::Definition(d) | TopLevel::TypeDefOperator(d) => {
+                        check_member_body(mctx, MemberBody::Definition(d), &mut errors)
                     }
                     _ => {}
                 }
@@ -8780,53 +8774,30 @@ pub(crate) fn check_before_guard_lowering(
                     bit_range: None,
                 })
                 .collect();
-            let txn_members: Vec<TopLevel> = c
-                .transactions
-                .iter()
-                .map(|t| TopLevel::Transaction(t.clone()))
-                .collect();
-            let defn_members: Vec<TopLevel> = c
-                .definitions
-                .iter()
-                .map(|d| TopLevel::Definition(d.clone()))
-                .collect();
-            for member in txn_members.iter().chain(defn_members.iter()) {
-                let mut mctx = build_member_ctx(
+            let cell_context = |name: &str, errors: &mut Vec<TypeError>| {
+                build_member_ctx(
                     &c.name,
                     &self_ty,
                     &c.ports_in,
                     &c.ports_out,
                     &cell_slots,
-                    member,
+                    name,
+                    errors,
+                )
+            };
+            for t in &c.transactions {
+                check_member_body(
+                    cell_context(&t.name, &mut errors),
+                    MemberBody::Transaction(t),
                     &mut errors,
                 );
-                match member {
-                    TopLevel::Transaction(t) => {
-                        for (n, ty) in &t.parameters {
-                            mctx.bindings.insert(n.clone(), ty.clone());
-                        }
-                        mctx.current_output_type = t.output_type.as_ref().map(output_type_to_type);
-                        for stmt in &t.body {
-                            if let Err(e) = infer_statement(stmt, &mut mctx) {
-                                errors.push(e);
-                            }
-                        }
-                    }
-                    TopLevel::Definition(d) => {
-                        for (n, ty) in &d.parameters {
-                            mctx.bindings.insert(n.clone(), ty.clone());
-                        }
-                        mctx.current_output_type = d.output_type.as_ref().map(output_type_to_type);
-                        mctx.in_defn = true;
-                        for stmt in &d.body {
-                            if let Err(e) = infer_statement(stmt, &mut mctx) {
-                                errors.push(e);
-                            }
-                        }
-                        mctx.in_defn = false;
-                    }
-                    _ => {}
-                }
+            }
+            for d in &c.definitions {
+                check_member_body(
+                    cell_context(&d.name, &mut errors),
+                    MemberBody::Definition(d),
+                    &mut errors,
+                );
             }
         }
     }
@@ -8850,14 +8821,13 @@ pub(crate) fn check_before_guard_lowering(
             if requirement.body.is_empty() {
                 continue;
             }
-            let member = TopLevel::Definition(requirement.clone());
             let mut mctx = build_member_ctx(
                 &trait_def.name,
                 &self_ty,
                 &[],
                 &[],
                 &[],
-                &member,
+                &requirement.name,
                 &mut errors,
             );
             // `Self` is a bound type param of this trait while the default is
@@ -8868,15 +8838,7 @@ pub(crate) fn check_before_guard_lowering(
             mctx.trait_defs = Cow::Borrowed(&all_trait_defs);
             mctx.active_type_param_bounds =
                 std::collections::HashMap::from([("Self".to_string(), trait_def.name.clone())]);
-            for (param_name, param_ty) in &requirement.parameters {
-                mctx.bindings.insert(param_name.clone(), param_ty.clone());
-            }
-            mctx.current_output_type = requirement.output_type.as_ref().map(output_type_to_type);
-            for stmt in &requirement.body {
-                if let Err(e) = infer_statement(stmt, &mut mctx) {
-                    errors.push(e);
-                }
-            }
+            check_member_body(mctx, MemberBody::TraitDefault(requirement), &mut errors);
         }
     }
 

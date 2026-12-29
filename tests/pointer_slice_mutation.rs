@@ -1425,3 +1425,25 @@ fn checked_inferred_receiver_preserves_return_provenance() {
     let error = type_error(&bad);
     assert!(error.contains("dangling pointer"), "{error}");
 }
+
+#[test]
+fn cell_members_keep_checked_receiver_effects() {
+    for kind in ["txn", "defn"] {
+        let source = format!(
+            "obj Reader {{ n: Int; defn paint(p: Ptr<Int>, q: Ptr<Int>) {{ p[0] = 1; }} }}
+             obj Writer {{ n: Int; defn paint(p: Ptr<Int>, q: Ptr<Int>) {{ p[0] = 1; q[0] = 2; }} }}
+             cell Worker {{
+                 {kind} probe(r: Reader, w: Writer, p: Ptr<Int>, n: Int) [n > 0][n >= 0] {{
+                     let inferred = r;
+                     inferred.paint(p,p);
+                 }};
+             }};"
+        );
+        parse_and_check("cell.bv", &source).unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+        let error = type_error(&source.replace("inferred = r", "inferred = w"));
+        assert!(
+            error.contains("multiple mutable pointers"),
+            "{kind}: {error}"
+        );
+    }
+}

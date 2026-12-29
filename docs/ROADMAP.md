@@ -7,6 +7,11 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[H1 cell dispatch](plans/2026-12-29-161657-borrowed-member-dispatch.md).**
+Cell transactions and definitions now keep the checked receiver when
+pre-guard HIR computes pointer effects. Both accept safe aliases and
+reject the overlapping writer in the regression case.
+
 **[H1 checked calls](plans/2026-12-29-153652-checked-dispatch.md).**
 Pre-guard pointer analysis uses checked member signatures for inferred
 receivers and nested results. Calls through function values carry possible
@@ -53,7 +58,7 @@ on either edge. No elapsed-time improvement has been established.
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
-Cover remaining cloned member bodies and dynamic dispatch. Keep duplicate
+Resolve dynamic call targets where identity is provable. Keep duplicate
 direct declarations conservative. Migrate remaining direct AST resource reads
 and the region walker before granting finer disjointness. Keep pre-guard
 IDs local to their revision

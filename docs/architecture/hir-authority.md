@@ -146,6 +146,11 @@ a member's owner, declared parameter types and validated receiver offset.
 Lowering matches the live expression by address and assigns the evidence to
 its NodeId. Only a unique declaration matching that owner, name and signature
 can narrow the candidate set. The temporary map dies before elaboration.
+The [shared member checker](../plans/2026-12-29-161657-borrowed-member-dispatch.md)
+borrows the original statements of cell transactions and definitions,
+object members, operators and trait defaults. The context needs only the
+member name to qualify diagnostics. Checking a temporary copy would lose
+the original occurrence even when the source span is identical.
 Cloned expressions cannot identify live source occurrences. Missing or
 conflicting evidence leaves structural analysis in charge. Never infer a
 scalar or fresh return from an unresolved receiver or a shadowed direct call.
