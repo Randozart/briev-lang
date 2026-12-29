@@ -1,3 +1,13 @@
+## 2026-12-29 — Inferred receivers and callback writes
+
+The [pointer tests](tests/pointer_slice_mutation.rs) reproduced two opposite
+errors. A writer on an unrelated type caused false overlap errors on an
+inferred reader. A callback sharing a free function's name could receive
+the same mutable pointer twice without a diagnostic. The checker now
+projects member selection and callback signatures into pre-guard HIR.
+Callback calls also require the declared argument count. The [plan](docs/plans/2026-12-29-153652-checked-dispatch.md)
+records the forwarding and escape controls.
+
 ## 2026-12-29 — A later declaration erased pointer writes
 
 The [pointer regressions](tests/pointer_slice_mutation.rs) reproduced a

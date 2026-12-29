@@ -177,6 +177,10 @@ impl<'a> Declarations<'a> {
             .map(|id| self.get(*id))
     }
 
+    pub fn has_name(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
     pub fn has_pointer_inputs(&self, name: &str) -> bool {
         self.named(name)
             .any(|d| d.params.iter().any(|(_, ty)| super::pointer_like_type(ty)))
@@ -191,6 +195,23 @@ impl<'a> Declarations<'a> {
                 offset: 0,
             })
             .collect()
+    }
+
+    pub fn selected_member(
+        &self,
+        name: &str,
+        owner: &str,
+        params: &[Type],
+        offset: usize,
+    ) -> Option<Target> {
+        let mut candidates = self
+            .named(name.trim_end_matches('#'))
+            .filter(|d| d.owner == Some(owner));
+        let d = candidates.next()?;
+        if candidates.next().is_some() || !d.params.iter().map(|(_, ty)| ty).eq(params) {
+            return None;
+        }
+        Some(Target { id: d.id, offset })
     }
 
     pub fn method(

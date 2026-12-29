@@ -1339,3 +1339,89 @@ fn bounded_rest_and_repeated_call_effects_stay_declaration_relative() {
     assert!(!effects.of("outer").regions_complete);
     assert!(!effects.of("store").regions_complete);
 }
+
+#[test]
+fn checked_receiver_distinguishes_inferred_locals_and_nested_results() {
+    let source = "
+        obj Reader { n: Int; defn paint(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; } }
+        obj Writer { n: Int; defn paint(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; q[0] = 2; } }
+        defn identity(r: Reader) -> Reader { term r; }
+        defn probe(r: Reader, w: Writer, p: Ptr<Int>) {
+            let inferred = r;
+            inferred.paint(p,p);
+            identity(r).paint(p,p);
+        }";
+    parse_and_check("reader.bv", source).expect("only the first pointer can be written");
+    let bad = source.replace("inferred = r", "inferred = w");
+    let error = type_error(&bad);
+    assert!(error.contains("multiple mutable pointers"), "{error}");
+}
+
+#[test]
+fn checked_callback_cannot_inherit_free_function_effects() {
+    let source = "
+        defn paint(p: Ptr<Int>, q: Ptr<Int>) { p[0] = 1; }
+        defn probe(paint: (Ptr<Int>, Ptr<Int>) -> Void, p: Ptr<Int>, q: Ptr<Int>) {
+            paint(p,q);
+        }";
+    parse_and_check("callback.bv", source).expect("separate parameters");
+    let error = type_error(&source.replace("paint(p,q)", "paint(p,p)"));
+    assert!(error.contains("multiple mutable pointers"), "{error}");
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert_eq!(effects.param_writes("probe"), [1, 2].into());
+    assert!(!effects.of("probe").regions_complete);
+}
+
+#[test]
+fn checked_indirect_accesses_follow_signature_and_forwarding() {
+    let source = "
+        defn apply(cb: (Ptr<Int>, Ptr<const Int>, Int) -> Void, dst: Ptr<Int>, src: Ptr<const Int>) {
+            let alias = cb;
+            alias(dst,src,1);
+        }
+        defn relay(cb: (Ptr<Int>, Ptr<const Int>, Int) -> Void, src: Ptr<const Int>, dst: Ptr<Int>) {
+            apply(cb,dst,src);
+        }";
+    parse_and_check("relay.bv", source).expect("one writable pointer");
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    let relay = effects.of("relay");
+    assert_eq!(relay.param_reads, [1, 2].into());
+    assert_eq!(relay.param_writes, [2].into());
+    assert!(relay.observable);
+    assert!(!relay.regions_complete);
+    for args in ["dst,src", "dst,src,1,1"] {
+        let error = type_error(&source.replace("alias(dst,src,1)", &format!("alias({args})")));
+        assert!(error.contains("requires 3 arguments"), "{error}");
+    }
+}
+
+#[test]
+fn checked_callback_cannot_return_a_local_through_a_shadowed_scalar_function() {
+    let source = "
+        defn pick(p: Ptr<Int>) -> Int { term p[0]; }
+        defn leak(pick: (Ptr<Int>) -> Ptr<Int>) -> Ptr<Int> {
+            let local: Int[2] = [1, 2];
+            let escaped: Ptr<Int> = pick(&local[0]);
+            term escaped;
+        }";
+    let errors = pointer_diagnostics(source);
+    assert!(errors.contains("dangling pointer"), "{errors}");
+}
+
+#[test]
+fn checked_inferred_receiver_preserves_return_provenance() {
+    let source = "
+        obj Reader { n: Int; defn pick(p: Ptr<Int>) -> Int { term p[0]; } }
+        obj Holder { n: Int; defn pick(p: Ptr<Int>) -> Ptr<Int> { term p; } }
+        defn probe(r: Reader, h: Holder) -> Int {
+            let local: Int[2] = [1,2];
+            let inferred = r;
+            term inferred.pick(&local[0]);
+        }";
+    parse_and_check("reader.bv", source).expect("a scalar can leave the frame");
+    let bad = source
+        .replace("inferred = r", "inferred = h")
+        .replace("h: Holder) -> Int", "h: Holder) -> Ptr<Int>");
+    let error = type_error(&bad);
+    assert!(error.contains("dangling pointer"), "{error}");
+}

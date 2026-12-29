@@ -27,7 +27,7 @@ use crate::hir::{
     HirCallable,
     expr::HirExprKind as E,
     fact_layer::BodyBindings,
-    ids::{DefId, IdSupply, NodeId},
+    ids::{CheckedCalls, DefId, Dispatch, IdSupply, NodeId},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -35,13 +35,17 @@ pub(super) mod overlap;
 
 /// Full program check invoked by the typechecker after body checking.
 pub fn check(items: &[TopLevel]) -> Vec<TypeError> {
+    check_selected(items, CheckedCalls::default())
+}
+
+pub(crate) fn check_selected(items: &[TopLevel], checked: CheckedCalls) -> Vec<TypeError> {
     let globals = global_bindings(items)
         .into_iter()
         .map(|(name, ty)| (name.to_owned(), ty.cloned()))
         .collect();
     // One supply for this pre-guard revision. Reserve declaration identities
     // even for skipped bodies. Never reuse them after a Typed edit.
-    let mut ids = IdSupply::default();
+    let mut ids = IdSupply::checked(checked);
     let declarations = Declarations::new(items, &mut ids);
     let bodies = prepare_bodies(&declarations, &mut ids, &globals);
     let effects = declaration_effects(&declarations, &globals, &HashSet::new(), &bodies);
@@ -66,12 +70,7 @@ pub fn check(items: &[TopLevel]) -> Vec<TypeError> {
     {
         let calls = sites
             .into_iter()
-            .map(|(node, site)| {
-                (
-                    node,
-                    summaries.instantiate(&site.targets, site.arity, site.unknown),
-                )
-            })
+            .map(|(node, site)| (node, summaries.instantiate(site)))
             .collect();
         if escape {
             errors.extend(escapes::check(&callable, &bindings.uses, &calls));
@@ -101,13 +100,35 @@ struct CallEffects {
 }
 type Calls = BTreeMap<NodeId, CallEffects>;
 
+#[derive(Default)]
 struct Site {
+    indirect: Option<Vec<Type>>,
     targets: Vec<Target>,
     arity: usize,
     unknown: bool,
 }
 
+fn callback<'a>(
+    id: NodeId,
+    callee: &str,
+    bindings: &'a BodyBindings,
+    globals: &'a HashMap<String, Option<Type>>,
+    ids: &'a IdSupply,
+) -> Option<&'a [Type]> {
+    if let Some(Dispatch::Indirect(params)) = ids.dispatch(id) {
+        return Some(params);
+    }
+    if let Some(Some(key)) = bindings.shadowed.get(&id) {
+        return bindings.functions.get(key).map(Vec::as_slice);
+    }
+    match globals.get(callee)?.as_ref()? {
+        Type::Function(params, _) => Some(params),
+        _ => None,
+    }
+}
+
 fn call_sites(
+    ids: &IdSupply,
     callable: &HirCallable,
     bindings: &BodyBindings,
     declarations: &Declarations<'_>,
@@ -117,14 +138,20 @@ fn call_sites(
     crate::hir::walk::walk_body(&callable.body.statements, &mut |expr| {
         let site = match &expr.kind {
             E::Call { callee, args, .. } => {
-                let targets = declarations.direct(callable.id, callee, args.len());
-                let unknown = bindings.shadowed.contains(&expr.id)
-                    || globals.contains_key(callee)
-                    || (targets.is_empty() && opaque_return(callee));
+                let indirect = callback(expr.id, callee, bindings, globals, ids);
+                let shadowed = indirect.is_some()
+                    || bindings.shadowed.contains_key(&expr.id)
+                    || globals.contains_key(callee);
+                let targets = if shadowed {
+                    Vec::new()
+                } else {
+                    declarations.direct(callable.id, callee, args.len())
+                };
                 Site {
+                    unknown: shadowed || (targets.is_empty() && opaque_return(callee)),
                     targets,
                     arity: args.len(),
-                    unknown,
+                    indirect: indirect.map(<[Type]>::to_vec),
                 }
             }
             E::MethodCall {
@@ -133,13 +160,25 @@ fn call_sites(
                 args,
                 ..
             } => {
+                let selected = match ids.dispatch(expr.id) {
+                    Some(Dispatch::Member {
+                        owner,
+                        params,
+                        offset,
+                    }) => declarations.selected_member(name, owner, params, *offset),
+                    _ => None,
+                };
                 let owner = bindings.receiver_owner(receiver, globals);
-                let targets = declarations.method(callable.id, owner, name, args.len());
-                let unknown = owner.is_none() || targets.is_empty();
+                let unknown = selected.is_none() && owner.is_none();
+                let targets = selected
+                    .map(|target| vec![target])
+                    .unwrap_or_else(|| declarations.method(callable.id, owner, name, args.len()));
+                let unknown = unknown || targets.is_empty();
                 Site {
                     targets,
                     arity: args.len(),
                     unknown,
+                    indirect: None,
                 }
             }
             _ => return,
@@ -150,13 +189,24 @@ fn call_sites(
 }
 
 impl Summaries<'_> {
-    fn instantiate(&self, targets: &[Target], arity: usize, unknown: bool) -> CallEffects {
+    fn instantiate(&self, site: Site) -> CallEffects {
+        let Site {
+            targets,
+            arity,
+            unknown,
+            indirect,
+        } = site;
         let mut result = CallEffects {
             carries: unknown,
             fresh: !unknown
                 && !targets.is_empty()
                 && targets.iter().all(|t| self.fresh.contains(&t.id)),
-            ..Default::default()
+            writes: indirect
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(i, ty)| is_mutable_pointer_type(&ty).then_some(i))
+                .collect(),
         };
         for target in targets {
             let d = self.declarations.get(target.id);
@@ -317,14 +367,18 @@ fn prepare_body(
 ) -> Option<PreparedBody> {
     let (params, body) = (source.params, source.body);
     let mut escape = params.iter().any(|(_, ty)| is_pointer_type(ty));
-    let mut overlap = false;
+    let mut overlap = params
+        .iter()
+        .any(|(_, ty)| matches!(ty, Type::Function(..)));
     let mut allocates = false;
     crate::ast::visit::walk_stmts(body, &mut |expr| match expr {
         Expr::AddrOf(_) => escape = true,
         Expr::Call(name, ..) if matches!(name.as_str(), "Malloc#" | "Calloc#") => allocates = true,
         Expr::Block(_) => overlap = true,
-        Expr::Call(name, args, _) if !name.ends_with('#') && !args.is_empty() => {
+        Expr::Call(name, _, _) if !name.ends_with('#') => {
             overlap |= declarations.has_pointer_inputs(name)
+                || globals.contains_key(name)
+                || !declarations.has_name(name)
         }
         Expr::MethodCall(..) => overlap = true,
         _ => {}
@@ -337,7 +391,7 @@ fn prepare_body(
     }
     let callable = source.lower(ids);
     let bindings = crate::hir::fact_layer::body_bindings(&callable);
-    let sites = call_sites(&callable, &bindings, declarations, globals);
+    let sites = call_sites(ids, &callable, &bindings, declarations, globals);
     Some(PreparedBody {
         sites,
         callable,

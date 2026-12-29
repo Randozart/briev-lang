@@ -38,6 +38,7 @@ thread_local! {
 }
 
 pub struct TypecheckContext<'a> {
+    checked_calls: Option<&'a std::cell::RefCell<crate::hir::ids::CheckedCalls>>,
     pub bindings: HashMap<String, Type>,
     guard_bindings: crate::ast_helpers::GuardBindings<OuterLocal>,
     /// 2026-07-18: Names of state-level bindings (top-level let, state fields,
@@ -238,6 +239,7 @@ impl<'a> TypecheckContext<'a> {
 
     pub fn new(universe: &'a TypeUniverse) -> Self {
         TypecheckContext {
+            checked_calls: None,
             bindings: HashMap::new(),
             state_keys: std::collections::HashSet::new(),
             init_names: std::collections::HashSet::new(),
@@ -1183,7 +1185,15 @@ pub fn infer_expression(
 
         // ── Calls ───────────────────────────────────────────────
         Expr::Call(name, args, _) => {
-            infer_call(name, args, ctx).map(|ty| (ty, Provenance::Unknown))
+            let ty = infer_call(name, args, ctx)?;
+            if let Some(calls) = ctx.checked_calls
+                && let Some(Type::Function(params, _)) = ctx.bindings.get(name)
+            {
+                calls
+                    .borrow_mut()
+                    .record(expr, crate::hir::ids::Dispatch::Indirect(params.clone()));
+            }
+            Ok((ty, Provenance::Unknown))
         }
 
         // ── Binary operators ─────────────────────────────────────
@@ -1779,7 +1789,7 @@ pub fn infer_expression(
         // parameter list.
         Expr::MethodCall(recv, name, args, _) => {
             let (recv_ty, _) = infer_expression(recv, ctx)?;
-            let result_ty = resolve_method_call(recv, &recv_ty, name, args, ctx)?;
+            let result_ty = resolve_method_call(expr, (recv, &recv_ty), name, args, ctx)?;
             Ok((result_ty, Provenance::Unknown))
         }
         Expr::FormattingAnnotation(_) => Ok((Type::void(), Provenance::Unknown)),
@@ -2402,6 +2412,18 @@ fn infer_call(name: &str, args: &[Expr], ctx: &mut TypecheckContext) -> Result<T
     // The params may be free generic refs (`Custom("T")`) inside a generic
     // defn body — equality with the arg's identical free ref holds.
     if let Some(Type::Function(f_params, f_ret)) = ctx.bindings.get(name).cloned() {
+        if args.len() != f_params.len() {
+            return Err(TypeError::InvalidOperation {
+                operation: format!(
+                    "call to function value '{name}' with {} arguments",
+                    args.len()
+                ),
+                type_name: format!(
+                    "the declared signature requires {} arguments",
+                    f_params.len()
+                ),
+            });
+        }
         for (i, arg) in args.iter().enumerate() {
             let arg_ty = infer_type_only(arg, ctx)?;
             if let Some(param_ty) = f_params.get(i) {
@@ -8532,7 +8554,9 @@ pub(crate) fn check_before_guard_lowering(
         }
     }
 
+    let checked_calls = std::cell::RefCell::default();
     let env = CheckEnv {
+        checked_calls: &checked_calls,
         state_bindings: &state_bindings,
         init_bindings: &init_bindings,
         fn_return_types: &fn_return_types,
@@ -8580,6 +8604,7 @@ pub(crate) fn check_before_guard_lowering(
                             errors: &mut Vec<TypeError>|
      -> TypecheckContext<'_> {
         let mut mctx = TypecheckContext::new(universe);
+        mctx.checked_calls = Some(&checked_calls);
         mctx.type_parents = Cow::Borrowed(&all_type_parents);
         mctx.regular_ops = Cow::Borrowed(&all_regular_ops);
         mctx.regular_bindings = Cow::Borrowed(&all_regular_bindings);
@@ -8864,7 +8889,10 @@ pub(crate) fn check_before_guard_lowering(
     // 2026-12-18 (#274): pointer/slice lifetime and alias-exclusivity
     // obligations. Kept as a focused post-body pass so every callable's local
     // set and the interprocedural written-parameter summaries are available.
-    errors.extend(crate::analysis::pointer_safety::check(items));
+    errors.extend(crate::analysis::pointer_safety::check_selected(
+        items,
+        checked_calls.take(),
+    ));
 
     // 2026-09-06 (Phase 8, plan 2026-09-06-cpp-expressiveness.md): the
     // section(".name") placement proofs. A sectioned defn runs where the
@@ -9396,6 +9424,7 @@ fn cross_op_fn_name(impl_args: &Option<PropertyValue>) -> Option<String> {
 /// 2026-08-06 (Phase 5): the pre-collected typecheck maps, bundled so
 /// `check_top_level` and `elaborate_ops` share one signature (Praetor rule 4).
 struct CheckEnv<'a> {
+    checked_calls: &'a std::cell::RefCell<crate::hir::ids::CheckedCalls>,
     state_bindings: &'a HashMap<String, Type>,
     /// 2026-08-09 (init kind, Phase 2): runtime-seeded invariant names → type.
     /// Reads resolve through ctx.bindings; writes are rejected by the
@@ -9666,6 +9695,7 @@ fn check_top_level<'a>(
     env: &CheckEnv<'a>,
 ) -> Result<(), TypeError> {
     let mut ctx = make_typecheck_context(env, universe);
+    ctx.checked_calls = Some(env.checked_calls);
     // 2026-07-18: Txn parameters are also mutable state locations (they hold
     // state field values within the txn body).
     if let TopLevel::Transaction(txn) = item {
@@ -10486,8 +10516,8 @@ fn resolve_reflect(
 /// with the receiver prepended (`a.f(x)` → `f(a, x)`). A trailing `#` is
 /// stripped for the member lookup.
 fn resolve_method_call(
-    recv: &Expr,
-    receiver: &Type,
+    site: &Expr,
+    (recv, receiver): (&Expr, &Type),
     name: &str,
     args: &[Expr],
     ctx: &mut TypecheckContext,
@@ -10657,6 +10687,18 @@ fn resolve_method_call(
     // 2026-08-17 (Error# usage-gate): invoking a member whose body reaches an
     // Error# fails the compile with the message.
     promote_member_error(ctx, &format!("{}.{}", type_name, member_name(&member)))?;
+    if let Some(calls) = ctx.checked_calls
+        && matches!(member, TopLevel::Definition(_) | TopLevel::Transaction(_))
+    {
+        calls.borrow_mut().record(
+            site,
+            crate::hir::ids::Dispatch::Member {
+                owner: type_name.to_owned(),
+                params,
+                offset: param_offset,
+            },
+        );
+    }
     Ok(out
         .map(|t| substitute_type(&t, &subst))
         .unwrap_or(Type::void()))

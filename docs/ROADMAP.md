@@ -7,6 +7,12 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[H1 checked calls](plans/2026-12-29-153652-checked-dispatch.md).**
+Pre-guard pointer analysis uses checked member signatures for inferred
+receivers and nested results. Calls through function values carry possible
+pointer reads and writes through forwarding. Affine region checks refuse
+to use a free function's proof for a shadowing callback.
+
 **[H1 declaration effects](plans/2026-12-29-143423-hir-callable-effects.md).**
 Pre-guard return and write checks share call targets keyed by HIR node.
 Parameter effects follow actual arguments through recursion, export wrappers
@@ -47,8 +53,8 @@ on either edge. No elapsed-time improvement has been established.
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
-Carry typechecker selections for same-arity overloads, inferred receivers
-and indirect calls into HIR. Migrate remaining direct AST resource reads
+Cover remaining cloned member bodies and dynamic dispatch. Keep duplicate
+direct declarations conservative. Migrate remaining direct AST resource reads
 and the region walker before granting finer disjointness. Keep pre-guard
 IDs local to their revision
 and share checked callables with other consumers only on an exact match.
