@@ -501,8 +501,34 @@ are checked before publication. The [plan tests](../../tests/graphics_plan.rs)
 cover scope, fall-through, incompatible exits and conditional raster rejection.
 The existing integer ABI restriction still applies.
 
-Remaining work includes tracing control uniformity separately from value
-variation and legal placement, checking derivative legality before admitting
-derivatives, and measuring uniform and varying choices on devices. A driver
-can predicate or flatten a choice. Source branching alone promises no speedup.
-Scheduling independent work with `async` supplies no predicate.
+### Reading placement and control
+
+For each live choice, `explain graphics` prints the predicate ID and rate,
+the control inherited from enclosing guards, the legal stages and the stages
+that actually consume the result. Follow the numbered inputs in the plan
+to see which binding or raster crossing imposed a restriction.
+
+- A draw input can feed either stage. A vertex or instance input restricts
+  an operation to the vertex stage. A raster result restricts it to the
+  fragment stage. Pure operations intersect the stages of their operands
+  and active guards. The planner rejects an empty intersection with G042.
+- A reverse walk from the colour output determines actual use. A raster
+  edge requests its clip and payload in the vertex stage. A shared uniform
+  calculation can consequently appear in both shaders.
+- A draw-wide predicate inside a fragment-varying branch still executes
+  under potentially varying control. The report names the first varying
+  predicate. A helper inherits the caller's guards. At the join, the
+  enclosing control resumes and the result retains its data dependencies.
+  The analysis conservatively treats instance, vertex and fragment tests
+  as potentially varying, including tests on flat transfers.
+
+The [binding and nesting tests](../../tests/graphics_plan.rs) exercise
+these distinctions. Diagnostics during helper evaluation identify the
+enclosing declaration and call path. The current source location refers
+to the definition, without a separate range for each arm.
+
+Derivative intrinsics and workgroup barriers remain unsupported in draws,
+even under draw-uniform control. Device timing and derivative legality
+remain open. A driver can predicate or flatten a choice. Source branching
+alone promises no speedup. Scheduling independent work with `async`
+supplies no predicate.

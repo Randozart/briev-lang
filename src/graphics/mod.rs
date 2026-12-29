@@ -159,7 +159,13 @@ impl<'a> Eval<'a> {
         if result.is_ok() {
             self.plan.origin = parent;
         }
-        result
+        result.map_err(|reason| match d.span {
+            Some(span) => format!(
+                "{reason}\n  defn {} at {}:{}",
+                d.name, span.line, span.column
+            ),
+            None => reason,
+        })
     }
 
     fn evaluate_body(&mut self, d: &'a Definition, args: &[Data]) -> Result<Data, String> {

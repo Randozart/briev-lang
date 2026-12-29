@@ -1557,7 +1557,7 @@ fn lower_expr(expr: &Expr, ids: &mut IdSupply) -> HirExpr {
         other => return lower_special_expr(other, ids),
     };
     HirExpr {
-        id: ids.node(),
+        id: ids.expression(expr),
         span: None,
         ty,
         kind,
@@ -1695,7 +1695,7 @@ fn lower_special_expr(expr: &Expr, ids: &mut IdSupply) -> HirExpr {
         other => (None, HirExprKind::Other(expr_tag(other))),
     };
     HirExpr {
-        id: ids.node(),
+        id: ids.expression(expr),
         span: None,
         ty,
         kind,

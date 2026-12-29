@@ -801,3 +801,87 @@ fn integer_choice_is_logical_only_until_webgl_has_an_integer_contract() {
         "integer width",
     );
 }
+
+#[test]
+fn legal_domains_follow_bindings_and_actual_consumers() {
+    let source = CHOICES.split("    let x =").next().unwrap().to_owned()
+        + "    let scale = power(dot(weights, weights)); term raster(clip, axis * scale); };";
+    for (bindings, expected) in [
+        (
+            CHOICE_ARGS,
+            "control draw-uniform, legal vertex+fragment, used vertex",
+        ),
+        (
+            "--entry shade --vertex clip,axis,weights",
+            "control potentially varying via",
+        ),
+    ] {
+        let report = inspect(&source, bindings).unwrap();
+        assert!(report.contains(expected), "{report}");
+        if bindings != CHOICE_ARGS {
+            assert!(report.contains("legal vertex, used vertex"), "{report}");
+        }
+        let [v, f, _] = build(tempfile::tempdir().unwrap().path(), &source, bindings).unwrap();
+        assert!(v.contains("if (") && !f.contains("if ("));
+    }
+    let shared = source.replace("axis * scale)", "axis * scale) * scale");
+    let report = inspect(&shared, CHOICE_ARGS).unwrap();
+    assert!(
+        report.contains("legal vertex+fragment, used vertex+fragment"),
+        "{report}"
+    );
+    rejects(&shared, "--entry shade --vertex clip,axis,weights", "G042");
+}
+
+#[test]
+fn uniform_helper_in_varying_control_reconverges_after_the_join() {
+    let source = CHOICES.split("    term match").next().unwrap().to_owned()
+        + "    let u = dot(weights, weights);
+             let y = match x > 0.0 { true => power(u), false => x, };
+             term y + power(u); };";
+    let report = inspect(&source, CHOICE_ARGS).unwrap();
+    assert!(
+        report.contains("(Draw), control potentially varying via"),
+        "{report}"
+    );
+    assert!(report.contains("legal fragment, used fragment"), "{report}");
+    assert!(
+        report.contains("(Draw), control draw-uniform, legal vertex+fragment, used fragment"),
+        "{report}"
+    );
+    let [_, f, _] = build(tempfile::tempdir().unwrap().path(), &source, CHOICE_ARGS).unwrap();
+    assert_eq!(f.matches("if (").count(), 3);
+}
+
+#[test]
+fn unsupported_operations_and_crossings_explain_the_controlling_helper() {
+    for (replacement, expected) in [
+        ("Barrier#()", "intrinsic Barrier#"),
+        ("Dfdx#(x)", "intrinsic Dfdx#"),
+    ] {
+        let source = CHOICES.replace("fourth * fourth", replacement);
+        let err = inspect(&source, &format!("{CHOICE_ARGS} --target webgl2")).unwrap_err();
+        for part in [
+            expected,
+            "defn power at 5:1",
+            "controlled by",
+            "shade -> power",
+            "webgl2",
+        ] {
+            assert!(err.contains(part), "{err}");
+        }
+        assert!(build(tempfile::tempdir().unwrap().path(), &source, CHOICE_ARGS).is_err());
+    }
+    let bad = CHOICES.replace("power(n * n)", "dot(axis, weights)");
+    let err = inspect(&bad, CHOICE_ARGS).unwrap_err();
+    for part in [
+        "G042",
+        "input axis",
+        "fragment",
+        "raster(clip, payload)",
+        "controlled by",
+        "defn shade at",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+}

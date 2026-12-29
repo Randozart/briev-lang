@@ -22,6 +22,25 @@ preserves the floating tag and the decoder respects the slot width.
 values, conditional expressions, nested calls and quoted punctuation.
 See the [investigation plan](docs/plans/2026-12-29-113438-control-liveness.md).
 
+## 2026-12-29 — Lost receiver selection in cell bodies
+
+The checker copied cell bodies into temporary declarations. Pre-guard HIR
+then saw an inferred receiver without the selection recorded on the copy.
+An unrelated writer could cause a false overlap error. Checking the original
+statements fixes both cell forms. The [regression](tests/pointer_slice_mutation.rs)
+also swaps in the actual writer and requires rejection.
+See the [plan](docs/plans/2026-12-29-161657-borrowed-member-dispatch.md).
+
+## 2026-12-29 — Inferred receivers and callback writes
+
+The [pointer tests](tests/pointer_slice_mutation.rs) reproduced two opposite
+errors. A writer on an unrelated type caused false overlap errors on an
+inferred reader. A callback sharing a free function's name could receive
+the same mutable pointer twice without a diagnostic. The checker now
+projects member selection and callback signatures into pre-guard HIR.
+Callback calls also require the declared argument count. The [plan](docs/plans/2026-12-29-153652-checked-dispatch.md)
+records the forwarding and escape controls.
+
 ## 2026-12-29 — A later declaration erased pointer writes
 
 The [pointer regressions](tests/pointer_slice_mutation.rs) reproduced a

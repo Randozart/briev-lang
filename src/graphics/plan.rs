@@ -2,7 +2,7 @@ mod interface;
 use super::{Shape, math::Function};
 use crate::ast::BinaryOpKind;
 pub(super) use interface::Profile;
-use interface::{Interface, Mode, Transfer};
+use interface::{Interface, Mode, Transfer, Uses};
 use std::{collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +75,8 @@ struct Draw<'a> {
 }
 
 struct Step {
+    allowed: Uses,
+    varying_parent: Option<usize>,
     origin: Option<Rc<str>>,
     value: Value,
     inputs: Vec<usize>,
@@ -84,7 +86,7 @@ struct Step {
 #[derive(Default)]
 pub(super) struct Plan {
     steps: Vec<Step>,
-    pub depth: usize,
+    pub guards: Vec<Value>,
     pub origin: Option<Rc<str>>,
 }
 
@@ -93,7 +95,48 @@ impl Plan {
         self.steps.len()
     }
 
+    fn varying_guard(&self) -> Option<usize> {
+        self.guards
+            .iter()
+            .find(|guard| guard.rate > Rate::Draw)
+            .map(|g| g.id)
+    }
+
+    fn placement(&self, op: &Kind, rate: Rate, args: &[Value]) -> Result<Uses, String> {
+        match op {
+            Kind::Raster(_) => return Ok(Uses::FRAGMENT),
+            Kind::Input(_) if rate > Rate::Draw => return Ok(Uses::VERTEX),
+            _ => (),
+        }
+        let mut allowed = Uses::BOTH;
+        for v in args.iter().chain(&self.guards) {
+            allowed = allowed.intersect(self.steps[v.id].allowed);
+            if allowed.empty() {
+                let deps = args
+                    .iter()
+                    .chain(&self.guards)
+                    .map(|a| {
+                        let step = &self.steps[a.id];
+                        format!("%{} {} ({})", a.id, step.kind, step.allowed.label())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "G042: {deps} -> {op} requires incompatible stages. Transfer geometry with raster(clip, payload) before the decision or compute on geometry before raster."
+                ));
+            }
+        }
+        Ok(allowed)
+    }
+
     pub fn diagnostic(&self, reason: String) -> String {
+        let reason = match self.guards.last() {
+            Some(g) => format!(
+                "{reason}\n  controlled by %{} {} ({:?})",
+                g.id, self.steps[g.id].kind, g.rate
+            ),
+            None => reason,
+        };
         match &self.origin {
             Some(trace) => format!("{reason}\n  call path: {trace}"),
             None => reason,
@@ -117,6 +160,8 @@ impl Plan {
             request: Request::default(),
         };
         self.steps.push(Step {
+            allowed: self.placement(&op, rate, args)?,
+            varying_parent: self.varying_guard(),
             origin: self.origin.clone(),
             value,
             kind: op,
@@ -132,18 +177,6 @@ impl Plan {
         let mut rate = Rate::Constant;
         for a in args {
             a.unmarked()?;
-            if (rate == Rate::Fragment && a.geometry())
-                || (a.rate == Rate::Fragment && matches!(rate, Rate::Instance | Rate::Vertex))
-            {
-                let producer = args
-                    .iter()
-                    .find(|v| v.geometry())
-                    .ok_or("missing geometry input")?;
-                return Err(format!(
-                    "G042: {} reaches fragment {op} without transfer. Compute {op} on geometry inputs before raster when possible, or pass this input through raster(clip, payload) before {op}",
-                    self.steps[producer.id].kind
-                ));
-            }
             rate = rate.max(a.rate);
         }
         self.add(shape, rate, op, args)
@@ -174,7 +207,7 @@ impl Plan {
     }
 
     pub fn raster(&mut self, clip: Value, payload: Value, path: &str) -> Result<Value, String> {
-        if self.depth != 0 {
+        if !self.guards.is_empty() {
             return Err(
                 "conditional raster is unsupported. Transfer the payload before the choice".into(),
             );
@@ -273,6 +306,23 @@ impl Plan {
                 "%{id} {rate} {}{refs} -> {}\n",
                 s.kind, s.value.shape
             ));
+            if let Kind::Choice { .. } = s.kind {
+                let test = self.steps[s.inputs[0]].value;
+                let control = s
+                    .varying_parent
+                    .or_else(|| (test.rate > Rate::Draw).then_some(test.id));
+                let reason = control.map_or_else(
+                    || "draw-uniform".to_string(),
+                    |v| format!("potentially varying via %{v}"),
+                );
+                report.push_str(&format!(
+                    "  predicate %{} ({:?}), control {reason}, legal {}, used {}\n",
+                    test.id,
+                    test.rate,
+                    s.allowed.label(),
+                    interface.uses[id].label()
+                ));
+            }
         }
         report.push_str(&format!("fragment output 0 = %{}\n", result.id));
         report.push_str(&interface.describe(profile, clip));

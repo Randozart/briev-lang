@@ -1406,21 +1406,30 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             return;
         };
         let HirStmtKind::Let {
-            ty: Some(ty),
-            names,
-            ..
+            ty, names, expr, ..
         } = &stmt.kind
         else {
             return;
         };
-        if names.len() <= 1 {
-            projection.record_owner(
-                HirValueKey::Let {
-                    statement: stmt.id,
-                    binding: 0,
-                },
-                ty,
-            );
+        if names.len() > 1 {
+            return;
+        }
+        let key = HirValueKey::Let {
+            statement: stmt.id,
+            binding: 0,
+        };
+        if let Some(ty) = ty {
+            projection.record_owner(key, ty);
+            return;
+        }
+        // 2026-12-29: the initializer use still names the outer declaration
+        // after rebinding. Retire when every let has a checked HIR signature.
+        if let Some(source) = expr
+            .as_ref()
+            .and_then(|e| self.layer.value_versions.expression_uses.get(&e.id))
+            && let Some(params) = projection.functions.get(&source.value)
+        {
+            projection.functions.insert(key, params.clone());
         }
     }
 
@@ -1439,8 +1448,8 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 {
                     self.mark_observable_unknown(stmt.id);
                 }
+                self.visit_let_stmt(stmt.id, name, names, expr.as_ref());
                 self.project_let_owner(stmt);
-                self.visit_let_stmt(stmt.id, name, names, expr.as_ref())
             }
             HirStmtKind::Assign(lhs, rhs) => self.visit_assign_stmt(lhs, rhs),
             HirStmtKind::ArrowAssign { target, value, .. } => {
@@ -2493,7 +2502,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         let shadowed =
             self.state.lookup(callee).is_some() || self.semantics.globals.contains_key(callee);
         if shadowed && let Some(projection) = &mut self.body_projection {
-            projection.shadowed.insert(call);
+            projection.shadowed.insert(call, self.state.lookup(callee));
         }
         let opaque = callee.ends_with('#') || self.semantics.opaque_call_names.contains(callee);
         let targets = self
@@ -3298,7 +3307,8 @@ fn contains_local_borrow(stmt: &HirStmt) -> bool {
 #[derive(Default)]
 pub(crate) struct BodyBindings {
     pub uses: BTreeMap<NodeId, HirValueKey>,
-    pub shadowed: BTreeSet<NodeId>,
+    pub shadowed: BTreeMap<NodeId, Option<HirValueKey>>,
+    pub functions: BTreeMap<HirValueKey, Vec<crate::ast::Type>>,
     owners: BTreeMap<HirValueKey, String>,
 }
 
@@ -3312,7 +3322,9 @@ impl BodyBindings {
     }
 
     fn record_owner(&mut self, key: HirValueKey, ty: &crate::ast::Type) {
-        if let Some(owner) = Self::owner(ty) {
+        if let crate::ast::Type::Function(params, _) = ty {
+            self.functions.insert(key, params.clone());
+        } else if let Some(owner) = Self::owner(ty) {
             self.owners.insert(key, owner.to_owned());
         }
     }

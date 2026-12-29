@@ -862,7 +862,13 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_call(&self, name: &str, args: &[Expr], state: &WalkState, run: &mut RunState) {
-        if self.ambiguous.contains(name) {
+        // 2026-12-29: a value call cannot inherit a free declaration's
+        // affine proof. Retire with declaration-keyed region analysis.
+        if self.ambiguous.contains(name)
+            || state.values.contains_key(name)
+            || state.pointers.contains_key(name)
+            || self.is_global(name)
+        {
             run.sink.complete = false;
             return;
         }

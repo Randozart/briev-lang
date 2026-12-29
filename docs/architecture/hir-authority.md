@@ -138,9 +138,30 @@ exports, sync groups, cells, type members and inherent implementations.
 Each selected body records the compatible targets at each HIR call node.
 Scope, bounded rest arity, declared receiver type and receiver offset
 constrain the candidates. A receiver binding is identified by its HIR key,
-so a nested local of the same name expires with its scope. Inferred and
-dynamic receivers can remain unresolved. Never infer a scalar or fresh
-return from an unresolved receiver or a shadowed direct call.
+so a nested local of the same name expires with its scope.
+
+The [checked call projection](../plans/2026-12-29-153652-checked-dispatch.md)
+bridges one immutable check and its pre-guard lowering. The checker records
+a member's owner, declared parameter types and validated receiver offset.
+Lowering matches the live expression by address and assigns the evidence to
+its NodeId. Only a unique declaration matching that owner, name and signature
+can narrow the candidate set. The temporary map dies before elaboration.
+The [shared member checker](../plans/2026-12-29-161657-borrowed-member-dispatch.md)
+borrows the original statements of cell transactions and definitions,
+object members, operators and trait defaults. The context needs only the
+member name to qualify diagnostics. Checking a temporary copy would lose
+the original occurrence even when the source span is identical.
+Cloned expressions cannot identify live source occurrences. Missing or
+conflicting evidence leaves structural analysis in charge. Never infer a
+scalar or fresh return from an unresolved receiver or a shadowed direct call.
+
+Function values have no edge to a same-named free declaration. Checked
+signatures and lexical parameter or local signatures establish possible
+reads through pointers and slices, and writes through mutable ones. The
+standalone projection also follows local copies of callback parameters.
+The result remains opaque and the call potentially observable. The region
+walker declines a precise proof at a value call. This does not resolve
+dynamic targets or prove which globals a callback may access.
 
 The [effect graph](../../src/analysis/resource_effects.rs) propagates global
 access and observable effects to a fixed point. Each edge maps formal
@@ -149,8 +170,8 @@ still contributes conservative effects. The HIR alias projection retains
 writes through shadowed parameters. Calls without pointer inputs can use
 the cheaper scalar edge scan. The name-only API unions declarations after
 convergence. The region walker refuses a complete proof for ambiguous names
-and their callers. Same-arity overloads retain all compatible candidates
-until the typechecker supplies a unique declaration.
+and their callers. The public namespace forbids overloading. When duplicate direct declarations
+reach analysis, retain all compatible candidates regardless of source order.
 
 A fresh pointer result requires every target to prove a new allocation.
 The current proof accepts a direct allocation or an unchanged local

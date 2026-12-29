@@ -516,22 +516,51 @@ impl Analysis<'_> {
             {
                 continue;
             }
-            actuals.extend(self.value(arg).into_keys().map(|root| {
-                (
-                    formal,
-                    match root {
-                        Root::Global(name) => PointerRoot::Global(name),
-                        Root::Param(i) => PointerRoot::Param(i),
-                        Root::Local(_) => PointerRoot::Local,
-                        Root::Heap(_) => PointerRoot::Heap,
-                        _ => PointerRoot::Opaque,
-                    },
-                )
-            }));
+            actuals.extend(
+                self.value(arg)
+                    .into_keys()
+                    .map(|root| (formal, pointer_root(root))),
+            );
         }
         Edge {
             callee: callee.id,
             actuals,
+        }
+    }
+}
+
+fn pointer_root(root: Root) -> PointerRoot {
+    match root {
+        Root::Global(name) => PointerRoot::Global(name),
+        Root::Param(i) => PointerRoot::Param(i),
+        Root::Local(_) => PointerRoot::Local,
+        Root::Heap(_) => PointerRoot::Heap,
+        _ => PointerRoot::Opaque,
+    }
+}
+
+fn indirect_accesses(
+    analysis: &Analysis<'_>,
+    args: &[HirExpr],
+    params: &[Type],
+    direct: &mut ResourceEffects,
+) {
+    direct.observable = true;
+    for (arg, ty) in args
+        .iter()
+        .zip(params)
+        .filter(|(_, ty)| is_pointer_type(ty))
+    {
+        record_accesses(analysis.value(arg), is_mutable_pointer_type(ty), direct);
+    }
+}
+
+fn record_accesses(roots: Roots, mutable: bool, direct: &mut ResourceEffects) {
+    use crate::analysis::resource_effects::add_pointer_access;
+    for root in roots.into_keys().map(pointer_root) {
+        add_pointer_access(root.clone(), direct, false);
+        if mutable {
+            add_pointer_access(root, direct, true);
         }
     }
 }
@@ -565,7 +594,11 @@ pub(in crate::analysis) fn collect_edges(
             E::MethodCall { receiver, args, .. } => (Some(receiver.as_ref()), args),
             _ => return,
         };
-        for target in &body.sites[&expr.id].targets {
+        let site = &body.sites[&expr.id];
+        if let Some(params) = &site.indirect {
+            indirect_accesses(&analysis, args, params, direct);
+        }
+        for target in &site.targets {
             let actuals = receiver
                 .filter(|_| target.offset == 1)
                 .into_iter()

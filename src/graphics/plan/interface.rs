@@ -65,16 +65,40 @@ impl Transfer {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Uses {
+pub(super) struct Uses {
     vertex: bool,
     fragment: bool,
 }
 impl Uses {
+    pub(super) const BOTH: Self = Self {
+        vertex: true,
+        fragment: true,
+    };
+    pub(super) const VERTEX: Self = Self {
+        vertex: true,
+        fragment: false,
+    };
+    pub(super) const FRAGMENT: Self = Self {
+        vertex: false,
+        fragment: true,
+    };
+
+    pub(super) fn intersect(self, other: Self) -> Self {
+        Self {
+            vertex: self.vertex && other.vertex,
+            fragment: self.fragment && other.fragment,
+        }
+    }
+
+    pub(super) fn empty(self) -> bool {
+        !self.vertex && !self.fragment
+    }
+
     fn include(&mut self, other: Self) {
         self.vertex |= other.vertex;
         self.fragment |= other.fragment;
     }
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match (self.vertex, self.fragment) {
             (true, true) => "vertex+fragment",
             (true, false) => "vertex",
@@ -85,23 +109,30 @@ impl Uses {
 }
 
 // Variability alone cannot tell whether a uniform is read by one stage or both.
-fn stage_uses(plan: &Plan, live: &BTreeSet<usize>, root: usize) -> Vec<Uses> {
+fn stage_uses(plan: &Plan, live: &BTreeSet<usize>, root: usize) -> Result<Vec<Uses>, String> {
     let mut uses = vec![Uses::default(); plan.steps.len()];
     uses[root].fragment = true;
     for &id in live.iter().rev() {
         let step = &plan.steps[id];
+        let demanded = uses[id];
+        if (demanded.vertex && !step.allowed.vertex)
+            || (demanded.fragment && !step.allowed.fragment)
+        {
+            return Err(format!(
+                "G042: %{id} requires {} but permits {}. Transfer geometry with raster before fragment use.",
+                demanded.label(),
+                step.allowed.label()
+            ));
+        }
         let consumer = match step.kind {
-            Kind::Raster(_) => Uses {
-                vertex: true,
-                fragment: false,
-            },
+            Kind::Raster(_) => Uses::VERTEX,
             _ => uses[id],
         };
         step.inputs
             .iter()
             .for_each(|&arg| uses[arg].include(consumer));
     }
-    uses
+    Ok(uses)
 }
 
 struct Attribute {
@@ -118,7 +149,7 @@ struct Link<'a> {
 
 #[derive(Default)]
 pub(super) struct Interface<'a> {
-    uses: Vec<Uses>,
+    pub(super) uses: Vec<Uses>,
     attributes: Vec<Attribute>,
     uniforms: Vec<(usize, Uses)>,
     links: Vec<Link<'a>>,
@@ -133,7 +164,7 @@ impl<'a> Interface<'a> {
     ) -> Result<Self, String> {
         let mut out = Self::default();
         let mut location = 0;
-        let uses = stage_uses(plan, live, root);
+        let uses = stage_uses(plan, live, root)?;
         for &id in live {
             let s = &plan.steps[id];
             if profile == Profile::WebGl2 {

@@ -2760,6 +2760,11 @@ first matching arm whose guard succeeds. Only the selected result is
 evaluated. Check all paths statically, require Boolean conditions and a
 single common result shape, and keep local bindings inside their arm.
 The predicate contributes to the result's variation even for constant arms.
+A helper called inside a conditional region inherits its control dependencies.
+Execution in an arm requires a stage legal for both its inputs and its
+enclosing predicates. A uniform predicate cannot restore uniform execution
+inside potentially varying control. After the join, execution resumes under
+the enclosing control. Consumers determine which legal stages are needed.
 
 The initial subset accepts unguarded scalar literals, bindings and wildcards,
 with optional guards on bindings and wildcards. Require an unconditional

@@ -812,7 +812,7 @@ fn root_of_expr(
     }
 }
 
-fn add_pointer_access(root: PointerRoot, effects: &mut ResourceEffects, write: bool) {
+pub(super) fn add_pointer_access(root: PointerRoot, effects: &mut ResourceEffects, write: bool) {
     match root {
         PointerRoot::Global(name) => {
             if write {

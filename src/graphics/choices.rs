@@ -17,17 +17,17 @@ impl Eval<'_> {
                 predicate.shape
             ));
         }
-        if self.plan.depth >= 32 {
+        if self.plan.guards.len() >= 32 {
             return Err(
                 "graphics choice nesting exceeds 32. Split the decision on the host".into(),
             );
         }
-        self.plan.depth += 1;
+        self.plan.guards.push(predicate);
         let start = self.plan.cursor();
         let taken = yes(self)?.leaf()?;
         let split = self.plan.cursor();
         let fallback = no(self)?.leaf()?;
-        self.plan.depth -= 1;
+        self.plan.guards.pop();
         if taken.shape != fallback.shape {
             return Err(format!(
                 "choice results differ: {} and {}. Return the same shape from both arms",
