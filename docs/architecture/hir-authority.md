@@ -124,14 +124,25 @@ result on every arm. Expression blocks evaluate their result before
 restoring the enclosing checker and elaborator bindings.
 
 The early escape analysis tracks potential origins through match results,
-pattern bindings, nested loop and guard declarations, and block assignments. Its temporary occurrence index
-uses the identities of names in one immutable AST body. It does not survive
-a rewrite. Replace this bridge when resolved HIR identities reach the checker.
-Outer aliases still use the existing conservative name-based analysis. Loading
-an integer through a copy can return the contents safely. Returning the
-address, casting it to an integer, or loading another pointer retains
-the original checks. State stores and mutable overlap checks are independent.
-See the [checker tests](../../tests/pointer_slice_mutation.rs).
+pattern bindings, nested loop and guard declarations, and block assignments.
+It lowers the body once and resolves each expression use to the declaration
+from that same immutable HIR body. Parameter keys use a private sentinel for
+one standalone lowering and never cross a callable, revision or compilation.
+Only the declaration projection is retained; scratch effects, versions and
+ownership facts are discarded. The keys retire when the checker consumes one
+shared checked callable. An AST occurrence index is no longer an authority.
+Address-of a pointer or slice root follows the pointee, while address-of a
+value root retains the binding's storage origin; unknown shapes keep both
+possibilities rather than weakening an escape diagnostic.
+
+Alias-overlap and call-overlap checks still use conservative name-based
+records. Closures and lambdas are not independently checked by this
+pre-guard pass, and version-sensitive effects remain with the shared fact
+layer. Loading an integer through a copy can return the contents safely.
+Returning the address, casting it to an integer, or loading another pointer
+retains the original checks. State stores and mutable overlap checks are
+independent. See the [checker tests](../../tests/pointer_slice_mutation.rs)
+and the [migration plan](../plans/2026-12-29-070510-hir-pointer-origin-identity.md).
 
 ### Loop binding boundary
 

@@ -41,13 +41,6 @@ struct AliasInfo {
     /// means the offset is dynamic and cannot prove disjointness.
     offset: Option<i64>,
     mutable: bool,
-    /// Locals this alias may have referred to at some assignment site. The
-    /// flow-insensitive union keeps an escape visible even when a later
-    /// assignment moves the variable back to global storage.
-    may_local: BTreeSet<String>,
-    /// Parameter indices this alias may derive from. Storing such a pointer in
-    /// state is rejected because the caller's storage lifetime is unknown.
-    may_param: BTreeSet<usize>,
 }
 
 /// Full program check invoked by the typechecker after body checking.
@@ -454,59 +447,11 @@ fn alias_from_expr(
     };
     let mutable = ty.map(is_mutable_pointer_type).unwrap_or(source_mutable);
     let (root, offset) = root_and_offset(expr, aliases, locals, global_types);
-    let mut may_local = BTreeSet::new();
-    if let PlaceRoot::Local(name) = &root {
-        may_local.insert(name.clone());
-    }
-    collect_local_alias_sources(expr, aliases, &mut may_local);
-    let mut may_param = BTreeSet::new();
-    if let PlaceRoot::Param(index) = &root {
-        may_param.insert(*index);
-    }
-    collect_param_alias_sources(expr, aliases, &mut may_param);
     Some(AliasInfo {
         root,
         offset,
         mutable,
-        may_local,
-        may_param,
     })
-}
-
-fn collect_local_alias_sources(
-    expr: &Expr,
-    aliases: &HashMap<String, AliasInfo>,
-    out: &mut BTreeSet<String>,
-) {
-    match expr {
-        Expr::Identifier(name) => {
-            if let Some(alias) = aliases.get(name) {
-                out.extend(alias.may_local.iter().cloned());
-            }
-        }
-        Expr::Cast(inner, _) | Expr::Deref(inner) => {
-            collect_local_alias_sources(inner, aliases, out);
-        }
-        _ => {}
-    }
-}
-
-fn collect_param_alias_sources(
-    expr: &Expr,
-    aliases: &HashMap<String, AliasInfo>,
-    out: &mut BTreeSet<usize>,
-) {
-    match expr {
-        Expr::Identifier(name) => {
-            if let Some(alias) = aliases.get(name) {
-                out.extend(alias.may_param.iter().copied());
-            }
-        }
-        Expr::Cast(inner, _) | Expr::Deref(inner) => {
-            collect_param_alias_sources(inner, aliases, out);
-        }
-        _ => {}
-    }
 }
 
 fn collect_aliases(
@@ -526,8 +471,6 @@ fn collect_aliases(
                     root: PlaceRoot::Param(i),
                     offset: None,
                     mutable: is_mutable_pointer_type(ty),
-                    may_local: BTreeSet::new(),
-                    may_param: [i].into_iter().collect(),
                 },
             )
         })
@@ -561,8 +504,6 @@ fn merge_alias(existing: AliasInfo, new: AliasInfo) -> AliasInfo {
         root,
         offset,
         mutable: existing.mutable || new.mutable,
-        may_local: existing.may_local.union(&new.may_local).cloned().collect(),
-        may_param: existing.may_param.union(&new.may_param).copied().collect(),
     }
 }
 
@@ -619,20 +560,6 @@ fn collect_aliases_in_stmts(
     }
 }
 
-fn lhs_is_global(lhs: &Expr, alias: AliasCtx<'_>) -> bool {
-    let locals = alias.locals;
-    let outer = |name: &String| {
-        !locals.contains(name) && matches!(alias.bindings.key(name), OriginKey::Outer(_))
-    };
-    match lhs {
-        Expr::Identifier(name) => outer(name),
-        Expr::Index(base, _) | Expr::Field(base, _) => {
-            matches!(base.as_ref(), Expr::Identifier(name) if outer(name))
-        }
-        _ => false,
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Taint {
     locals: BTreeSet<String>,
@@ -648,183 +575,6 @@ impl Taint {
     fn is_empty(&self) -> bool {
         self.locals.is_empty() && self.params.is_empty()
     }
-}
-
-#[derive(Clone, Copy)]
-struct AliasCtx<'a> {
-    bindings: &'a ArmBindings,
-    aliases: &'a HashMap<String, AliasInfo>,
-    locals: &'a HashSet<String>,
-    global_types: &'a HashMap<String, Option<Type>>,
-}
-
-// 2026-12-28: the early AST has no HIR declaration IDs. Keep occurrence
-// identity local to this immutable body. Keys are never dereferenced or
-// persisted. Replace this index when the checker consumes resolved HIR.
-#[derive(Default)]
-struct ArmBindings {
-    occurrences: HashMap<*const String, usize>,
-    next: usize,
-}
-
-impl ArmBindings {
-    fn declare(&mut self, name: &String) -> usize {
-        self.next += 1;
-        self.occurrences.insert(std::ptr::from_ref(name), self.next);
-        self.next
-    }
-
-    fn key(&self, name: &String) -> OriginKey {
-        match self.occurrences.get(&std::ptr::from_ref(name)) {
-            Some(id) => OriginKey::Scoped(*id),
-            None => OriginKey::Outer(name.clone()),
-        }
-    }
-
-    fn record(&mut self, expr: &Expr, scope: &HashMap<String, usize>) {
-        let Expr::Identifier(name) = expr else { return };
-        if let Some(id) = scope.get(name) {
-            self.occurrences.insert(std::ptr::from_ref(name), *id);
-        }
-    }
-
-    fn index_block(&mut self, body: &[Statement], item: Option<&String>) {
-        let mut scope = HashMap::new();
-        if let Some(item) = item {
-            scope.insert(item.clone(), self.declare(item));
-        }
-        for stmt in body {
-            // Resolve the initializer before introducing the new declaration.
-            if !scope.is_empty() {
-                crate::ast::visit::walk_stmts(std::slice::from_ref(stmt), &mut |e| {
-                    self.record(e, &scope)
-                });
-            }
-            // Inner declarations supersede the outer occurrence mapping
-            // only in their own bodies. The loop bound keeps its old binding.
-            match stmt {
-                Statement::Let { name, names, .. } => {
-                    let bound = if names.len() <= 1 {
-                        std::slice::from_ref(name)
-                    } else {
-                        names.as_slice()
-                    };
-                    bound.iter().for_each(|n| {
-                        scope.insert(n.clone(), self.declare(n));
-                    });
-                }
-                Statement::Guarded(_, inner)
-                | Statement::Block(inner)
-                | Statement::SyncBlock(inner)
-                | Statement::Mutex(inner)
-                | Statement::Defer(inner) => self.index_block(inner, None),
-                Statement::Foreach { item, body, .. } => self.index_block(body, Some(item)),
-                _ => {}
-            }
-        }
-    }
-
-    fn index_arm(&mut self, arm: &crate::ast::MatchArm) {
-        use crate::ast::visit::walk_expr;
-        let mut scope = HashMap::new();
-        super::tail_carrier::collect_pattern_bindings(&arm.pattern, &mut |name| {
-            let id = *scope
-                .entry(name.clone())
-                .or_insert_with(|| self.declare(name));
-            self.occurrences.insert(std::ptr::from_ref(name), id);
-        });
-        if scope.is_empty() {
-            return;
-        }
-        if let Some(guard) = &arm.guard {
-            walk_expr(guard, &mut |e| self.record(e, &scope));
-        }
-        walk_expr(&arm.body, &mut |e| self.record(e, &scope));
-    }
-
-    fn index(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Match(_, arms) => arms.iter().for_each(|arm| self.index_arm(arm)),
-            Expr::Block(body) => self.index_block(body, None),
-            _ => {}
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-enum OriginKey {
-    Outer(String),
-    Scoped(usize),
-}
-
-struct TaintCtx<'a> {
-    alias: AliasCtx<'a>,
-    taints: &'a HashMap<OriginKey, Taint>,
-    return_carriers: &'a HashMap<String, bool>,
-}
-
-fn check_escapes(
-    params: &[(String, Type)],
-    body: &[Statement],
-    ctx: &TaintCtx<'_>,
-) -> Vec<TypeError> {
-    let mut errors = Vec::new();
-    // Lower only if a suspected local return actually needs a proof.
-    let closed =
-        std::cell::LazyCell::new(|| crate::hir::fact_layer::closed_scalar_borrows(params, body));
-    check_escape_stmts(body, ctx, &mut errors, Some(&|| *closed));
-    crate::ast::visit::walk_stmts(body, &mut |expr| {
-        if let Expr::Block(block) = expr {
-            check_escape_stmts(block, ctx, &mut errors, None);
-        }
-    });
-    errors
-}
-
-fn check_escape_stmts(
-    stmts: &[Statement],
-    ctx: &TaintCtx<'_>,
-    errors: &mut Vec<TypeError>,
-    scalar_proof: Option<&dyn Fn() -> bool>,
-) {
-    for stmt in stmts {
-        match stmt {
-            Statement::Term(Some(expr)) | Statement::Tail(expr) => {
-                errors.extend(return_escape(expr, ctx, scalar_proof));
-            }
-            Statement::Assign(lhs, rhs) if lhs_is_global(lhs, ctx.alias) => {
-                let taint = expr_taint(rhs, ctx);
-                if let Some(name) = taint.locals.first() {
-                    errors.push(dangling_state_error(name));
-                } else if let Some(index) = taint.params.first() {
-                    errors.push(escaped_param_error(*index));
-                }
-            }
-            Statement::Guarded(_, body)
-            | Statement::Block(body)
-            | Statement::SyncBlock(body)
-            | Statement::Defer(body)
-            | Statement::Mutex(body) => check_escape_stmts(body, ctx, errors, None),
-            Statement::Foreach { body, .. } => check_escape_stmts(body, ctx, errors, None),
-            _ => {}
-        }
-    }
-}
-
-fn return_escape(
-    expr: &Expr,
-    ctx: &TaintCtx<'_>,
-    scalar_proof: Option<&dyn Fn() -> bool>,
-) -> Option<TypeError> {
-    let taint = expr_taint(expr, ctx);
-    let name = taint.locals.first()?;
-    // 2026-12-28: scalar loads can inherit address taint. Only a complete
-    // body proof can discharge a return. Nested returns and state stores
-    // keep the conservative checks until their control flow is proven.
-    if scalar_proof.is_some_and(|prove| prove()) {
-        return None;
-    }
-    Some(dangling_return_error(name))
 }
 
 fn dangling_return_error(name: &str) -> TypeError {
@@ -859,232 +609,7 @@ fn escaped_param_error(index: usize) -> TypeError {
     }
 }
 
-fn expr_taint(expr: &Expr, ctx: &TaintCtx<'_>) -> Taint {
-    match expr {
-        Expr::Identifier(name) => identifier_taint(name, ctx),
-        Expr::AddrOf(inner) => addr_taint(inner, ctx),
-        Expr::Cast(inner, _)
-        | Expr::Deref(inner)
-        | Expr::UnaryOp(_, inner)
-        | Expr::Field(inner, _)
-        | Expr::Index(inner, _) => expr_taint(inner, ctx),
-        Expr::BinaryOp(_, lhs, rhs) => {
-            let mut out = expr_taint(lhs, ctx);
-            out.merge(expr_taint(rhs, ctx));
-            out
-        }
-        // 2026-12-28: the selector controls the arm, while only its
-        // bound values and the arm result can carry addresses out.
-        Expr::Match(_, arms) => merge_expr_taints(arms.iter().map(|arm| arm.body.as_ref()), ctx),
-        Expr::Block(body) => match body.last() {
-            Some(Statement::Expression(value) | Statement::Tail(value)) => expr_taint(value, ctx),
-            _ => Taint::default(),
-        },
-        Expr::Tuple(items) | Expr::List(items) => merge_expr_taints(items.iter(), ctx),
-        Expr::StructLiteral { fields, .. } => {
-            merge_expr_taints(fields.iter().map(|(_, value)| value), ctx)
-        }
-        Expr::Call(callee, args, _) | Expr::MethodCall(_, callee, args, _)
-            if call_may_carry_pointer(callee, ctx.return_carriers) =>
-        {
-            merge_expr_taints(args.iter(), ctx)
-        }
-        Expr::Spawn { args, .. } => merge_expr_taints(args.iter(), ctx),
-        _ => Taint::default(),
-    }
-}
-
-fn identifier_taint(name: &String, ctx: &TaintCtx<'_>) -> Taint {
-    let mut out = Taint::default();
-    let key = ctx.alias.bindings.key(name);
-    if let Some(taint) = ctx.taints.get(&key) {
-        out.merge(taint.clone());
-    }
-    if matches!(key, OriginKey::Scoped(_)) {
-        return out;
-    }
-    if let Some(alias) = ctx.alias.aliases.get(name) {
-        out.locals.extend(alias.may_local.iter().cloned());
-        out.params.extend(alias.may_param.iter().copied());
-    }
-    out
-}
-
-fn addr_taint(inner: &Expr, ctx: &TaintCtx<'_>) -> Taint {
-    let mut out = Taint::default();
-    let mut place = inner;
-    while let Expr::Field(base, _) | Expr::Index(base, _) = place {
-        place = base;
-    }
-    if let Expr::Identifier(name) = place {
-        if matches!(ctx.alias.bindings.key(name), OriginKey::Scoped(_)) {
-            out.locals.insert(name.clone());
-            return out;
-        }
-    }
-    match root_of_place(
-        inner,
-        ctx.alias.aliases,
-        ctx.alias.locals,
-        ctx.alias.global_types,
-    ) {
-        PlaceRoot::Local(name) => {
-            out.locals.insert(name);
-        }
-        PlaceRoot::Param(index) => {
-            out.params.insert(index);
-        }
-        PlaceRoot::Global(_) | PlaceRoot::Heap(_) | PlaceRoot::External(_) | PlaceRoot::Unknown => {
-        }
-    }
-    out
-}
-
-fn merge_expr_taints<'a>(exprs: impl Iterator<Item = &'a Expr>, ctx: &TaintCtx<'_>) -> Taint {
-    let mut out = Taint::default();
-    for expr in exprs {
-        out.merge(expr_taint(expr, ctx));
-    }
-    out
-}
-
-/// Local/parameter-derived pointers inside aggregate values (`Holder { p: &x }`,
-/// tuples, lists, calls returning aggregates). The fixed point follows copies
-/// and field writes so the wrapper escapes at the same boundary as a bare
-/// pointer.
-fn collect_taints(
-    stmts: &[Statement],
-    alias: AliasCtx<'_>,
-    return_carriers: &HashMap<String, bool>,
-) -> HashMap<OriginKey, Taint> {
-    // Match bindings inherit the scrutinee's possible origins. Follow
-    // them in the same fixed point as assignments and aggregate copies.
-    let mut taints: HashMap<OriginKey, Taint> = HashMap::new();
-    loop {
-        let before = taints.clone();
-        collect_taint_stmts(stmts, alias, return_carriers, &mut taints);
-        collect_arm_taints(stmts, alias, return_carriers, &mut taints);
-        if taints == before {
-            return taints;
-        }
-    }
-}
-
-fn collect_arm_taints(
-    stmts: &[Statement],
-    alias: AliasCtx<'_>,
-    return_carriers: &HashMap<String, bool>,
-    taints: &mut HashMap<OriginKey, Taint>,
-) {
-    crate::ast::visit::walk_stmts(stmts, &mut |expr| match expr {
-        Expr::Block(body) => collect_taint_stmts(body, alias, return_carriers, taints),
-        Expr::Match(selector, arms) => {
-            let origin = expr_taint(
-                selector,
-                &TaintCtx {
-                    alias,
-                    taints,
-                    return_carriers,
-                },
-            );
-            for arm in arms {
-                super::tail_carrier::collect_pattern_bindings(&arm.pattern, &mut |name| {
-                    merge_taint_map(taints, alias.bindings.key(name), origin.clone());
-                });
-            }
-        }
-        _ => {}
-    });
-}
-
-fn merge_taint_map(taints: &mut HashMap<OriginKey, Taint>, key: OriginKey, taint: Taint) {
-    if taint.is_empty() {
-        return;
-    }
-    taints.entry(key).or_default().merge(taint);
-}
-
-fn collect_taint_stmts(
-    stmts: &[Statement],
-    alias: AliasCtx<'_>,
-    return_carriers: &HashMap<String, bool>,
-    taints: &mut HashMap<OriginKey, Taint>,
-) {
-    for stmt in stmts {
-        match stmt {
-            Statement::Let {
-                name,
-                names,
-                expr: Some(expr),
-                ..
-            } => {
-                let taint = {
-                    let ctx = TaintCtx {
-                        alias,
-                        taints,
-                        return_carriers,
-                    };
-                    expr_taint(expr, &ctx)
-                };
-                if names.len() > 1 {
-                    names.iter().for_each(|n| {
-                        merge_taint_map(taints, alias.bindings.key(n), taint.clone())
-                    });
-                } else {
-                    merge_taint_map(taints, alias.bindings.key(name), taint);
-                }
-            }
-            Statement::Assign(lhs, rhs) => {
-                let taint = {
-                    let ctx = TaintCtx {
-                        alias,
-                        taints,
-                        return_carriers,
-                    };
-                    expr_taint(rhs, &ctx)
-                };
-                if taint.is_empty() {
-                    continue;
-                }
-                match lhs {
-                    Expr::Identifier(name) => {
-                        merge_taint_map(taints, alias.bindings.key(name), taint)
-                    }
-                    Expr::Field(base, _) | Expr::Index(base, _) => {
-                        if let Expr::Identifier(name) = base.as_ref() {
-                            merge_taint_map(taints, alias.bindings.key(name), taint);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Statement::Guarded(_, body)
-            | Statement::Block(body)
-            | Statement::SyncBlock(body)
-            | Statement::Defer(body)
-            | Statement::Mutex(body) => {
-                collect_taint_stmts(body, alias, return_carriers, taints);
-            }
-            Statement::Foreach {
-                item, list, body, ..
-            } => {
-                if let key @ OriginKey::Scoped(_) = alias.bindings.key(item) {
-                    let origins = expr_taint(
-                        list,
-                        &TaintCtx {
-                            alias,
-                            taints,
-                            return_carriers,
-                        },
-                    );
-                    merge_taint_map(taints, key, origins);
-                }
-                collect_taint_stmts(body, alias, return_carriers, taints);
-            }
-            _ => {}
-        }
-    }
-}
+mod escapes;
 
 /// Write offsets observed through one pointer alias. `None` in the set means a
 /// dynamic index whose overlap cannot be excluded.
@@ -1230,27 +755,10 @@ fn check_body(
     resources: &crate::analysis::resource_effects::ResourceMap,
     return_carriers: &HashMap<String, bool>,
 ) -> Vec<TypeError> {
-    let mut bindings = ArmBindings::default();
     let mut locals: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
     collect_local_names(body, &mut locals);
-    // Expression blocks carry their own statements. The AST walker visits
-    // each nested block once, including blocks inside returned match arms.
-    crate::ast::visit::walk_stmts(body, &mut |expr| bindings.index(expr));
     let aliases = collect_aliases(body, params, &locals, global_types);
-    let alias_ctx = AliasCtx {
-        bindings: &bindings,
-        aliases: &aliases,
-        locals: &locals,
-        global_types,
-    };
-    let taints = collect_taints(body, alias_ctx, return_carriers);
-    let taint_ctx = TaintCtx {
-        alias: alias_ctx,
-        taints: &taints,
-        return_carriers,
-    };
-    let mut errors = Vec::new();
-    errors.extend(check_escapes(params, body, &taint_ctx));
+    let mut errors = escapes::check(params, body, return_carriers);
     errors.extend(check_overlapping_aliases(body, &aliases));
     errors.extend(check_call_aliases(
         body,

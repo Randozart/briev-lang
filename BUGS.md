@@ -1,3 +1,19 @@
+## 2026-12-29 — Pointer escapes followed names and expired shadows
+
+A guard-local pointer `let r = q` made an outer integer `r` look address-derived,
+so the checker rejected a program that should return `7` in both guard outcomes.
+In the other direction, a `when`, `foreach` or `match` shadow hid a subsequent
+state write of `q as Int`, so a dangling pointer store was accepted. The
+[HIR pointer-origin migration](docs/plans/2026-12-29-070510-hir-pointer-origin-identity.md)
+lowers the immutable body once and resolves each use to its HIR declaration
+key instead of spelling or an AST occurrence index. The migration also keeps
+a container's local storage origin when taking `&arr[0]` or `&h.p` from a
+pointer-bearing aggregate, while `&p[0]` through a pointer follows its pointee.
+[Regression tests](tests/pointer_slice_mutation.rs) cover both diagnostic
+directions, pointer-parameter pointees, copied pointers, aggregate slots and
+native output. Alias overlap, call overlap, closure coverage and cross-revision
+identity remain separate.
+
 ## 2026-12-29 — Ownership projection missed expression-block declarations
 
 A nested match returned an expression block with a loop and local shadows.

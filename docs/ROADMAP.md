@@ -7,7 +7,7 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
-**[HIR declaration and memory effects](plans/2026-12-28-104630-hir-alias-provenance.md).** Reactor loop facts now check the guard, bound, update read and target against their declarations. Pointer reads keep the address and an unresolved memory access. [Direct pointer stores](plans/2026-12-28-123030-hir-pointee-writes.md) now preserve unrelated integer facts through reordered calls. Address exposure follows a declaration across assignments and joins. [Local pointer copies](plans/2026-12-28-160722-hir-local-pointer-lifetime.md) preserve formal pointee identity through direct forwarding. [Structured integer borrows](plans/2026-12-28-173615-hir-branch-loop-borrows.md) allow fresh ranges after the last enclosing guard, simple match or range loop. The [early return checker](plans/2026-12-28-193409-typed-return-provenance-batch.md) now shares the typed scalar transfer. Match arms preserve address origins and expression blocks restore enclosing types. Earlier path-specific retirement, retained calls, aggregate aliases and durable cross-pass declaration IDs remain open.
+**[HIR declaration and memory effects](plans/2026-12-28-104630-hir-alias-provenance.md).** Reactor loop facts now check the guard, bound, update read and target against their declarations. Pointer reads keep the address and an unresolved memory access. [Direct pointer stores](plans/2026-12-28-123030-hir-pointee-writes.md) now preserve unrelated integer facts through reordered calls. Address exposure follows a declaration across assignments and joins. [Local pointer copies](plans/2026-12-28-160722-hir-local-pointer-lifetime.md) preserve formal pointee identity through direct forwarding. [Structured integer borrows](plans/2026-12-28-173615-hir-branch-loop-borrows.md) allow fresh ranges after the last enclosing guard, simple match or range loop. The [early return checker](plans/2026-12-28-193409-typed-return-provenance-batch.md) now shares the typed scalar transfer. Match arms preserve address origins and expression blocks restore enclosing types. Early [pointer escape origins](plans/2026-12-29-070510-hir-pointer-origin-identity.md) now resolve uses through the same immutable HIR body; the AST occurrence index is retired, while name-based alias overlap and call overlap remain. Earlier path-specific retirement, retained calls, aggregate aliases and durable cross-pass declaration IDs remain open.
 
 **Compiler `66f822226` · 28 December 2026.** GitHub listed no open issues or pull requests at review. The [qualification record](plans/2026-12-28-102025-reactor-qualification-record.md) covers the native reactor fixes, applications and device limitations. The [current wave](plans/2026-12-28-085350-semantic-transparency-wave.md) includes all 44 runtime checks. Generated LLVM matched the baseline in all 42 modules.
 
@@ -27,8 +27,9 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
-Next trace early pointer checks across all acceptance paths and compare
-their bindings with checked HIR before retiring the occurrence index.
+Early pointer escapes now consume same-body HIR declaration keys. Next
+project alias-overlap and call-overlap onto that identity, then share one
+checked callable with the other consumers.
 Measure repeated lowering and per-owner reclamation costs independently.
 Keep persistent proof hits disabled pending checked replay.
 

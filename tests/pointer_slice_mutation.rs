@@ -8,7 +8,7 @@ use briev_compiler::analysis::thread_plan::run_thread_gate;
 use briev_compiler::ast::{Expr, TopLevel, Type};
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::config_tuning::{
-    ContractGatePolicy, install_thread_local_contract_gate_policy,
+    install_thread_local_contract_gate_policy, ContractGatePolicy,
 };
 use briev_compiler::interpreter::Interpreter;
 use briev_compiler::lexer::tokenize;
@@ -859,4 +859,102 @@ fn overflowing_alias_offsets_do_not_prove_disjointness() {
         let message = type_error(&source);
         assert!(message.contains("overlap"), "{message}");
     }
+}
+
+#[test]
+fn guarded_pointer_shadow_does_not_escape_as_outer_integer() {
+    let source = "defn read_outer(n: Int) -> Int {
+        let x: Int = 2; let q: Ptr<const Int> = &x;
+        let r: Int = 7; when n > 0 { let r = q; } term r;
+    }";
+    parse_and_check("outer_integer.bv", source).expect("shadow ends with guard");
+    let run = format!(
+        "{source}\nnode start [beginprogram][true] {{ Print#(read_outer(0)); Print#(\" \"); Print#(read_outer(1)); endprogram; }}"
+    );
+    for mode in ["0", "1"] {
+        assert_eq!(
+            build_native_output(&run, "outer_integer", Some(mode)),
+            "7 7"
+        );
+    }
+}
+
+#[test]
+fn expired_shadow_cannot_hide_a_state_escape() {
+    for branch in [
+        "when n > 0 { let saved: Int = 0; }",
+        "foreach saved in 0..n { let seen = saved; }",
+        "match n { saved => { let seen = saved; } };",
+    ] {
+        let source = format!(
+            "let saved: Int = 0;
+            defn bad(n: Int) {{
+                let x: Int = 2; let q: Ptr<const Int> = &x;
+                {branch} saved = q as Int;
+            }}"
+        );
+        let message = type_error(&source);
+        assert!(
+            message.contains("dangling pointer error") && message.contains("in state"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn address_of_pointee_and_container_places_are_distinguished() {
+    let container = r#"
+defn bad(p: Ptr<const Int>) -> Ptr<Ptr<const Int>> {
+    let arr: Ptr<const Int>[1] = [p];
+    term &arr[0];
+};
+"#;
+    let message = type_error(container);
+    assert!(
+        message.contains("dangling pointer error") && message.contains("'arr'"),
+        "{message}"
+    );
+
+    let field = r#"
+obj Holder { p: Ptr<const Int>; }
+defn bad(p: Ptr<const Int>) -> Ptr<Ptr<const Int>> {
+    let h: Holder = Holder { p: p };
+    term &h.p;
+};
+"#;
+    let message = type_error(field);
+    assert!(
+        message.contains("dangling pointer error") && message.contains("'h'"),
+        "{message}"
+    );
+
+    for source in [
+        r#"
+defn pointee(p: Ptr<const Int>) -> Ptr<const Int> {
+    term &p[0];
+};
+"#,
+        r#"
+defn copied(p: Ptr<const Int>) -> Ptr<const Int> {
+    let q: Ptr<const Int> = p;
+    term &q[0];
+};
+"#,
+    ] {
+        parse_and_check("pointer_pointee_place.bv", source)
+            .expect("a pointer place addresses the caller-owned pointee");
+    }
+
+    let local = r#"
+defn bad() -> Ptr<const Int> {
+    let x: Int = 1;
+    let q: Ptr<const Int> = &x;
+    term &q[0];
+};
+"#;
+    let message = type_error(local);
+    assert!(
+        message.contains("dangling pointer error") && message.contains("'x'"),
+        "{message}"
+    );
 }
