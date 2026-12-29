@@ -10960,7 +10960,7 @@ fn first_param_is_receiver(param_ty: &Type, type_name: &str) -> bool {
 /// Before 2026-10-16, `buf.put_u8(2)` matched `2:Int` against `params[0]`
 /// (the `sink: ByteBuf` receiver) and reported a spurious "expected ByteBuf,
 /// found Int".
-fn member_receiver_offset(
+pub(crate) fn member_receiver_offset(
     params: &[Type],
     type_name: &str,
     name: &str,

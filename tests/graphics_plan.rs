@@ -678,3 +678,28 @@ fn late_webgl_error_traces_the_live_transfer_only() {
     }
     inspect(&source.replace("linear(v)", "v"), &args).expect("dead transfer ignored");
 }
+
+// Replace these refusals with the same draws and pixel checks when structured
+// control becomes legal. Rejecting a malformed fixture would prove nothing.
+#[test]
+fn straight_line_decision_builds_but_branch_forms_are_staged() {
+    let source = include_str!("fixtures/graphics/decision.abv");
+    let args = "--entry shade --vertex clip,axis --draw weights";
+    let dir = tempfile::tempdir().unwrap();
+    build(dir.path(), source, args).expect("straight-line control");
+    let options = format!("{args} --target webgl2");
+    let guarded = source.replace("let positive", "when x > 0.0 { term 1.0; }; let positive");
+    let matched = source.replace("fourth * fourth;", "match 0 { 0 => fourth, _ => x, };");
+    for (candidate, reason) in [
+        (guarded, "when is unsupported"),
+        (matched, "unsupported graphics expression match"),
+    ] {
+        rejects(&candidate, &options, reason);
+        let fresh = tempfile::tempdir().unwrap();
+        let error = build(fresh.path(), &candidate, args).expect_err("branch silently accepted");
+        assert!(error.contains(reason), "{error}");
+        for suffix in ["vert.glsl", "frag.glsl", "bindings.json"] {
+            assert!(!fresh.path().join(format!("fixture.{suffix}")).exists());
+        }
+    }
+}

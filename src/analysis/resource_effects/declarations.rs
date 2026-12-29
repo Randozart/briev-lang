@@ -1,0 +1,231 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+//! 2026-12-29: one pre-guard declaration space for both pointer analyses.
+//! Retire this index when checked HIR owns the same revision and call sites.
+
+use crate::ast::{Definition, Statement, TopLevel, Transaction, Type, VariadicParam};
+use crate::hir::{
+    HirCallable, HirCallableKind,
+    ids::{DefId, IdSupply},
+    lower,
+};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Definition(&'a Definition),
+    Transaction(&'a Transaction),
+}
+
+pub(crate) struct CallableInfo<'a> {
+    pub id: DefId,
+    pub name: &'a str,
+    pub params: &'a [(String, Type)],
+    pub body: &'a [Statement],
+    pub source: Source<'a>,
+    pub owner: Option<&'a str>,
+    pub member: bool,
+    rest: Option<&'a VariadicParam>,
+}
+
+impl CallableInfo<'_> {
+    pub fn lower(&self, ids: &mut IdSupply) -> HirCallable {
+        use HirCallableKind::*;
+        let mut callable = match self.source {
+            Source::Definition(d) => lower::lower_definition_with_id(
+                d,
+                if self.member { MemberDefn } else { Defn },
+                (false, None),
+                ids,
+                self.id,
+            ),
+            Source::Transaction(t) => lower::lower_transaction_with_id(
+                t,
+                if self.member {
+                    MemberTransaction
+                } else {
+                    Transaction
+                },
+                (false, None),
+                ids,
+                self.id,
+            ),
+        };
+        callable.owner = self.owner.map(str::to_owned);
+        callable
+    }
+
+    fn accepts(&self, supplied: usize) -> bool {
+        let Some(rest) = self.rest else {
+            return self.params.len() == supplied;
+        };
+        let fixed = self.params.len().saturating_sub(1);
+        supplied
+            .checked_sub(fixed)
+            .is_some_and(|n| n >= rest.min && rest.max.is_none_or(|m| n <= m))
+    }
+
+    fn method_offset(&self, supplied: usize) -> Option<usize> {
+        if !self.member {
+            return None;
+        }
+        let types: Vec<_> = self.params.iter().map(|(_, ty)| ty.clone()).collect();
+        crate::typechecker::member_receiver_offset(&types, self.owner?, self.name, supplied).ok()
+    }
+
+    pub fn formal(&self, index: usize) -> usize {
+        if self.rest.is_some() {
+            index.min(self.params.len().saturating_sub(1))
+        } else {
+            index
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Declarations<'a> {
+    pub entries: Vec<CallableInfo<'a>>,
+    names: HashMap<&'a str, Vec<DefId>>,
+}
+
+/// The receiver occupies formal zero only for explicit receivers and UFCS.
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    pub id: DefId,
+    pub offset: usize,
+}
+
+impl<'a> Declarations<'a> {
+    pub fn new(items: &'a [TopLevel], ids: &mut IdSupply) -> Self {
+        let mut result = Self::default();
+        for item in items {
+            result.collect(item, None, false, ids);
+        }
+        result
+    }
+
+    fn collect(
+        &mut self,
+        item: &'a TopLevel,
+        owner: Option<&'a str>,
+        member: bool,
+        ids: &mut IdSupply,
+    ) {
+        match item {
+            TopLevel::Definition(d) => self.push(Source::Definition(d), owner, member, ids),
+            TopLevel::Transaction(t) => self.push(Source::Transaction(t), owner, member, ids),
+            TopLevel::Export(e) => self.collect(&e.inner, owner, member, ids),
+            TopLevel::SyncGroup { item, .. } => self.collect(item, owner, member, ids),
+            TopLevel::Cell(c) => {
+                for t in &c.transactions {
+                    self.push(Source::Transaction(t), Some(&c.name), false, ids);
+                }
+                for d in &c.definitions {
+                    self.push(Source::Definition(d), Some(&c.name), false, ids);
+                }
+            }
+            TopLevel::TypeDef(td) => {
+                for m in &td.body.members {
+                    self.collect(m, Some(&td.name), true, ids);
+                }
+            }
+            TopLevel::Impl(imp) => {
+                for d in &imp.functions {
+                    self.push(Source::Definition(d), Some(&imp.target), true, ids);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn push(
+        &mut self,
+        source: Source<'a>,
+        owner: Option<&'a str>,
+        member: bool,
+        ids: &mut IdSupply,
+    ) {
+        let (name, params, body, rest) = match source {
+            Source::Definition(d) => (&d.name, &d.parameters, &d.body, d.variadic_param.as_ref()),
+            Source::Transaction(t) => (&t.name, &t.parameters, &t.body, t.variadic_param.as_ref()),
+        };
+        let id = ids.def();
+        debug_assert_eq!(id.0 as usize, self.entries.len());
+        self.names.entry(name).or_default().push(id);
+        self.entries.push(CallableInfo {
+            id,
+            name,
+            params,
+            body,
+            source,
+            owner,
+            member,
+            rest,
+        });
+    }
+
+    pub fn get(&self, id: DefId) -> &CallableInfo<'a> {
+        &self.entries[id.0 as usize]
+    }
+
+    fn named(&self, name: &str) -> impl Iterator<Item = &CallableInfo<'a>> {
+        self.names
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|id| self.get(*id))
+    }
+
+    pub fn has_pointer_inputs(&self, name: &str) -> bool {
+        self.named(name)
+            .any(|d| d.params.iter().any(|(_, ty)| super::pointer_like_type(ty)))
+    }
+
+    pub fn direct(&self, caller: DefId, name: &str, arity: usize) -> Vec<Target> {
+        let scope = self.get(caller).owner;
+        self.named(name)
+            .filter(|d| (d.owner.is_none() || d.owner == scope) && d.accepts(arity))
+            .map(|d| Target {
+                id: d.id,
+                offset: 0,
+            })
+            .collect()
+    }
+
+    pub fn method(
+        &self,
+        caller: DefId,
+        owner: Option<&str>,
+        name: &str,
+        arity: usize,
+    ) -> Vec<Target> {
+        let mut targets: Vec<_> = self
+            .named(name.trim_end_matches('#'))
+            .filter(|d| owner.is_none() || d.owner == owner)
+            .filter_map(|d| {
+                Some(Target {
+                    id: d.id,
+                    offset: d.method_offset(arity)?,
+                })
+            })
+            .collect();
+        // An unknown receiver may also use the free-function fallback.
+        if owner.is_none() || targets.is_empty() {
+            targets.extend(
+                self.direct(caller, name, arity + 1)
+                    .into_iter()
+                    .map(|t| Target { offset: 1, ..t }),
+            );
+        }
+        targets
+    }
+}
+
+pub(crate) fn callable_bodies(items: &[TopLevel]) -> Vec<CallableInfo<'_>> {
+    Declarations::new(items, &mut IdSupply::default())
+        .entries
+        .into_iter()
+        .filter(|d| !d.member)
+        .collect()
+}

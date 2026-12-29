@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Native oracle at the two sample centres, one unit either side of zero.
+defn intensity(x: Int) -> Int {
+    when x > 0 {
+        let square = x * x;
+        let fourth = square * square;
+        term fourth * fourth;
+    };
+    term 0;
+};
+
+defn sample(mode: Int, x: Int) -> Int {
+    term match mode {
+        0 => 0,
+        1 => 1,
+        2 => intensity(x),
+        _ => intensity(0 - x),
+    };
+};
+
+node run [beginprogram][true] {
+    foreach mode in 0..4 {
+        println!(sample(mode, -1));
+        println!(sample(mode, 1));
+    };
+    endprogram 0;
+};

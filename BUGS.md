@@ -22,6 +22,17 @@ preserves the floating tag and the decoder respects the slot width.
 values, conditional expressions, nested calls and quoted punctuation.
 See the [investigation plan](docs/plans/2026-12-29-113438-control-liveness.md).
 
+## 2026-12-29 — A later declaration erased pointer writes
+
+The [pointer regressions](tests/pointer_slice_mutation.rs) reproduced a
+forwarder that wrote arguments 0 and 2 but reported only 2. Exported
+functions and methods could also bypass overlap checks. A guarded local
+could hide a later write through the outer parameter. Declaration-scoped
+effects now preserve those writes and map method arguments using the
+typechecker's receiver convention. The new method coverage also exposed
+a false overlap for a helper that returned freshly initialized storage.
+The freshness proof rejects shared and rebound results.
+
 ## 2026-12-29 — Checking a bridge requested write access
 
 Moving bridge generators to Typed caused three conformance sources to

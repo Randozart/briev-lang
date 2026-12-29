@@ -734,32 +734,21 @@ export class WasmDomRuntime {{
     // 2026-08-10: type-aware value decoding. The flush record's value_ptr
     // points at the field's %State slot: scalars decode from the slot bytes
     // (Int/Float/Bool), String dereferences the pointer stored in the slot.
-    let decode;
-    if (typeTag === 1) {{
-      decode = (valPtr, valLen) => {{
-        const mem = new DataView(_this._memory.buffer);
+    // Refresh the view after possible memory growth on every read.
+    const decode = (valPtr) => {{
+      const mem = new DataView(_this._memory.buffer);
+      if (typeTag === 1) {{
         if (fieldSize === 4) return mem.getFloat32(Number(valPtr), true);
         return mem.getFloat64(Number(valPtr), true);
-      }};
-    }} else if (typeTag === 2) {{
-      decode = (valPtr, valLen) => {{
-        const mem = new DataView(_this._memory.buffer);
-        return mem.getUint8(Number(valPtr), true) !== 0;
-      }};
-    }} else if (typeTag === 3) {{
-      decode = (valPtr, valLen) => {{
-        // The slot holds the string ADDRESS (i64); read it, then the
-        // [len][bytes] payload at that address.
-        const mem = new DataView(_this._memory.buffer);
+      }}
+      if (typeTag === 2) return mem.getUint8(Number(valPtr), true) !== 0;
+      if (typeTag === 3) {{
+        // The slot holds the string ADDRESS (i64), pointing to [len][bytes].
         const strPtr = Number(mem.getBigUint64(Number(valPtr), true));
         return _this._readString(strPtr);
-      }};
-    }} else {{
-      decode = (valPtr, valLen) => {{
-        const mem = new DataView(_this._memory.buffer);
-        return mem.getInt32(Number(valPtr), true);
-      }};
-    }}
+      }}
+      return mem.getInt32(Number(valPtr), true);
+    }};
     return {{
       handle,
       fieldOff,
@@ -1476,24 +1465,20 @@ const evalItem = (expr, item) => {{
             } => {
                 // 2026-08-10: wire a DOM event listener that calls the WASM
                 // transaction export (b._instance.exports[<txn>]) with the
-                // binding's static params. The listener is attached once, at
+                // binding's arguments evaluated at event time. The listener is attached once, at
                 // shim init, outside the per-flush binding table.
                 // 2026-10-07 (popstate): a `b-window:` trigger binds the
                 // WINDOW (`window.addEventListener`), not the element — the
                 // element-scope triggers (`b-trigger:`/`b-on:`) keep
                 // `el.addEventListener`. Same `_txn` resolution either way.
-                let arg_str = if params.is_empty() {
-                    String::new()
-                } else {
-                    let args: Vec<String> = params
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (_, v))| self.trigger_value(txn, i, v))
-                        .collect();
-                    // _txn owns the state argument; a leading comma made the
-                    // generated module syntactically invalid.
-                    args.join(", ")
-                };
+                // _txn supplies the state pointer. Empty argument lists
+                // therefore need no separator before the closing parenthesis.
+                let arg_str = params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, v))| self.trigger_value(txn, i, v))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 if *scope == crate::view_compiler::TriggerScope::Window {
                     window_trigger_js(event, txn, &arg_str)
                 } else {

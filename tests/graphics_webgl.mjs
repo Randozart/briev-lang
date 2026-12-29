@@ -1,4 +1,5 @@
 // WebGL2 acceptance harness. The only shader sources are brievc artifacts.
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,6 +40,29 @@ async function checkHosts(browser) {
     assert.equal(await page.locator('output').textContent(), '0', 'WASM spatial check');
     await page.close();
     console.log('Native and WASM spatial checks passed');
+}
+
+// Keep the native and WebGL answers independently checkable. A flipped
+// predicate must fail the same comparison that accepts the real output.
+function checkDecisions(samples, browser, renderer) {
+    const source = join(dir, 'decision.bv');
+    writeFileSync(source, readFileSync('tests/fixtures/graphics/decision.bv'));
+    execFileSync(compiler, ['build', source, '--out', dir]);
+    const native = execFileSync(join(dir, 'decision'), { encoding: 'utf8' }).trim().split(/\s+/).map(Number);
+    assert.deepEqual(native, [0,0, 1,1, 0,1, 1,0]);
+    const compare = pair => assert.deepEqual(pair, native.map(x => 255 * x));
+    assert.equal(samples.length, 5);
+    compare(samples.slice(0, 4).flatMap(s => s.red));
+    assert.deepEqual(samples[4].red, [255, 0]);
+    assert.throws(() => compare([...samples.slice(0, 2), samples[4], samples[3]].flatMap(s => s.red)),
+        assert.AssertionError);
+    const elapsed = samples.map(s => s.ms);
+    assert.ok(elapsed.every(t => Number.isFinite(t) && t >= 0) && elapsed.some(t => t > 0));
+    const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+    console.log('Decision reference', JSON.stringify({
+        browser: browser.version(), renderer, mode, compiler: hash(compiler),
+        native: hash(source), shader: hash(join(dir, 'decision.abv')), samples,
+    }));
 }
 
 // This runs in the browser. Bind the actual artifact layout, including matrices.
@@ -100,14 +124,29 @@ function exercise({ bundles, data, mode }) {
         if (error) throw Error(name + ': GL error ' + error);
         return [name, [...pixel]];
     }
-    const pixels = Object.fromEntries(bundles.map(bundle => render(bundle)));
+    // Signed x is linear across the triangle. With w=1 and a 16-wide
+    // viewport, columns 7 and 8 give -1 and +1 at their sample centres.
+    const decision = bundles.find(bundle => bundle.name === 'decision');
+    data.axis = [-16,1,0, 16,1,0, 0,1,0];
+    const samples = [];
+    for (const weights of [[0,-1,0], [0,1,0], [1,0,0], [-1,0,0], [-1,0,0]]) {
+        data.weights = weights;
+        const start = performance.now();
+        render(decision);
+        const pair = new Uint8Array(8);
+        gl.readPixels(7, 8, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE, pair);
+        if (gl.getError()) throw Error('decision readback failed');
+        // Includes linking and synchronous readback. No GPU speed claim.
+        samples.push({ weights, red: [pair[0], pair[4]], ms: performance.now() - start });
+    }
+    const pixels = Object.fromEntries(bundles.filter(b => b !== decision).map(bundle => render(bundle)));
     // A translation in the fourth column moves the whole triangle offscreen.
     // Uploading rows by mistake would instead perturb homogeneous w.
     data.model[12] = 3;
     pixels.translated = render(bundles[1])[1];
     const broken = link(bundles[0].vertex, bundles[1].fragment);
     if (gl.getProgramParameter(broken, gl.LINK_STATUS)) throw Error('mismatched programs linked');
-    if (mode === 'draw') return { pixels };
+    if (mode === 'draw') return { pixels, renderer, samples };
     if (!gl.getExtension('EXT_color_buffer_float')) throw Error('Float readback unavailable');
     gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
     const buffer = gl.createRenderbuffer();
@@ -134,7 +173,7 @@ function exercise({ bundles, data, mode }) {
         // At (8.5,8.5) the top contributes 17/32 and the base 15/32.
         transfer: sample([0,1,0], [17,0,0, 17,0,0, 0,15,0]),
     };
-    return { pixels, renderer, values };
+    return { pixels, renderer, values, samples };
 }
 
 const position = [-1,-1,0,1, 1,-1,0,1, 0,1,0,1];
@@ -160,15 +199,19 @@ try {
         compile('shared', '--entry shade --vertex clip,normal --draw light', geometry('shared.abv')),
         compile('dim', args, paint.replace('tint);', 'tint) * 0.25;')),
         compile('moved', args + ' --draw offset', paint.replace('defn paint(', 'defn paint(offset: Vector<Float32, 4>, ').replace('raster(clip,', 'raster(clip + offset,')),
+        compile('decision', '--entry shade --vertex clip,axis --draw weights',
+            readFileSync('tests/fixtures/graphics/decision.abv')),
     ];
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE,
         args: mode === 'hardware'
             ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface']
             : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
     const page = await browser.newPage();
-    const { pixels, renderer, values } = await page.evaluate(exercise, {
+    const { pixels, renderer, values, samples } = await page.evaluate(exercise, {
         bundles, mode, data: { ...data, offset: [3,0,0,0] },
     });
+    if (mode !== 'draw') checkDecisions(samples, browser, renderer);
+    else assert.deepEqual(samples.map(s => s.red), [[0,0], [255,255], [0,255], [255,0], [255,0]]);
     assert.deepEqual(pixels.paint, [255,0,0,255]);
     assert.deepEqual(pixels.moved, [0,0,0,255]);
     assert.equal(pixels.translated[0], 0);
@@ -195,7 +238,7 @@ try {
                 name + ' expected ' + reference + ', got ' + values[name]);
         }
     }
-    console.log('WebGL2 linked and drew seven generated pairs, rejected mismatched pair', pixels);
+    console.log('WebGL2 linked and drew eight generated pairs, rejected mismatched pair', pixels);
 } finally {
     await browser?.close();
     rmSync(dir, { recursive: true, force: true });

@@ -26,7 +26,8 @@
 
 use crate::analysis::gemm_shape::folded_const_map;
 use crate::analysis::resource_effects::{
-    AccessOverlap, AccessRegion, CallableInfo, callable_bodies, global_bindings, pointer_like_type,
+    AccessOverlap, AccessRegion, CallableInfo, callable_bodies, global_bindings,
+    heap_allocation_call as heap_allocation, pointer_like_type,
 };
 use crate::ast::{BinaryOpKind, Expr, Pattern, Statement, TopLevel, Type, UnaryOpKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -249,6 +250,7 @@ impl RunState {
 
 struct Analyzer<'a> {
     callables: &'a BTreeMap<String, CallableInfo<'a>>,
+    ambiguous: &'a BTreeSet<&'a str>,
     consts: &'a BTreeMap<String, i64>,
     globals: &'a BTreeMap<String, Option<Type>>,
 }
@@ -261,11 +263,18 @@ pub(crate) fn analyze(items: &[TopLevel]) -> RegionAnalysis {
         .map(|(name, ty)| (name.to_string(), ty.cloned()))
         .collect();
     let constants: BTreeMap<String, i64> = folded_const_map(items).into_iter().collect();
-    let callables: BTreeMap<String, CallableInfo<'_>> = callable_bodies(items)
-        .into_iter()
-        .map(|info| (info.name.clone(), info))
-        .collect();
+    // 2026-12-29: this walker still indexes by spelling. An ambiguous
+    // entry cannot prove a region for either itself or a transitive caller.
+    let mut callables = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
+    for info in callable_bodies(items) {
+        let name = info.name;
+        if callables.insert(name.to_owned(), info).is_some() {
+            ambiguous.insert(name);
+        }
+    }
     let analyzer = Analyzer {
+        ambiguous: &ambiguous,
         callables: &callables,
         consts: &constants,
         globals: &global_types,
@@ -273,6 +282,9 @@ pub(crate) fn analyze(items: &[TopLevel]) -> RegionAnalysis {
     let mut by_callable = BTreeMap::new();
     let profile = std::env::var_os("BRIEV_ARRAY_REGION_COUNTS").is_some();
     for (name, callable) in &callables {
+        if ambiguous.contains(name.as_str()) {
+            continue;
+        }
         let mut state = analyzer.initial_state(callable);
         let mut run = RunState::new(Some(name), callable.params.is_empty());
         analyzer.visit_stmts(callable.body, &mut state, &mut run);
@@ -309,6 +321,7 @@ pub(crate) fn read_regions_of_expr(
 ) -> Option<Vec<AccessRegion>> {
     let empty_callables = BTreeMap::new();
     let analyzer = Analyzer {
+        ambiguous: &BTreeSet::new(),
         callables: &empty_callables,
         consts: constants,
         globals: global_types,
@@ -849,6 +862,10 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_call(&self, name: &str, args: &[Expr], state: &WalkState, run: &mut RunState) {
+        if self.ambiguous.contains(name) {
+            run.sink.complete = false;
+            return;
+        }
         if let Some(callee) = self.callables.get(name) {
             self.visit_user_call(callee, args, state, run);
             return;
@@ -872,7 +889,7 @@ impl<'a> Analyzer<'a> {
         state: &WalkState,
         run: &mut RunState,
     ) {
-        if run.call_stack.iter().any(|seen| seen == &callee.name) || run.depth >= MAX_CALL_DEPTH {
+        if run.call_stack.iter().any(|seen| seen == callee.name) || run.depth >= MAX_CALL_DEPTH {
             run.sink.complete = false;
             return;
         }
@@ -900,10 +917,10 @@ impl<'a> Analyzer<'a> {
         // Callee-local loop IDs are fresh and collapse to numeric ranges
         // before publication. Keep the active caller domains and call stack
         // in the key because bounds and recursion refusals depend on them.
-        if run.already_walked(&callee.name, &callee_state) {
+        if run.already_walked(callee.name, &callee_state) {
             return;
         }
-        run.call_stack.push(callee.name.clone());
+        run.call_stack.push(callee.name.to_owned());
         run.depth += 1;
         self.visit_stmts(callee.body, &mut callee_state, run);
         run.depth -= 1;
@@ -1345,10 +1362,6 @@ impl<'a> Analyzer<'a> {
     }
 }
 
-fn heap_allocation(name: &str) -> bool {
-    matches!(name, "Malloc#" | "Alloc#" | "Calloc#" | "Realloc#" | "New#")
-}
-
 fn eval_binary_affine(op: BinaryOpKind, left: &Affine, right: &Affine) -> Option<Affine> {
     match op {
         BinaryOpKind::Add => left.add(right),
@@ -1751,9 +1764,10 @@ mod tests {
             .collect();
         let callables = callable_bodies(items)
             .into_iter()
-            .map(|info| (info.name.clone(), info))
+            .map(|info| (info.name.to_owned(), info))
             .collect();
         let analyzer = Analyzer {
+            ambiguous: &BTreeSet::new(),
             callables: &callables,
             consts: &BTreeMap::new(),
             globals: &globals,

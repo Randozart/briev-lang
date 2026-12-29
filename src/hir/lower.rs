@@ -3,7 +3,7 @@
 //! structurally; type resolution and normalization are H1.
 
 use super::expr::{HirExpr, HirExprKind, HirLiteral, HirMatchArm};
-use super::ids::{IdSupply, Span};
+use super::ids::{DefId, IdSupply, Span};
 use super::pattern::{HirPattern, HirPatternKind};
 use super::program::{
     HirBody, HirBoundary, HirCallable, HirCallableKind, HirCastDirection, HirCastEdge, HirContract,
@@ -293,9 +293,11 @@ fn lower_typedef_item(
 /// `is_isr` flag roots it (the AST roots the handler name directly).
 fn lower_isr_handler(h: &crate::ast::top::IsrHandler, ids: &mut IdSupply) -> HirCallable {
     let contract = lower_contract(&h.contract, ids);
+    let id = ids.def();
     let mut c = lower_callable(
         ids,
         CallableLowerSpec {
+            id,
             name: &h.name,
             kind: HirCallableKind::IsrHandler,
             contract: Some(contract),
@@ -1111,10 +1113,22 @@ pub(crate) fn lower_definition(
     export_symbol: Option<String>,
     ids: &mut IdSupply,
 ) -> HirCallable {
+    let id = ids.def();
+    lower_definition_with_id(d, kind, (exported, export_symbol), ids, id)
+}
+
+pub(crate) fn lower_definition_with_id(
+    d: &Definition,
+    kind: HirCallableKind,
+    (exported, export_symbol): (bool, Option<String>),
+    ids: &mut IdSupply,
+    id: DefId,
+) -> HirCallable {
     let contract = lower_contract(&d.contract, ids);
     lower_callable(
         ids,
         CallableLowerSpec {
+            id,
             name: &d.name,
             kind,
             contract: Some(contract),
@@ -1143,10 +1157,22 @@ pub(crate) fn lower_transaction(
     export_symbol: Option<String>,
     ids: &mut IdSupply,
 ) -> HirCallable {
+    let id = ids.def();
+    lower_transaction_with_id(t, kind, (exported, export_symbol), ids, id)
+}
+
+pub(crate) fn lower_transaction_with_id(
+    t: &Transaction,
+    kind: HirCallableKind,
+    (exported, export_symbol): (bool, Option<String>),
+    ids: &mut IdSupply,
+    id: DefId,
+) -> HirCallable {
     let contract = lower_contract(&t.contract, ids);
     lower_callable(
         ids,
         CallableLowerSpec {
+            id,
             name: &t.name,
             kind,
             contract: Some(contract),
@@ -1185,6 +1211,7 @@ fn lower_thread_pin(modifiers: &[Annotation]) -> Option<ThreadPin> {
 }
 
 struct CallableLowerSpec<'a> {
+    id: DefId,
     name: &'a str,
     kind: HirCallableKind,
     contract: Option<HirContract>,
@@ -1241,7 +1268,7 @@ fn lower_callable(ids: &mut IdSupply, spec: CallableLowerSpec<'_>) -> HirCallabl
     let body_node = ids.node();
     let statements = lower_body(spec.body, ids);
     HirCallable {
-        id: ids.def(),
+        id: spec.id,
         item: ids.item(),
         node: ids.node(),
         name: spec.name.to_string(),

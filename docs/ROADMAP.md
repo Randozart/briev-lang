@@ -7,6 +7,12 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[H1 declaration effects](plans/2026-12-29-143423-hir-callable-effects.md).**
+Pre-guard return and write checks share call targets keyed by HIR node.
+Parameter effects follow actual arguments through recursion, export wrappers
+and declared receivers. Name-only queries retain a conservative union.
+A narrowly proven fresh buffer can pass through an initialization helper.
+
 **[Portable stages and pre-guard callable identity](plans/2026-12-29-132857-portable-only-hir-callables.md).**
 Only the seven [language milestones](../spec/SPEC.md#183-stages) remain.
 Typed closes program edits. Bridge generators moved to Typed. Native late
@@ -41,9 +47,10 @@ on either edge. No elapsed-time improvement has been established.
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
-Resolve calls to exact declarations across scopes and receivers. Carry
-the same identity through parameter-write summaries before granting
-finer call-site disjointness. Keep pre-guard IDs local to their revision
+Carry typechecker selections for same-arity overloads, inferred receivers
+and indirect calls into HIR. Migrate remaining direct AST resource reads
+and the region walker before granting finer disjointness. Keep pre-guard
+IDs local to their revision
 and share checked callables with other consumers only on an exact match.
 The check revision now has one owner. Measure per-owner reclamation separately
 and distinguish pre-guard, normalized and final revisions before further reuse.

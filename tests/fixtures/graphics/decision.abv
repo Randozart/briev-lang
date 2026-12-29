@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Vector } from "std/types/tensor.bv";
+import { raster, dot, max } from "std/graphics.bv";
+
+// Straight-line control for the native decision. The two central samples
+// have x = -1 and +1. Both draw-wide and varying choices use this interface.
+defn shade(clip: Vector<Float32, 4>, axis: Vector<Float32, 3>, weights: Vector<Float32, 3>) {
+    let x = dot(raster(clip, axis), weights);
+    let positive = max(x, 0.0);
+    let square = positive * positive;
+    let fourth = square * square;
+    term fourth * fourth;
+};

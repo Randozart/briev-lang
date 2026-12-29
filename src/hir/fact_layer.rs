@@ -940,6 +940,7 @@ struct Analyzer<'a, 'b> {
     callable: Option<DefId>,
     effects: Option<&'a BTreeMap<DefId, CallEffects>>,
     state: AnalysisState,
+    body_projection: Option<BodyBindings>,
     discover_loop_headers: bool,
 }
 
@@ -956,6 +957,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             callable,
             effects,
             state: AnalysisState::default(),
+            body_projection: None,
             discover_loop_headers: effects.is_some(),
         }
     }
@@ -1301,6 +1303,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         let contract_ranges = contract_param_intervals(callable);
         for (index, param) in callable.params.iter().enumerate() {
             let key = body_parameter(callable, index);
+            if let Some(projection) = &mut self.body_projection {
+                projection.record_owner(key.clone(), &param.ty);
+            }
             self.state.bind(&param.name, key.clone());
             let generation = self.state.allocate_generation(&key);
             let version = ValueVersion {
@@ -1396,6 +1401,29 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         self.state.effect.unknown_effect_sites.insert(site);
     }
 
+    fn project_let_owner(&mut self, stmt: &HirStmt) {
+        let Some(projection) = &mut self.body_projection else {
+            return;
+        };
+        let HirStmtKind::Let {
+            ty: Some(ty),
+            names,
+            ..
+        } = &stmt.kind
+        else {
+            return;
+        };
+        if names.len() <= 1 {
+            projection.record_owner(
+                HirValueKey::Let {
+                    statement: stmt.id,
+                    binding: 0,
+                },
+                ty,
+            );
+        }
+    }
+
     fn visit_stmt(&mut self, stmt: &HirStmt) {
         match &stmt.kind {
             HirStmtKind::Let {
@@ -1411,6 +1439,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 {
                     self.mark_observable_unknown(stmt.id);
                 }
+                self.project_let_owner(stmt);
                 self.visit_let_stmt(stmt.id, name, names, expr.as_ref())
             }
             HirStmtKind::Assign(lhs, rhs) => self.visit_assign_stmt(lhs, rhs),
@@ -2463,34 +2492,38 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         // resolved by other emission paths and stay opaque.
         let shadowed =
             self.state.lookup(callee).is_some() || self.semantics.globals.contains_key(callee);
-        let opaque = callee.ends_with('#') || self.semantics.opaque_call_names.contains(callee);
-        if !shadowed && !opaque {
-            if let Some(callables) = self.semantics.callables_by_name.get(callee) {
-                if callables.len() == 1 {
-                    let target = callables[0];
-                    self.layer.calls.insert(call, CallTarget::Callable(target));
-                    if self.effects.is_none() {
-                        let actuals = args
-                            .iter()
-                            .map(|arg| ActualStorage {
-                                binding: self.argument_storage(arg),
-                                pointee: self.pointer_formal(arg),
-                            })
-                            .collect();
-                        self.state
-                            .effect
-                            .callees
-                            .entry(target)
-                            .or_default()
-                            .insert(actuals);
-                    }
-                    return;
-                }
-            }
+        if shadowed && let Some(projection) = &mut self.body_projection {
+            projection.shadowed.insert(call);
         }
-        self.layer.calls.insert(call, CallTarget::Unknown);
-        self.state.effect.unknown_effect_sites.insert(call);
-        self.state.effect.writes.insert(MemoryAccess::Unknown);
+        let opaque = callee.ends_with('#') || self.semantics.opaque_call_names.contains(callee);
+        let targets = self
+            .semantics
+            .callables_by_name
+            .get(callee)
+            .map(Vec::as_slice);
+        let Some([target]) = targets.filter(|_| !shadowed && !opaque) else {
+            self.layer.calls.insert(call, CallTarget::Unknown);
+            self.state.effect.unknown_effect_sites.insert(call);
+            self.state.effect.writes.insert(MemoryAccess::Unknown);
+            return;
+        };
+        self.layer.calls.insert(call, CallTarget::Callable(*target));
+        if self.effects.is_some() {
+            return;
+        }
+        let actuals = args
+            .iter()
+            .map(|arg| ActualStorage {
+                binding: self.argument_storage(arg),
+                pointee: self.pointer_formal(arg),
+            })
+            .collect();
+        self.state
+            .effect
+            .callees
+            .entry(*target)
+            .or_default()
+            .insert(actuals);
     }
 
     fn finish(mut self) -> LocalEffect {
@@ -3262,11 +3295,51 @@ fn contains_local_borrow(stmt: &HirStmt) -> bool {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct BodyBindings {
+    pub uses: BTreeMap<NodeId, HirValueKey>,
+    pub shadowed: BTreeSet<NodeId>,
+    owners: BTreeMap<HirValueKey, String>,
+}
+
+impl BodyBindings {
+    fn owner(ty: &crate::ast::Type) -> Option<&str> {
+        use crate::ast::Type;
+        match ty {
+            Type::Custom(n) | Type::Applied(n, _) => Some(n),
+            _ => None,
+        }
+    }
+
+    fn record_owner(&mut self, key: HirValueKey, ty: &crate::ast::Type) {
+        if let Some(owner) = Self::owner(ty) {
+            self.owners.insert(key, owner.to_owned());
+        }
+    }
+
+    pub fn receiver_owner<'a>(
+        &'a self,
+        recv: &'a HirExpr,
+        globals: &'a std::collections::HashMap<String, Option<crate::ast::Type>>,
+    ) -> Option<&'a str> {
+        if let Some(ty) = recv.ty.as_ref() {
+            return Self::owner(ty);
+        }
+        if let Some(key) = self.uses.get(&recv.id) {
+            return self.owners.get(key).map(String::as_str);
+        }
+        let HirExprKind::Identifier(name) = &recv.kind else {
+            return None;
+        };
+        Self::owner(globals.get(name)?.as_ref()?)
+    }
+}
+
 /// 2026-12-29: resolve uses on the exact pre-guard body checked for
 /// escapes. Keep only the declaration projection of the analysis. No
 /// scratch generation, effect or proof may survive into final lowering.
 /// Use the same parameter identities and scope traversal as the fact layer.
-pub(crate) fn body_bindings(callable: &HirCallable) -> BTreeMap<NodeId, HirValueKey> {
+pub(crate) fn body_bindings(callable: &HirCallable) -> BodyBindings {
     let semantics = EffectSemantics {
         globals: &BTreeMap::new(),
         callables_by_name: &BTreeMap::new(),
@@ -3277,15 +3350,21 @@ pub(crate) fn body_bindings(callable: &HirCallable) -> BTreeMap<NodeId, HirValue
     };
     let mut scratch = HirFactLayer::default();
     let mut analyzer = Analyzer::new(&semantics, &mut scratch, Some(callable.id), None);
+    analyzer.body_projection = Some(BodyBindings::default());
     analyzer.state.push_scope();
     analyzer.bind_params(callable);
     analyzer.visit_stmts(&callable.body.statements);
-    scratch
+    let mut bindings = analyzer
+        .body_projection
+        .take()
+        .expect("pre-guard binding projection");
+    bindings.uses = scratch
         .value_versions
         .expression_uses
         .into_iter()
         .map(|(node, version)| (node, version.value))
-        .collect()
+        .collect();
+    bindings
 }
 
 pub(crate) fn body_parameter(callable: &HirCallable, index: usize) -> HirValueKey {

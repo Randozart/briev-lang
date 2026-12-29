@@ -16,97 +16,160 @@
 //! The pass is intentionally structural: it tracks the declared place root
 //! (local/global/parameter/heap), never a specific type name or algorithm.
 
-use crate::analysis::resource_effects::analyze_base_resource_effects;
-use crate::ast::{Expr, Statement, TopLevel, Type};
+use crate::analysis::resource_effects::{
+    ResourceEffects, declaration_effects,
+    declarations::{CallableInfo, Declarations, Source, Target},
+    global_bindings, pointer_like_type as is_pointer_type,
+};
+use crate::ast::{Expr, TopLevel, Type};
 use crate::errors::TypeError;
-use crate::hir::{HirCallable, HirCallableKind, ids::IdSupply, lower};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::hir::{
+    HirCallable,
+    expr::HirExprKind as E,
+    fact_layer::BodyBindings,
+    ids::{DefId, IdSupply, NodeId},
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-mod overlap;
+pub(super) mod overlap;
 
 /// Full program check invoked by the typechecker after body checking.
 pub fn check(items: &[TopLevel]) -> Vec<TypeError> {
-    let global_types = top_level_globals(items);
-    let resources = analyze_base_resource_effects(items, &HashSet::new());
-    let callables = callables(items);
-    let mut carriers = Carriers::new();
-    for callable in &callables {
-        let (name, summary) = callable.summary();
-        carriers.entry(name).or_default().push(summary);
-    }
-    // One supply for this pre-guard revision. Never reuse its IDs after a
-    // Typed edit or guard elimination. Skip lowering bodies with no obligations.
+    let globals = global_bindings(items)
+        .into_iter()
+        .map(|(name, ty)| (name.to_owned(), ty.cloned()))
+        .collect();
+    // One supply for this pre-guard revision. Reserve declaration identities
+    // even for skipped bodies. Never reuse them after a Typed edit.
     let mut ids = IdSupply::default();
+    let declarations = Declarations::new(items, &mut ids);
+    let bodies = prepare_bodies(&declarations, &mut ids, &globals);
+    let effects = declaration_effects(&declarations, &globals, &HashSet::new(), &bodies);
+    let fresh = bodies
+        .iter()
+        .filter(|(_, body)| returns_fresh(&body.callable, &body.bindings))
+        .map(|(id, _)| *id)
+        .collect();
+    let summaries = Summaries {
+        fresh,
+        declarations,
+        effects,
+        globals,
+    };
     let mut errors = Vec::new();
-    for callable in &callables {
-        errors.extend(check_body(
-            callable,
-            &mut ids,
-            &global_types,
-            &resources,
-            &carriers,
+    for PreparedBody {
+        callable,
+        bindings,
+        escape,
+        sites,
+    } in bodies.into_values()
+    {
+        let calls = sites
+            .into_iter()
+            .map(|(node, site)| {
+                (
+                    node,
+                    summaries.instantiate(&site.targets, site.arity, site.unknown),
+                )
+            })
+            .collect();
+        if escape {
+            errors.extend(escapes::check(&callable, &bindings.uses, &calls));
+        }
+        errors.extend(overlap::check(
+            &callable,
+            &bindings.uses,
+            &summaries.globals,
+            &calls,
         ));
     }
     errors
 }
 
-// Keep all candidates until call resolution supplies a unique declaration.
-// Returning the last declaration's summary can erase a local address.
-type Carriers<'a> = HashMap<&'a str, Vec<ReturnSummary>>;
+struct Summaries<'a> {
+    fresh: BTreeSet<DefId>,
+    declarations: Declarations<'a>,
+    effects: BTreeMap<DefId, ResourceEffects>,
+    globals: HashMap<String, Option<Type>>,
+}
 
-struct ReturnSummary {
+#[derive(Default)]
+struct CallEffects {
+    carries: bool,
+    fresh: bool,
+    writes: BTreeSet<usize>,
+}
+type Calls = BTreeMap<NodeId, CallEffects>;
+
+struct Site {
+    targets: Vec<Target>,
     arity: usize,
-    variadic: bool,
-    may_carry_pointer: bool,
+    unknown: bool,
 }
 
-enum Callable<'a> {
-    Definition(&'a crate::ast::Definition),
-    Transaction(&'a crate::ast::Transaction),
-}
-
-impl Callable<'_> {
-    fn inputs(&self) -> (&[(String, Type)], &[Statement]) {
-        match self {
-            Self::Definition(d) => (&d.parameters, &d.body),
-            Self::Transaction(t) => (&t.parameters, &t.body),
-        }
-    }
-
-    fn summary(&self) -> (&str, ReturnSummary) {
-        let (name, outputs, result, variadic) = match self {
-            Self::Definition(d) => (
-                &d.name,
-                &d.outputs,
-                &d.output_type,
-                d.variadic_param.is_some(),
-            ),
-            Self::Transaction(t) => (
-                &t.name,
-                &t.outputs,
-                &t.output_type,
-                t.variadic_param.is_some(),
-            ),
+fn call_sites(
+    callable: &HirCallable,
+    bindings: &BodyBindings,
+    declarations: &Declarations<'_>,
+    globals: &HashMap<String, Option<Type>>,
+) -> BTreeMap<NodeId, Site> {
+    let mut sites = BTreeMap::new();
+    crate::hir::walk::walk_body(&callable.body.statements, &mut |expr| {
+        let site = match &expr.kind {
+            E::Call { callee, args, .. } => {
+                let targets = declarations.direct(callable.id, callee, args.len());
+                let unknown = bindings.shadowed.contains(&expr.id)
+                    || globals.contains_key(callee)
+                    || (targets.is_empty() && opaque_return(callee));
+                Site {
+                    targets,
+                    arity: args.len(),
+                    unknown,
+                }
+            }
+            E::MethodCall {
+                receiver,
+                name,
+                args,
+                ..
+            } => {
+                let owner = bindings.receiver_owner(receiver, globals);
+                let targets = declarations.method(callable.id, owner, name, args.len());
+                let unknown = owner.is_none() || targets.is_empty();
+                Site {
+                    targets,
+                    arity: args.len(),
+                    unknown,
+                }
+            }
+            _ => return,
         };
-        (
-            name,
-            ReturnSummary {
-                arity: self.inputs().0.len(),
-                variadic,
-                may_carry_pointer: outputs_may_carry_pointer(outputs, result),
-            },
-        )
-    }
+        sites.insert(expr.id, site);
+    });
+    sites
+}
 
-    fn lower(&self, ids: &mut IdSupply) -> HirCallable {
-        match self {
-            Self::Definition(d) => {
-                lower::lower_definition(d, HirCallableKind::Defn, false, None, ids)
-            }
-            Self::Transaction(t) => {
-                lower::lower_transaction(t, HirCallableKind::Transaction, false, None, ids)
-            }
+impl Summaries<'_> {
+    fn instantiate(&self, targets: &[Target], arity: usize, unknown: bool) -> CallEffects {
+        let mut result = CallEffects {
+            carries: unknown,
+            fresh: !unknown
+                && !targets.is_empty()
+                && targets.iter().all(|t| self.fresh.contains(&t.id)),
+            ..Default::default()
+        };
+        for target in targets {
+            let d = self.declarations.get(target.id);
+            result.carries |= match d.source {
+                Source::Definition(d) => outputs_may_carry_pointer(&d.outputs, &d.output_type),
+                Source::Transaction(t) => outputs_may_carry_pointer(&t.outputs, &t.output_type),
+            };
+            let writes = &self.effects[&target.id].param_writes;
+            result
+                .writes
+                .extend((0..arity).filter(|i| writes.contains(&d.formal(i + target.offset))));
         }
+        result
     }
 }
 
@@ -157,15 +220,7 @@ fn outputs_may_carry_pointer(
         .is_some_and(|out| out.all_types().iter().any(type_may_carry_pointer))
 }
 
-fn call_may_carry_pointer(name: &str, arity: usize, carriers: &Carriers<'_>) -> bool {
-    if let Some(candidates) = carriers.get(name) {
-        let mut matches = candidates
-            .iter()
-            .filter(|c| c.arity == arity || c.variadic)
-            .peekable();
-        // A missing arity is an unresolved call, never a scalar proof.
-        return matches.peek().is_none() || matches.any(|c| c.may_carry_pointer);
-    }
+fn opaque_return(name: &str) -> bool {
     let Some(sig) = crate::intrinsic_signatures::get_intrinsic_signature(name) else {
         // An external/imported call may retain its pointer argument; keep the
         // escape check conservative when no local summary exists.
@@ -178,45 +233,6 @@ fn call_may_carry_pointer(name: &str, arity: usize, carriers: &Carriers<'_>) -> 
         crate::intrinsic_signatures::ReturnKind::FirstArgument
         | crate::intrinsic_signatures::ReturnKind::Inferred => true,
     }
-}
-
-fn callables(items: &[TopLevel]) -> Vec<Callable<'_>> {
-    let mut out = Vec::new();
-    for item in items {
-        push_item_callables(item, &mut out);
-    }
-    out
-}
-
-fn push_item_callables<'a>(item: &'a TopLevel, out: &mut Vec<Callable<'a>>) {
-    match item {
-        TopLevel::Definition(d) => out.push(Callable::Definition(d)),
-        TopLevel::Transaction(t) => out.push(Callable::Transaction(t)),
-        TopLevel::SyncGroup { item, .. } => push_item_callables(item, out),
-        TopLevel::Export(export) => push_item_callables(&export.inner, out),
-        TopLevel::Cell(cell) => {
-            out.extend(cell.transactions.iter().map(Callable::Transaction));
-            out.extend(cell.definitions.iter().map(Callable::Definition));
-        }
-        _ => {}
-    }
-}
-
-fn top_level_globals(items: &[TopLevel]) -> HashMap<String, Option<Type>> {
-    items
-        .iter()
-        .filter_map(|item| match item {
-            TopLevel::Statement(stmt) => match stmt.as_ref() {
-                Statement::Let { name, ty, .. } => Some((name.clone(), ty.clone())),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect()
-}
-
-fn is_pointer_type(ty: &Type) -> bool {
-    matches!(ty, Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. })
 }
 
 fn is_mutable_pointer_type(ty: &Type) -> bool {
@@ -274,36 +290,152 @@ fn escaped_param_error(index: usize) -> TypeError {
 
 mod escapes;
 
-fn check_body(
-    source: &Callable<'_>,
+pub(super) struct PreparedBody {
+    pub callable: HirCallable,
+    pub bindings: BodyBindings,
+    escape: bool,
+    sites: BTreeMap<NodeId, Site>,
+}
+
+pub(super) fn prepare_bodies(
+    declarations: &Declarations<'_>,
     ids: &mut IdSupply,
-    global_types: &HashMap<String, Option<Type>>,
-    resources: &crate::analysis::resource_effects::ResourceMap,
-    return_carriers: &Carriers<'_>,
-) -> Vec<TypeError> {
-    let (params, body) = source.inputs();
+    globals: &HashMap<String, Option<Type>>,
+) -> BTreeMap<DefId, PreparedBody> {
+    declarations
+        .entries
+        .iter()
+        .filter_map(|source| Some((source.id, prepare_body(source, ids, declarations, globals)?)))
+        .collect()
+}
+
+fn prepare_body(
+    source: &CallableInfo<'_>,
+    ids: &mut IdSupply,
+    declarations: &Declarations<'_>,
+    globals: &HashMap<String, Option<Type>>,
+) -> Option<PreparedBody> {
+    let (params, body) = (source.params, source.body);
     let mut escape = params.iter().any(|(_, ty)| is_pointer_type(ty));
     let mut overlap = false;
+    let mut allocates = false;
     crate::ast::visit::walk_stmts(body, &mut |expr| match expr {
         Expr::AddrOf(_) => escape = true,
+        Expr::Call(name, ..) if matches!(name.as_str(), "Malloc#" | "Calloc#") => allocates = true,
         Expr::Block(_) => overlap = true,
-        Expr::Call(name, args, _) if args.len() > 1 => {
-            overlap |= resources.param_writes(name).len() > 1;
+        Expr::Call(name, args, _) if !name.ends_with('#') && !args.is_empty() => {
+            overlap |= declarations.has_pointer_inputs(name)
         }
+        Expr::MethodCall(..) => overlap = true,
         _ => {}
     });
     crate::ast::visit::walk_assign_pairs(body, &mut |lhs, _| {
         overlap |= !matches!(lhs, Expr::Identifier(_));
     });
-    if !escape && !overlap {
-        return Vec::new();
+    if !escape && !overlap && !allocates {
+        return None;
     }
     let callable = source.lower(ids);
-    let uses = crate::hir::fact_layer::body_bindings(&callable);
-    let mut errors = Vec::new();
-    if escape {
-        errors.extend(escapes::check(&callable, &uses, return_carriers));
+    let bindings = crate::hir::fact_layer::body_bindings(&callable);
+    let sites = call_sites(&callable, &bindings, declarations, globals);
+    Some(PreparedBody {
+        sites,
+        callable,
+        bindings,
+        escape,
+    })
+}
+
+/// 2026-12-29: a newly allocated buffer remains fresh across element
+/// initialization. Reject rebinding, earlier exits, hidden blocks and calls
+/// until the general ownership proof can account for them.
+fn returns_fresh(callable: &HirCallable, bindings: &BodyBindings) -> bool {
+    use crate::hir::{HirValueKey as Key, stmt::HirStmtKind as S};
+    if !matches!(callable.result, Some(Type::Ptr(_))) {
+        return false;
     }
-    errors.extend(overlap::check(&callable, &uses, global_types, resources));
-    errors
+    let Some((last, prefix)) = callable.body.statements.split_last() else {
+        return false;
+    };
+    let (S::Term(Some(value)) | S::Tail(value)) = &last.kind else {
+        return false;
+    };
+    if prefix.is_empty() {
+        return fresh_allocation(value);
+    }
+    let Some(Key::Let {
+        statement,
+        binding: 0,
+    }) = bindings.uses.get(&value.id)
+    else {
+        return false;
+    };
+    let Some((first, rest)) = prefix.split_first() else {
+        return false;
+    };
+    let S::Let {
+        expr: Some(init),
+        names,
+        modifiers,
+        ..
+    } = &first.kind
+    else {
+        return false;
+    };
+    first.id == *statement
+        && names.len() <= 1
+        && modifiers.is_empty()
+        && fresh_allocation(init)
+        && initialization_only(rest, *statement, bindings)
+}
+
+fn fresh_allocation(expr: &crate::hir::expr::HirExpr) -> bool {
+    match &expr.kind {
+        E::Cast {
+            inner,
+            to: Type::Ptr(_),
+            ..
+        } => fresh_allocation(inner),
+        E::Call { callee, args, .. } => {
+            matches!(callee.as_str(), "Malloc#" | "Calloc#") && args.iter().all(simple_value)
+        }
+        _ => false,
+    }
+}
+
+fn simple_value(expr: &crate::hir::expr::HirExpr) -> bool {
+    let mut simple = true;
+    crate::hir::walk::walk_expr(expr, &mut |e| {
+        simple &= matches!(
+            e.kind,
+            E::Literal(_) | E::Identifier(_) | E::Binary { .. } | E::Unary { .. } | E::Range { .. }
+        );
+    });
+    simple
+}
+
+fn initialization_only(
+    body: &[crate::hir::stmt::HirStmt],
+    decl: NodeId,
+    bindings: &BodyBindings,
+) -> bool {
+    use crate::hir::{HirValueKey as Key, stmt::HirStmtKind as S};
+    body.iter().all(|stmt| match &stmt.kind {
+        S::Foreach { list, body, .. } => {
+            simple_value(list) && initialization_only(body, decl, bindings)
+        }
+        S::Assign(lhs, rhs) => {
+            let E::Index(base, index) = &lhs.kind else {
+                return false;
+            };
+            bindings.uses.get(&base.id)
+                == Some(&Key::Let {
+                    statement: decl,
+                    binding: 0,
+                })
+                && simple_value(index)
+                && simple_value(rhs)
+        }
+        _ => false,
+    })
 }

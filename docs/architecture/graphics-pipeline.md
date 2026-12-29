@@ -457,6 +457,29 @@ and fails on software fallback or an unrecognised renderer. Record the
 printed device name alongside the results. Omitting the mode retains the
 original SwiftShader draw checks without the additional host requirements.
 
+## Decision reference before branching
+
+The two renderer modes above compare a [native decision](../../tests/fixtures/graphics/decision.bv)
+using match and a guarded power calculation with a [straight-line control](../../tests/fixtures/graphics/decision.abv).
+The control computes the eighth power of the positive part of a dot product.
+They agree at the sampled inputs only. Neither arm skipping nor the cost of
+a future shader branch follows from this comparison.
+
+Use the fixed triangle, unit clip w, a 16 by 16 viewport and no multisampling.
+At row 8, columns 7 and 8 sample signed coordinates −1 and +1. Uniform
+weights select constant negative, constant positive, x and −x in turn.
+Require exact red bytes (0,0), (255,255), (0,255) and (255,0). Replacing
+the third pair with a separate inverted draw must fail that comparison.
+The harness logs compiler and fixture hashes, renderer, browser and five
+synchronous draw durations including linking and readback. The input is
+deterministic with no clock or random seed. These durations establish
+execution coverage only. Keep the existing default draw mode usable
+without a native linker.
+
+The [plan tests](../../tests/graphics_plan.rs) require inspection and build
+to refuse shader guards and match expressions without publishing artifacts.
+Convert each refusal into a positive readback test when that form lands.
+
 ## Proposed control flow after the straight-line subset
 
 Use ordinary Briev `when` and `match` for conditional evaluation in graphics
