@@ -346,7 +346,8 @@ impl TypeTag {
     /// (structs, collections, Ptr, ...) → Int (the shim's raw-word default).
     pub fn from_protocol_category(cat: Option<&str>) -> TypeTag {
         match cat {
-            Some("Int" | "UInt" | "Float") => TypeTag::Int,
+            Some("Int" | "UInt") => TypeTag::Int,
+            Some("Float") => TypeTag::Float,
             Some("Bool") => TypeTag::Bool,
             Some("String" | "Char" | "Blob") => TypeTag::String,
             _ => TypeTag::Int,
@@ -737,6 +738,7 @@ export class WasmDomRuntime {{
     if (typeTag === 1) {{
       decode = (valPtr, valLen) => {{
         const mem = new DataView(_this._memory.buffer);
+        if (fieldSize === 4) return mem.getFloat32(Number(valPtr), true);
         return mem.getFloat64(Number(valPtr), true);
       }};
     }} else if (typeTag === 2) {{
@@ -867,6 +869,9 @@ export class WasmDomRuntime {{
       if (binding) {{
         // 2026-08-10: decode by the field's type tag (Int/Float/Bool raw
         // values from the slot; String dereferences the stored pointer).
+        // The flush carries the actual aligned address, including padding.
+        // Keep the address, never a DataView that memory growth can detach.
+        binding.slot = record.valPtr;
         const value = binding.decode ? binding.decode(record.valPtr, record.valLen) : null;
         // 2026-08-11 (Phase 2a3): pass valPtr/valLen so b-each can read the
         // raw vector slots.
@@ -878,6 +883,11 @@ export class WasmDomRuntime {{
   _registerViewEffect(handle, fn) {{
     if (!this._viewEffects.has(handle)) this._viewEffects.set(handle, []);
     this._viewEffects.get(handle).push(fn);
+  }}
+
+  _signal(handle) {{
+    const binding = this._bindingTable[handle];
+    return binding.decode(binding.slot);
   }}
 
   _txn(name) {{
@@ -1206,6 +1216,24 @@ const evalItem = (expr, item) => {{
         )
     }
 
+    /// Resolve whole signal arguments at event time after the seed flush.
+    fn trigger_value(&self, txn: &str, index: usize, value: &str) -> String {
+        let signal = crate::view_compiler::trigger_signal(value)
+            .and_then(|name| self.field_handle_for_signal(name));
+        let expression =
+            signal.map_or_else(|| value.to_owned(), |id| format!("this._signal({id})"));
+        let kind = self
+            .transaction_param_kinds
+            .get(txn)
+            .and_then(|args| args.get(index));
+        match kind {
+            Some(k @ (ParamKind::String | ParamKind::Bool)) => {
+                format!("this._marshalTxnArg({:?}, {expression})", k.js_kind())
+            }
+            _ => expression,
+        }
+    }
+
     /// Generate per-binding apply functions from view compiler bindings.
     /// 2026-07-26: Phase 3 — Each binding directive (Text, Show, Trigger, etc.)
     /// produces a JS apply function that wires the binding-table entry for the
@@ -1457,7 +1485,11 @@ const evalItem = (expr, item) => {{
                 let arg_str = if params.is_empty() {
                     String::new()
                 } else {
-                    let args: Vec<String> = params.iter().map(|(_, v)| v.clone()).collect();
+                    let args: Vec<String> = params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, v))| self.trigger_value(txn, i, v))
+                        .collect();
                     // _txn owns the state argument; a leading comma made the
                     // generated module syntactically invalid.
                     args.join(", ")
@@ -1468,7 +1500,7 @@ const evalItem = (expr, item) => {{
                     format!(
                         "(() => {{\n\
                          \x20         const el = {el};\n\
-                         \x20         if (el) el.addEventListener({event:?}, () => this._txn({txn:?})({arg_str}));\n\
+                         \x20         if (el) el.addEventListener({event:?}, (event) => this._txn({txn:?})({arg_str}));\n\
                          \x20       }})();"
                     )
                 }
@@ -2077,7 +2109,7 @@ fn window_trigger_js(event: &str, txn: &str, args: &str) -> String {
             "if (lifecycle) this._bindLifecycle({event:?}, () => this._txn({txn:?})({args}), lifecycle);"
         );
     }
-    format!("window.addEventListener({event:?}, () => this._txn({txn:?})({args}));")
+    format!("window.addEventListener({event:?}, (event) => this._txn({txn:?})({args}));")
 }
 
 #[cfg(test)]

@@ -79,14 +79,30 @@ try {
     assert.deepEqual(pageErrors, [], '335 page errors');
     assert.deepEqual(consoleErrors, [], '335 console errors');
 
+    // A real memory growth invalidates cached views. Capture the exported
+    // memory without replacing any transaction or its observable effects.
+    await page.addInitScript(() => {
+        const instantiate = WebAssembly.instantiate;
+        WebAssembly.instantiate = async (...args) => {
+            const result = await instantiate(...args);
+            window.fixtureMemory = (result.instance ?? result).exports.memory;
+            return result;
+        };
+    });
     await load(resolve(guardedTermArg), () =>
         document.querySelector('output')?.textContent.trim() === '0');
+    await page.waitForFunction(() => document.querySelector('#startup')?.textContent === '2');
+    await page.evaluate(() => window.fixtureMemory.grow(1));
     for (const [label, expected] of [
         ['Add', '1'],
         ['Toggle', '1'],
         ['Add', '1'],
         ['Reset', '-1'],
         ['Add', '0'],
+        ['Read', '2'],
+        ['Bump', '2'],
+        ['Read', '3'],
+        ['Expression', '5'],
     ]) {
         // Read after the click handler returns, including when a successful
         // checkpoint is supposed to leave the displayed value unchanged.
@@ -99,6 +115,13 @@ try {
 
         }, label);
         assert.equal(actual, expected, `336 ${label}`);
+    }
+    assert.equal(await page.locator('#startup').textContent(), '2');
+    await page.evaluate(() => window.dispatchEvent(new Event('sample')));
+    assert.equal(await page.locator('output').textContent(), '3');
+    for (const [label, expected] of [['Field', 'Entrée'], ['Literal', 'Æ, B: C']]) {
+        await page.getByText(label, { exact: true }).click();
+        assert.equal(await page.locator('span').textContent(), expected);
     }
     assert.deepEqual(pageErrors, [], '336 page errors');
     assert.deepEqual(consoleErrors, [], '336 console errors');

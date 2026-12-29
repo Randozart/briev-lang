@@ -433,3 +433,13 @@ workarounds:
 The module-namespace limitation for identically named non-exported helpers
 remains a separate scoping change; application-level names must still avoid
 cross-module collisions until internal symbols are qualified.
+
+## Event reads across the browser boundary (29 December 2026)
+
+A top-level trigger observes two distinct roots. Its handler needs an
+export and a scalar field used as an argument needs a view binding.
+The shim remembers the field address from the flush record and decodes it
+at event time using the field tag and size. Reconstructing an address from
+packed widths misses alignment padding. Retaining a DataView across memory
+growth risks a detached buffer. Only whole signal arguments follow this
+path. Host expressions and item-local bindings keep their own scopes.

@@ -225,58 +225,67 @@ pub fn discover_active_sources() -> Vec<(PathBuf, SourceKind)> {
     // 2026-08-23 (sweep closure): glue.dbv files are validated by the
     // glue::config test suite via ConfigDb::from_quoted_str — the sweep's
     // non-quoted parser can't handle the format. Exclude them here.
-    found.retain(|(p, _)| {
-        // 2026-08-23 (sweep closure): two exclusion classes.
-        // 1. glue.dbv files are validated by glue::config tests (quoted mode).
-        let is_glue_dbv = p.components().any(|c| c.as_os_str() == "glue")
-            && p.extension().map(|e| e == "dbv").unwrap_or(false);
-        // 2. lib/compiler/*.bv are the meta-circular tamer track's WIP —
-        //    owned by that agent; coordinate before migrating.
-        let is_tamer_wip = p.components().any(|c| c.as_os_str() == "compiler");
-        // lib/std/cast_portable.bv is the browser-alternative to cast_lanes:
-        // checking it under the native .bv prelude injects both lane sets.
-        // It is exercised by every .rbv check/build instead.
-        let is_browser_cast_prelude = p.ends_with("lib/std/cast_portable.bv");
-        // 3. 2026-09-02: test-time generated fixtures (SPIR-V image tests)
-        //    are written mid-run and removed by their owning test — a
-        //    concurrent sweep can observe a partial file. The owning test
-        //    validates the fixture through the full pipeline.
-        //    2026-09-11: `briev_*_test_<pid>.abv` is the convention — the
-        //    bitwise-RHS guard test (backend::spirv) generates fixtures
-        //    under examples/gpu/ with the same lifecycle.
-        let is_generated_fixture = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.starts_with("briev_") && n.contains("_test_"))
-            .unwrap_or(false);
-        // 2026-11-16 (undefined-name typecheck gap, corpus-hygiene RC(2c)):
-        // the typechecker now rejects calls to names defined in no unit
-        // (defns/txns/frgn externs, all imports). These fixtures call such
-        // names — genuinely broken (the names exist nowhere in the stdlib
-        // or are .bad-dialect items outside the native typechecker's surface)
-        // — and are exercised by their owning test suites / the corpus
-        // runner, not the native conformance sweep.
-        //   examples/bad/      — `.bad` dialect (typed bad fns, per-arch
-        //                        raw blocks); validated by the bad backend
-        //   networking.bv      — calls `socket` (defined nowhere) + `close`
-        //                        (posix/io.bv, not prelude-imported)
-        //   process-spawn.bv   — calls `getpid`/`getcwd`/`chdir` (defined
-        //                        nowhere in std)
-        //   mmap-demo.bv       — calls `mmap` (std/os/mem.bv is a stub)
-        let is_broken_fixture = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n == "networking.bv" || n == "process-spawn.bv" || n == "mmap-demo.bv")
-            .unwrap_or(false);
-        let is_bad_dialect = p.components().any(|c| c.as_os_str() == "bad");
-        !is_glue_dbv
-            && !is_tamer_wip
-            && !is_browser_cast_prelude
-            && !is_generated_fixture
-            && !is_broken_fixture
-            && !is_bad_dialect
-    });
+    let base = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    found.retain(|(p, _)| in_sweep(p, base.as_deref()));
     found
+}
+
+// A checkout under a directory named compiler, glue or bad must have the
+// same inventory as a checkout with no such ancestor.
+fn in_sweep(path: &Path, base: Option<&Path>) -> bool {
+    let p = base
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+
+    // 2026-08-23 (sweep closure): two exclusion classes.
+    // 1. glue.dbv files are validated by glue::config tests (quoted mode).
+    let is_glue_dbv = p.components().any(|c| c.as_os_str() == "glue")
+        && p.extension().map(|e| e == "dbv").unwrap_or(false);
+    // 2. lib/compiler/*.bv are the meta-circular tamer track's WIP —
+    //    owned by that agent; coordinate before migrating.
+    let is_tamer_wip = p.components().any(|c| c.as_os_str() == "compiler");
+    // lib/std/cast_portable.bv is the browser-alternative to cast_lanes:
+    // checking it under the native .bv prelude injects both lane sets.
+    // It is exercised by every .rbv check/build instead.
+    let is_browser_cast_prelude = p.ends_with("lib/std/cast_portable.bv");
+    // 3. 2026-09-02: test-time generated fixtures (SPIR-V image tests)
+    //    are written mid-run and removed by their owning test — a
+    //    concurrent sweep can observe a partial file. The owning test
+    //    validates the fixture through the full pipeline.
+    //    2026-09-11: `briev_*_test_<pid>.abv` is the convention — the
+    //    bitwise-RHS guard test (backend::spirv) generates fixtures
+    //    under examples/gpu/ with the same lifecycle.
+    let is_generated_fixture = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.starts_with("briev_") && n.contains("_test_"))
+        .unwrap_or(false);
+    // 2026-11-16 (undefined-name typecheck gap, corpus-hygiene RC(2c)):
+    // the typechecker now rejects calls to names defined in no unit
+    // (defns/txns/frgn externs, all imports). These fixtures call such
+    // names — genuinely broken (the names exist nowhere in the stdlib
+    // or are .bad-dialect items outside the native typechecker's surface)
+    // — and are exercised by their owning test suites / the corpus
+    // runner, not the native conformance sweep.
+    //   examples/bad/      — `.bad` dialect (typed bad fns, per-arch
+    //                        raw blocks); validated by the bad backend
+    //   networking.bv      — calls `socket` (defined nowhere) + `close`
+    //                        (posix/io.bv, not prelude-imported)
+    //   process-spawn.bv   — calls `getpid`/`getcwd`/`chdir` (defined
+    //                        nowhere in std)
+    //   mmap-demo.bv       — calls `mmap` (std/os/mem.bv is a stub)
+    let is_broken_fixture = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n == "networking.bv" || n == "process-spawn.bv" || n == "mmap-demo.bv")
+        .unwrap_or(false);
+    let is_bad_dialect = p.components().any(|c| c.as_os_str() == "bad");
+    !is_glue_dbv
+        && !is_tamer_wip
+        && !is_browser_cast_prelude
+        && !is_generated_fixture
+        && !is_broken_fixture
+        && !is_bad_dialect
 }
 
 fn collect_dir(dir: &Path, out: &mut Vec<(PathBuf, SourceKind)>) {
@@ -821,6 +830,17 @@ mod tests {
         assert_eq!(classify(Path::new("main.c.bv")), None);
         assert_eq!(classify(Path::new("schema.dbvs")), None);
         assert_eq!(classify(Path::new("notes.txt")), None);
+    }
+
+    #[test]
+    fn exclusions_are_local_to_the_checkout() {
+        let root = Path::new("/work/compiler/glue/bad/briev");
+        let included = |name: &str| in_sweep(&root.join(name), Some(root));
+        assert!(included("examples/hello.bv"));
+        assert!(included("examples/data.dbv"));
+        assert!(!included("lib/compiler/parser.bv"));
+        assert!(!included("lib/glue/config.dbv"));
+        assert!(!included("examples/bad/example.bad"));
     }
 
     #[test]

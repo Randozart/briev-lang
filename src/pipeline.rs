@@ -983,7 +983,11 @@ pub fn view_root_signals(
                 // write + flush.
                 set.insert(crate::view_compiler::root_signal(target).0.to_string());
             }
-            Directive::Trigger { .. } => {}
+            Directive::Trigger { params, .. } => {
+                set.extend(params.iter().filter_map(|(_, value)| {
+                    crate::view_compiler::trigger_signal(value).map(str::to_owned)
+                }));
+            }
         }
     }
     set
@@ -995,8 +999,8 @@ pub fn view_root_signals(
 /// against the wasm export table (`_txn(name)` → `exports[name] ||
 /// exports["txn_"+name]`), so a trigger-bound txn that defn-liveness drops
 /// compiles to a dead button: the export is missing and the click throws at
-/// runtime. Trigger txns contribute NO field signal, so `view_root_signals`
-/// cannot cover them (`Directive::Trigger { .. } => {}` above); they are
+/// runtime. Trigger arguments may observe fields, but a transaction name
+/// is not a field signal. The handlers themselves are
 /// roots exactly like reactor dispatch names. Computed from the PARSED
 /// bindings — never by re-scanning view HTML. Empty for non-view builds.
 pub fn view_trigger_txns(
