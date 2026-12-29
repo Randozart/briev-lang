@@ -458,7 +458,10 @@ fn compile_program(
     let user_txns = root_facts.user_txns;
     let own_decl_names = root_facts.own_decl_names;
     let imported_decl_names = resolver.imported_decl_names();
-    emit_typed_hir_diagnostics(file_path, &items, opts)?;
+    // 2026-12-29: audit and advisories inspect the same pre-rewrite revision.
+    // End the borrow before the build rewrites below.
+    let advisories = briev_compiler::analysis::advisories::Advisories::new(&items);
+    emit_typed_hir_diagnostics(file_path, &items, advisories.program(), opts)?;
 
     // 2026-10-14 (fix/sbv-hardware-validator-gate): the `.sbv` (Silicon)
     // synthesizability gate — mirrors the `check`-path call in
@@ -469,7 +472,6 @@ fn compile_program(
     )?;
     let strict_profile = briev_compiler::conformance::is_strict(std::path::Path::new(file_path));
     {
-        let advisories = briev_compiler::analysis::advisories::Advisories::new(&items);
         // 2026-08-22 (spec-conformance plan Phase 2): identifier casing advisory
         // (SPEC §4.1 — user-declared violations warn, never error).
         advisories.validate_termination_and_casing()?;
@@ -483,6 +485,7 @@ fn compile_program(
             eprintln!("{}", b.render().trim_end());
         }
     }
+    drop(advisories);
     let write_strict_report = capture_abv.is_none();
     validate_strict_profile(file_path, &items, strict_profile, write_strict_report)?;
     validate_task_ownership_gates(&items, &universe, opts)?;
@@ -3427,17 +3430,24 @@ fn checked_emission_program(
 fn emit_typed_hir_diagnostics(
     file_path: &str,
     items: &[briev_compiler::ast::TopLevel],
+    structural: Option<&briev_compiler::hir::HirProgram>,
     opts: &BuildOptions,
 ) -> Result<(), String> {
     let audit = std::env::var_os("BRIEV_HIR_AUDIT").is_some();
     if !audit && !opts.emit_hir {
         return Ok(());
     }
-    let program = briev_compiler::hir::lower_program(items);
+    let fallback;
+    let program = if let Some(program) = structural {
+        program
+    } else {
+        fallback = briev_compiler::hir::lower_program(items);
+        &fallback
+    };
     if audit {
-        audit_typed_hir(&program);
+        audit_typed_hir(program);
     }
-    emit_hir_snapshot_for_program(file_path, "typed", &program, opts)
+    emit_hir_snapshot_for_program(file_path, "typed", program, opts)
 }
 
 fn audit_hir_fact_layer(view: &briev_compiler::hir::FactView<'_>) {

@@ -1,3 +1,12 @@
+## 2026-12-29 — Negated null checks lost cleanup evidence
+
+The [lifetime pass](src/hir/allocation_lifetime.rs) proved a guarded free
+under `p != 0 as Ptr` but retained the adoption record under
+`!(p == 0 as Ptr)`. Both conditions free every non-null allocation in the
+[probe](docs/plans/2026-12-29-102422-checked-advisory-owner.md). Negation
+now exchanges the two edges. A guard that may skip a non-null allocation
+still requires tracking. No leak was demonstrated in the tracked version.
+
 ## 2026-12-29 — Mutable overlap disappeared after shadowing or rebinding
 
 A guarded declaration changed which array an outer pointer appeared to

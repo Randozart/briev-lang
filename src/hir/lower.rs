@@ -31,10 +31,17 @@ pub(crate) fn lower_program_with_callable_origins(
     (program, origins)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PROGRAM_LOWERINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn lower_program_recording(
     items: &[TopLevel],
     mut origins: Option<&mut Vec<std::ops::Range<usize>>>,
 ) -> HirProgram {
+    #[cfg(test)]
+    PROGRAM_LOWERINGS.with(|count| count.set(count.get() + 1));
     let mut ids = IdSupply::default();
     let mut callables = Vec::new();
     let mut type_defs = Vec::new();
@@ -1758,48 +1765,78 @@ pub fn lower_program_checked(items: &[TopLevel]) -> Result<HirProgram, Vec<HirLo
     }
 }
 
-fn lower_checked_inner(
-    items: &[TopLevel],
-    universe: &crate::type_universe::TypeUniverse,
-    origins: Option<&mut Vec<std::ops::Range<usize>>>,
-    phase: &'static str,
-) -> Result<HirProgram, String> {
-    let timings =
-        std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
-    let mut started = timings.then(std::time::Instant::now);
-    let mut lap = || {
-        started.as_mut().map_or(0, |previous| {
-            let now = std::time::Instant::now();
-            let elapsed = now.duration_since(*previous);
-            *previous = now;
-            elapsed.as_micros()
-        })
-    };
-    let mut program = lower_program_recording(items, origins);
-    let issues = frontend_issues(&program);
-    if !issues.is_empty() {
-        let rendered = issues
-            .into_iter()
-            .map(|issue| format!("{} x{}", issue.tag, issue.count))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!("unresolved HIR frontend nodes: {rendered}"));
+/// 2026-12-29: keep the original lowering and its time together while
+/// read-only diagnostics run. A consumer can borrow the structural program
+/// or consume it for verification, never substitute a different body.
+pub(crate) struct StructuralProgram {
+    program: HirProgram,
+    lower_us: Option<u128>,
+}
+
+impl StructuralProgram {
+    pub(crate) fn new(items: &[TopLevel]) -> Self {
+        Self::record(items, None)
     }
-    let lower_us = lap();
-    let graph = crate::casting::graph::CastingGraph::new();
-    super::typing::annotate_types(&mut program, universe, &graph);
-    let annotate_us = lap();
-    super::verify::verify(&program).map_err(|error| format!("HIR verification failed: {error}"))?;
-    let verify_us = lap();
-    super::verify::verify_typed(&program, universe, &graph)
-        .map_err(|error| format!("typed HIR verification failed: {error}"))?;
-    let verify_typed_us = lap();
-    if timings {
-        eprintln!(
-            "hir_timings {phase}_lower={lower_us}us {phase}_annotate={annotate_us}us {phase}_verify={verify_us}us {phase}_verify_typed={verify_typed_us}us"
-        );
+
+    fn record(items: &[TopLevel], origins: Option<&mut Vec<std::ops::Range<usize>>>) -> Self {
+        let timings =
+            std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
+        let start = timings.then(std::time::Instant::now);
+        let program = lower_program_recording(items, origins);
+        Self {
+            program,
+            lower_us: start.map(|t| t.elapsed().as_micros()),
+        }
     }
-    Ok(program)
+
+    pub(crate) fn program(&self) -> &HirProgram {
+        &self.program
+    }
+
+    pub(crate) fn checked(
+        self,
+        universe: &crate::type_universe::TypeUniverse,
+        phase: &'static str,
+    ) -> Result<HirProgram, String> {
+        let Self {
+            mut program,
+            lower_us,
+        } = self;
+        let mut started = lower_us.map(|_| std::time::Instant::now());
+        let mut lap = || {
+            started.as_mut().map_or(0, |previous| {
+                let now = std::time::Instant::now();
+                let elapsed = now.duration_since(*previous);
+                *previous = now;
+                elapsed.as_micros()
+            })
+        };
+        let issues = frontend_issues(&program);
+        if !issues.is_empty() {
+            let rendered = issues
+                .into_iter()
+                .map(|issue| format!("{} x{}", issue.tag, issue.count))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("unresolved HIR frontend nodes: {rendered}"));
+        }
+        let lower_us = lower_us.unwrap_or_default() + lap();
+        let graph = crate::casting::graph::CastingGraph::new();
+        super::typing::annotate_types(&mut program, universe, &graph);
+        let annotate_us = lap();
+        super::verify::verify(&program)
+            .map_err(|error| format!("HIR verification failed: {error}"))?;
+        let verify_us = lap();
+        super::verify::verify_typed(&program, universe, &graph)
+            .map_err(|error| format!("typed HIR verification failed: {error}"))?;
+        let verify_typed_us = lap();
+        if started.is_some() {
+            eprintln!(
+                "hir_timings {phase}_lower={lower_us}us {phase}_annotate={annotate_us}us {phase}_verify={verify_us}us {phase}_verify_typed={verify_typed_us}us"
+            );
+        }
+        Ok(program)
+    }
 }
 
 /// Checked lowering that also records each callable's top-level AST origin.
@@ -1808,7 +1845,8 @@ pub(crate) fn lower_checked_with_origins(
     universe: &crate::type_universe::TypeUniverse,
 ) -> Result<(HirProgram, Vec<std::ops::Range<usize>>), String> {
     let mut origins = Vec::with_capacity(items.len());
-    let program = lower_checked_inner(items, universe, Some(&mut origins), "proof")?;
+    let program =
+        StructuralProgram::record(items, Some(&mut origins)).checked(universe, "proof")?;
     Ok((program, origins))
 }
 
@@ -1822,7 +1860,7 @@ pub fn lower_checked_typed(
     items: &[TopLevel],
     universe: &crate::type_universe::TypeUniverse,
 ) -> Result<HirProgram, String> {
-    lower_checked_inner(items, universe, None, "final")
+    StructuralProgram::new(items).checked(universe, "final")
 }
 
 /// Report unresolved forms on an existing frontend HIR revision.
@@ -1958,11 +1996,9 @@ mod protocol_lowering_tests {
             .find(|c| c.direction == HirCastDirection::From)
             .expect("CastFrom lane");
         assert_eq!(from.binding, "str_to_c");
-        assert!(
-            program
-                .protocol_binding_fns
-                .contains(&"str_to_c".to_string())
-        );
+        assert!(program
+            .protocol_binding_fns
+            .contains(&"str_to_c".to_string()));
     }
 }
 

@@ -19,9 +19,9 @@
 use crate::ast::{Expr, StageKind, TopLevel, Type};
 pub use crate::backend::llvm::TrgUnresolvedAction;
 use crate::lexer::Token;
-use crate::plugin::PluginManager;
 use crate::plugin::loader::{discover_system_plugins, extract_inline_stage_blocks};
-use crate::target::{BackendKind, get_extension};
+use crate::plugin::PluginManager;
+use crate::target::{get_extension, BackendKind};
 use crate::type_universe::TypeUniverse;
 use crate::{analysis, dbriev, macros};
 use std::collections::HashMap;
@@ -589,7 +589,7 @@ pub fn emit_beast_snapshot(
 /// `warn:` policy is enforced module-wide. Errors are never silenceable (D29).
 pub fn enforce_module_config(items: &mut Vec<TopLevel>) -> Result<(), String> {
     use crate::ast::TopLevel;
-    use crate::config_tuning::{IrrPolicy, apply_module_config};
+    use crate::config_tuning::{apply_module_config, IrrPolicy};
     let Some(pos) = items
         .iter()
         .position(|i| matches!(i, TopLevel::ModuleConfig(_)))
@@ -1269,7 +1269,7 @@ pub fn check_source_with_abv(
 /// CLI is a fresh process per invocation — that is the boundary where the
 /// config belongs.
 pub fn install_contract_gate_from_config() {
-    use crate::config_tuning::{ContractGatePolicy, install_contract_gate_policy};
+    use crate::config_tuning::{install_contract_gate_policy, ContractGatePolicy};
     let path = crate::resource_root().join("config/contracts.dbvl");
     let Ok(content) = std::fs::read_to_string(&path) else {
         return;
@@ -1348,7 +1348,7 @@ fn path_within(source_path: &str, root: &str) -> bool {
 
 /// Install the gate for a compile of `source_path`, honouring an exempt root.
 pub fn install_contract_gate_for_source(source_path: &str) {
-    use crate::config_tuning::{ContractGatePolicy, install_contract_gate_policy};
+    use crate::config_tuning::{install_contract_gate_policy, ContractGatePolicy};
     install_contract_gate_from_config();
     let Some(root) = contract_gate_exempt_roots()
         .into_iter()
@@ -1373,7 +1373,7 @@ pub fn install_contract_gate_for_source(source_path: &str) {
 /// so the information is not lost, only the refusal.
 pub fn install_contract_gate_for_inspection() {
     use crate::config_tuning::{
-        ContractGatePolicy, contract_gate_policy, install_contract_gate_policy,
+        contract_gate_policy, install_contract_gate_policy, ContractGatePolicy,
     };
     install_contract_gate_from_config();
     if contract_gate_policy() == ContractGatePolicy::Deny {
@@ -2128,7 +2128,8 @@ fn parse_and_check_with_abv(
     // 2026-08-01 (C4): watchdog contract checks also run on the `check` path
     // (parse_and_check) — `brievc check` must catch trigger/handler violations
     // and missing on-fire handlers the same way `brievc build` does.
-    crate::analysis::watchdog::validate_dual(&items)?;
+    let advisories = crate::analysis::advisories::Advisories::new(&items);
+    advisories.validate_watchdog()?;
     // Convergence safety: a reactive txn that never advances its own precondition,
     // and which no other txn advances either, would fire forever *by accident*.
     // `unbounded` is the declared answer to that (SPEC 10.9), so the check skips
@@ -2172,7 +2173,6 @@ fn parse_and_check_with_abv(
         // 2026-08-04: term termination diagnostics — `check` must catch
         // unreachable code after a terminating `term <value>`/`term! <value>`
         // exactly like `build` does, or the two paths silently diverge.
-        let advisories = crate::analysis::advisories::Advisories::new(&items);
         // 2026-08-22 (spec-conformance plan Phase 2): casing advisory — `check`
         // reports the same advisories as `build` so the two paths never diverge.
         advisories.validate_termination_and_casing()?;
@@ -2214,7 +2214,7 @@ fn parse_and_check_with_abv(
     // `check` is an acceptance frontend: validate that the exact typed
     // revision can produce a checked semantic HIR. Do not invent facts here;
     // this is the same constructor used by build and test.
-    crate::hir::lower_checked_typed(&items, &universe).map_err(|error| {
+    advisories.into_checked(&universe).map_err(|error| {
         format!(
             "cannot build the checked semantic HIR for '{}': {error}",
             file_path
@@ -3010,6 +3010,24 @@ mod tests {
             result.is_ok(),
             "the test compile path must accept qualified imported-enum construction: {result:?}"
         );
+    }
+
+    #[test]
+    fn check_lowers_one_program_for_watchdog_advisories_and_validation() {
+        use crate::hir::lower::PROGRAM_LOWERINGS;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("main.bv");
+        let source = "defn probe(n: Int) -> Int { term n + 1; }; node start [beginprogram][true] { Print#(probe(1)); endprogram; };";
+        std::fs::write(&root, source).unwrap();
+        let lib = crate::resource_root().join("lib");
+        let before = PROGRAM_LOWERINGS.get();
+        check_source_with_options(
+            root.to_str().unwrap(),
+            source,
+            Some(lib.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        assert_eq!(PROGRAM_LOWERINGS.get() - before, 1);
     }
 
     #[test]

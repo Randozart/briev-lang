@@ -69,16 +69,22 @@ pub fn analyze_dual(items: &[TopLevel]) -> WatchdogResult {
 }
 
 pub fn validate_dual(items: &[TopLevel]) -> Result<(), String> {
+    super::advisories::Advisories::new(items).validate_watchdog()
+}
+
+pub(super) fn validate_with_hir(
+    items: &[TopLevel],
+    program: Option<&crate::hir::HirProgram>,
+) -> Result<(), String> {
     let ast_errors = analyze(items);
-    if !crate::backend::hir_emit_enabled() {
+    let Some(program) = program else {
         return finish_validation(ast_errors, || check_on_fire_handlers(items));
-    }
-    let program = crate::hir::lower_program(items);
-    let hir_errors = crate::hir::watchdog::analyze(&program);
+    };
+    let hir_errors = crate::hir::watchdog::analyze(program);
     debug_assert_eq!(hir_errors, ast_errors, "HIR/AST watchdog drift");
     finish_validation(hir_errors, || {
         let ast = check_on_fire_handlers(items);
-        let hir = crate::hir::watchdog::check_on_fire_handlers(&program);
+        let hir = crate::hir::watchdog::check_on_fire_handlers(program);
         debug_assert_eq!(hir, ast, "HIR/AST on-fire parity drift");
         hir
     })

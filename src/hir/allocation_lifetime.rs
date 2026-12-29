@@ -879,6 +879,19 @@ impl<'a> Analyzer<'a> {
         state: &State,
         condition: &HirExpr,
     ) -> (BTreeSet<Val>, BTreeSet<Val>) {
+        // 2026-12-29: logical negation swaps the two edges of the same
+        // evaluated test. Keep compound conditions opaque until the solver
+        // can transfer each short-circuit edge independently.
+        let mut condition = condition;
+        let mut inverted = false;
+        while let HirExprKind::Unary {
+            op: crate::ast::UnaryOpKind::Not,
+            inner,
+        } = &condition.kind
+        {
+            inverted = !inverted;
+            condition = inner;
+        }
         let HirExprKind::Binary { op, left, right } = &condition.kind else {
             return (BTreeSet::new(), BTreeSet::new());
         };
@@ -893,7 +906,7 @@ impl<'a> Analyzer<'a> {
             .transparent_origin(state, operand)
             .into_iter()
             .collect();
-        if is_eq {
+        if is_eq != inverted {
             (tokens, BTreeSet::new())
         } else {
             (BTreeSet::new(), tokens)
@@ -2205,6 +2218,27 @@ mod tests {
     }
 
     #[test]
+    fn negated_null_guards_preserve_only_the_correct_branch() {
+        for (condition, expected) in [
+            ("p != 0 as Ptr", 1),
+            ("!(p == 0 as Ptr)", 1),
+            ("!!(0 as Ptr != p)", 1),
+            ("!(p != 0 as Ptr)", 0),
+            ("!(0 as Ptr == p) && flag", 0),
+        ] {
+            let src = format!(
+                "defn run(flag: Bool) -> Void {{
+                let p: Ptr = Malloc#(16);
+                when {condition} {{ Free#(p); }};
+                term;
+            }};"
+            );
+            assert_eq!(sites(&src).len(), 1);
+            assert_eq!(plan(&src).len(), expected, "{condition}");
+        }
+    }
+
+    #[test]
     fn independent_optional_allocations_keep_their_proofs() {
         let count = 64;
         let params = (0..count)
@@ -2266,13 +2300,11 @@ mod tests {
                 }
             })
             .expect("assignment");
-        assert!(
-            facts
-                .value_versions
-                .expression_uses
-                .remove(&target)
-                .is_some()
-        );
+        assert!(facts
+            .value_versions
+            .expression_uses
+            .remove(&target)
+            .is_some());
         assert_eq!(sites(src).len(), 1);
         assert!(analyze(&program, &facts).sites().is_empty());
     }

@@ -360,6 +360,22 @@ supplied-map entry points on identical phase inputs and compare all
 diagnostics and placements. The regression tests pair an unused
 supplier that panics with positive supplier counts for real pairs.
 
+### Sharing one check revision
+
+The [check pipeline](../../src/pipeline.rs) borrows the unchanged post-plugin
+items through [Advisories](../../src/analysis/advisories.rs). Watchdog,
+termination and casing inspect structural HIR before the owner is consumed.
+The [checked constructor](../../src/hir/lower.rs) still checks unsupported
+forms, annotates types and casts, and runs structural and typed verification.
+It measures lowering separately from time spent on intervening diagnostics.
+With HIR advisories disabled, the final check still lowers and verifies once.
+
+[Build](../../src/compile.rs) also shares structural HIR with the typed audit
+and snapshot. The owner expires before typed rewrites. Later watchdog, proof
+and final emission revisions require independent validation. The debug
+comparison still rebuilds from source. Counts and limits are in the
+[measurement record](../plans/2026-12-29-102422-checked-advisory-owner.md).
+
 ### Allocation lifetime certificates
 
 The allocation lifetime pass runs after release insertion and creation of
@@ -372,7 +388,9 @@ can create an object with its own obligation.
 At a join, every potentially live or escaped object remains represented.
 A pointer can discharge an allocation only when the incoming paths owing
 that object agree that the pointer denotes it. Null refinement and field
-coverage require an exact origin. Re-executing a site with an outstanding
+coverage require an exact origin. Each logical negation swaps the null
+and non-null edges of an established zero comparison. Compound predicates
+remain opaque to this refinement. Re-executing a site with an outstanding
 instance invalidates record elision for that site. Unsupported operations
 and transfer exhaustion prevent publication of affected optional facts.
 The region runtime continues to track those allocations. Required
