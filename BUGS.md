@@ -1,3 +1,13 @@
+## 2026-12-30 — Indexed publication, narrow null tests and cache readers
+
+A dynamic load could publish a child pointer while both allocations
+lost tracking. The [LLVM control](tests/allocation_lifetime.rs) requires
+one tracked child and one explicitly released owner. Lifetime analysis
+also stripped index casts and accepted a narrow zero as evidence that
+the original address was null. The generic cache missed equal-interface
+readers and conflated differently grouped exports. The [dependency plan](docs/plans/2026-12-30-000232-lifetime-proof-dependencies.md)
+records the controls and the limits of this repair.
+
 ## 2026-12-29 — Loop-carried offsets and narrowing casts in region proofs
 
 A loop writing through a pointer before rebinding it could publish only

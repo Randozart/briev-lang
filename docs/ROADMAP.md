@@ -1,11 +1,18 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 29 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
+**Current delivery status and priorities · 30 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
 Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
 
 ## Current position
+
+**[H4, H6 and F5 lifetime dependencies](plans/2026-12-30-000232-lifetime-proof-dependencies.md).**
+An unknown indexed read carries possible child origins. A narrowed address
+cannot prove null. Changed lifetime summaries wake their recorded readers.
+The generic cache records resolved import edges and invalidates transitive
+readers. Next, compare typed HIR against cold builds after edits to imported
+bodies and resolutions. Persistent proof reuse remains disabled.
 
 **[H1 and S3 affine regions](plans/2026-12-29-223304-hir-affine-region-joins.md).**
 The region evaluator now walks prepared HIR bodies and lowered guards.

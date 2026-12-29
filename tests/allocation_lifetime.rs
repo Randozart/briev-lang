@@ -156,3 +156,28 @@ fn freeing_the_last_loop_instance_keeps_the_allocation_record() {
         "{body}"
     );
 }
+
+#[test]
+fn dynamic_child_publication_keeps_only_the_child_record() {
+    let ir = compile_ir(
+        "let sink: Int = 0;
+         defn work(i: Int) -> Void {
+             let owner: Ptr<Int> = Malloc#(16) as Ptr<Int>;
+             let child: Ptr = Malloc#(16);
+             owner[0] = child as Int;
+             owner[1] = 0;
+             sink = owner[i];
+             Free#(child);
+             Free#(owner as Ptr);
+             term;
+         };
+         node start [beginprogram][true] { work(0); endprogram 0; };",
+    );
+    let body = function_body(&ir, "work");
+    assert_eq!(body.matches("call ptr @malloc(").count(), 1, "{body}");
+    assert_eq!(
+        body.matches("call ptr @__briev_region_malloc(").count(),
+        1,
+        "{body}"
+    );
+}

@@ -1160,10 +1160,7 @@ impl<'a> Analyzer<'a> {
         if !self.expr(state, index, breaks).continues {
             return ExprResult::diverge();
         }
-        let Some(index) = literal_int(index) else {
-            return ExprResult::continue_empty();
-        };
-        ExprResult::continues(load_index_tokens(state, base.tokens, index))
+        ExprResult::continues(load_index_tokens(state, base.tokens, literal_int(index)))
     }
 
     fn expr_call(
@@ -1731,10 +1728,23 @@ fn push_heap_children(pending: &mut Vec<Val>, fields: &BTreeMap<String, Origins>
     }
 }
 
-fn load_index_tokens(state: &State, bases: Origins, index: i64) -> Origins {
-    let Some(base) = bases.exact else {
-        return Origins::default();
+fn load_index_tokens(state: &State, bases: Origins, index: Option<i64>) -> Origins {
+    // 2026-12-30: a dynamic read can publish any reachable child, but it
+    // cannot discharge a particular slot until both identities are proven.
+    let (Some(base), Some(index)) = (&bases.exact, index) else {
+        let possible = bases
+            .possible
+            .iter()
+            .filter_map(|base| state.heap.get(base))
+            .flat_map(|fields| fields.values())
+            .flat_map(|child| child.possible.iter().cloned())
+            .collect();
+        return Origins {
+            possible,
+            ..Origins::default()
+        };
     };
+    let base = base.clone();
     if state.escaped.contains(&base) {
         return Origins::default();
     }
@@ -1754,8 +1764,12 @@ fn cast_preserves_origin(
     to: &crate::ast::Type,
     via: Option<&[crate::casting::graph::CastStep]>,
 ) -> bool {
+    use crate::ast::Type;
     use crate::casting::graph::LaneKind;
-    if matches!(to, crate::ast::Type::Bits(1..=63)) {
+    // 2026-12-30: a route alone gives no destination width. Until the
+    // target supplies that evidence, only pointer and native address
+    // carriers can preserve an exact origin across an unresolved cast.
+    if !matches!(to, Type::Ptr(_) | Type::PtrConst(_) | Type::Bits(64..)) && *to != Type::int() {
         return false;
     }
     via.is_none_or(|steps| {
@@ -1771,13 +1785,19 @@ fn cast_preserves_origin(
 fn literal_int(expr: &HirExpr) -> Option<i64> {
     match &expr.kind {
         HirExprKind::Literal(HirLiteral::Int(value)) => Some(*value),
-        HirExprKind::Cast { inner, .. } => literal_int(inner),
+        // An explicit conversion may truncate. Only use a folded literal
+        // until HIR supplies the converted index itself.
         _ => None,
     }
 }
 
 fn is_zero(expr: &HirExpr) -> bool {
-    literal_int(expr) == Some(0)
+    match &expr.kind {
+        HirExprKind::Cast { inner, to, via } if cast_preserves_origin(to, via.as_deref()) => {
+            is_zero(inner)
+        }
+        _ => literal_int(expr) == Some(0),
+    }
 }
 
 fn is_field_of(value: &Val, token: &Val) -> bool {
@@ -1933,14 +1953,23 @@ fn solve_lifetimes(
         .iter()
         .map(|_| CallableEvidence::default())
         .collect();
-    let mut changed = BTreeSet::new();
-    for round in 0..64 {
-        let dirty = (reuse && round > 0).then_some(&changed);
-        let updates = summary_round(callables, &summaries, scope, &mut evidence, dirty);
+    let mut readers = SummaryReaders::default();
+    let mut pending = (0..callables.len()).collect::<BTreeSet<_>>();
+    for _ in 0..64 {
+        let updates = summary_round(
+            pending.iter().map(|&index| (index, &callables[index])),
+            &summaries,
+            scope,
+            &mut evidence,
+            reuse.then_some(&mut readers),
+        );
         if updates.is_empty() {
             return Some(finish_plan(callables, evidence, scope.diag));
         }
-        changed = publish_wave(&mut summaries, updates);
+        let changed = publish_wave(&mut summaries, updates);
+        if reuse {
+            pending = readers.affected(&changed);
+        }
     }
     if scope.diag {
         eprintln!("[alloc-lifetime] summary fixed point did not converge");
@@ -1950,24 +1979,53 @@ fn solve_lifetimes(
 
 type SummaryUpdates = Vec<(DefId, Option<Vec<ParamSummary>>)>;
 
-fn summary_round(
-    callables: &[HirCallable],
+fn summary_round<'a>(
+    pending: impl Iterator<Item = (usize, &'a HirCallable)>,
     summaries: &SummaryMap,
     scope: &AnalysisScope<'_>,
     evidence: &mut [CallableEvidence],
-    dirty: Option<&BTreeSet<DefId>>,
+    mut readers: Option<&mut SummaryReaders>,
 ) -> SummaryUpdates {
     let mut updates = Vec::new();
-    for (callable, result) in callables.iter().zip(evidence) {
-        if dirty.is_some_and(|changed| result.dependencies.is_disjoint(changed)) {
-            continue;
-        }
+    for (index, callable) in pending {
+        let result = &mut evidence[index];
+        let old = std::mem::take(&mut result.dependencies);
         let next = analyze_summary(callable, summaries, scope, result);
+        if let Some(readers) = readers.as_deref_mut() {
+            readers.replace(index, &old, &result.dependencies);
+        }
         if summaries.get(&callable.id) != next.as_ref() {
             updates.push((callable.id, next));
         }
     }
     updates
+}
+
+/// Reader indices belong to this immutable callable slice only. Refresh
+/// edges even when the summary is unchanged or a lookup failed.
+#[derive(Default)]
+struct SummaryReaders(BTreeMap<DefId, BTreeSet<usize>>);
+
+impl SummaryReaders {
+    fn replace(&mut self, index: usize, old: &BTreeSet<DefId>, new: &BTreeSet<DefId>) {
+        for dep in old.difference(new) {
+            if let Some(readers) = self.0.get_mut(dep) {
+                readers.remove(&index);
+            }
+        }
+        for dep in new.difference(old) {
+            self.0.entry(*dep).or_default().insert(index);
+        }
+    }
+
+    fn affected(&self, changed: &BTreeSet<DefId>) -> BTreeSet<usize> {
+        changed
+            .iter()
+            .filter_map(|id| self.0.get(id))
+            .flatten()
+            .copied()
+            .collect()
+    }
 }
 
 fn publish_wave(summaries: &mut SummaryMap, updates: SummaryUpdates) -> BTreeSet<DefId> {
@@ -2093,7 +2151,7 @@ mod tests {
         let expected = solve_lifetimes(&program.callables, &scope, false);
         assert_eq!(solve_lifetimes(&program.callables, &scope, true), expected);
         let actual = analyze(&program, &facts);
-        assert_eq!(actual, expected.unwrap_or_default());
+        assert_eq!(actual, expected.expect("full sweep must converge"));
         actual
     }
 
@@ -2300,11 +2358,13 @@ mod tests {
                 }
             })
             .expect("assignment");
-        assert!(facts
-            .value_versions
-            .expression_uses
-            .remove(&target)
-            .is_some());
+        assert!(
+            facts
+                .value_versions
+                .expression_uses
+                .remove(&target)
+                .is_some()
+        );
         assert_eq!(sites(src).len(), 1);
         assert!(analyze(&program, &facts).sites().is_empty());
     }
@@ -2345,5 +2405,74 @@ mod tests {
             plan.len() >= 1,
             "expected explicit-free linked-list node sites: {plan:?}"
         );
+    }
+
+    #[test]
+    fn narrowed_index_does_not_release_the_uncast_slot() {
+        let src = "defn run() -> Void {
+            let owner: Ptr<Int> = Malloc#(4096) as Ptr<Int>;
+            let child: Ptr = Malloc#(16);
+            owner[256] = child as Int;
+            owner[0] = 0;
+            let p: Ptr = owner[256 as UInt8] as Ptr;
+            Free#(p);
+            Free#(owner as Ptr);
+            term;
+        };";
+        let ids = sites(src);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(plan(&src.replace("256 as UInt8", "256")).len(), 2);
+        assert_eq!(plan(src), AllocationLifetimePlan::from_sites([ids[0]]));
+        let store = src
+            .replace("owner[256] =", "owner[256 as UInt8] =")
+            .replace("owner[256 as UInt8] as", "owner[256] as");
+        assert!(plan(&store).sites().is_empty());
+    }
+
+    #[test]
+    fn dynamic_publication_retains_possible_children() {
+        let src = "let sink: Int = 0;
+        defn run(i: Int) -> Void {
+            let owner: Ptr<Int> = Malloc#(16) as Ptr<Int>;
+            let child: Ptr = Malloc#(16);
+            owner[0] = child as Int;
+            owner[1] = 0;
+            sink = owner[i];
+            Free#(child);
+            Free#(owner as Ptr);
+            term;
+        };";
+        let ids = sites(src);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(plan(&src.replace("owner[i]", "owner[1]")).len(), 2);
+        assert_eq!(plan(src), AllocationLifetimePlan::from_sites([ids[0]]));
+    }
+
+    #[test]
+    fn readers_follow_current_dependencies_including_self_edges() {
+        let mut readers = SummaryReaders::default();
+        let a = BTreeSet::from([DefId(0)]);
+        let b = BTreeSet::from([DefId(1)]);
+        readers.replace(0, &BTreeSet::new(), &a);
+        readers.replace(1, &BTreeSet::new(), &a);
+        assert_eq!(readers.affected(&a), BTreeSet::from([0, 1]));
+        readers.replace(1, &a, &b);
+        assert_eq!(readers.affected(&a), BTreeSet::from([0]));
+        assert_eq!(readers.affected(&b), BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn truncated_address_is_not_a_null_witness() {
+        let src = "defn run() -> Void {
+            let p: Ptr = Malloc#(16);
+            when ((p as Int) as UInt8) == 0 { term; };
+            Free#(p);
+            term;
+        };";
+        assert_eq!(
+            plan(&src.replace("(p as Int) as UInt8", "p as Int")).len(),
+            1
+        );
+        assert_eq!(plan(src).len(), 0);
     }
 }

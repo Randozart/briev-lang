@@ -76,3 +76,21 @@ fall back to normal analysis. Publish complete entries atomically after
 successful checking. A cache key or solver verdict alone cannot discharge
 an obligation. Until a cheaper checker and the validation matrix above
 exist, persistent proof hits remain disabled.
+
+## Resolved interface dependencies · 30 December 2026
+
+A checked writer calls `update_with_imports` with the complete direct
+import set in manifest path identities. An empty set records independence.
+Changing a known interface or first publishing an explicitly referenced
+dependency invalidates the reverse transitive closure, excluding the
+freshly checked root. Republishing replaces outgoing edges. Cycles and
+diamonds visit each reader once. A body edit with the same interface
+leaves interface readers valid. Inlining and proofs require stronger keys.
+
+The legacy writer drops its old edges. Such a file remains a potential
+reader of every changed interface. First insertion of an unreferenced
+file does not imply a resolution change. Callers must still rerun import
+resolution and check source and dependency freshness. Manifests lacking
+the imports table are cold misses. The v2 interface digest frames each
+group count and item byte length, preserving order and embedded newlines.
+The generic manifest does not supply typed HIR or verified proof hits.

@@ -495,12 +495,22 @@ and transfer exhaustion prevent publication of affected optional facts.
 The region runtime continues to track those allocations. Required
 ownership and resource checks run independently.
 
+An indexed read with an uncertain base or subscript propagates possible
+children from the tracked heap for escape analysis. It grants no exact
+origin or release coverage. Only a literal identifies a constant slot.
+A cast around that literal may change its value. Pointer casts and native
+address carriers still support linked structures, subject to the known
+cast route. A narrow result cannot discharge the original obligation
+through a comparison with zero.
+
 ### Callable summary reuse · 27 December 2026
 
 Within that single immutable HIR revision, the [lifetime pass](../../src/hir/allocation_lifetime.rs)
 starts at the same top summaries and evaluates every callable once.
 Each transfer records every direct summary lookup, including missing
-entries. A changed summary schedules each reader for the following
+entries. A reverse index maps each callee identity to reader positions
+in the fixed callable slice. Each transfer replaces its edges even when
+its output stays equal. A changed summary schedules each reader for the following
 synchronous wave. No transfer can observe a partially published wave.
 A skipped body has unchanged inputs, so its previous summary and
 explicit-free sites still describe the current wave. Reanalysis replaces
