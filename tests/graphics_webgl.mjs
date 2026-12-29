@@ -61,12 +61,13 @@ function checkDecisions(samples, browser, renderer) {
     const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
     console.log('Decision reference', JSON.stringify({
         browser: browser.version(), renderer, mode, compiler: hash(compiler),
-        native: hash(source), shader: hash(join(dir, 'decision.abv')), choices: hash(join(dir, 'choices.abv')), samples,
+        native: hash(source), shader: hash(join(dir, 'decision.abv')), choices: hash(join(dir, 'choices.abv')),
+        edges: hash(join(dir, 'edges.abv')), fragment: hash(join(dir, 'edges.frag.glsl')), samples,
     }));
 }
 
 // This runs in the browser. Bind the actual artifact layout, including matrices.
-function exercise({ bundles, data, mode }) {
+function exercise({ bundles, edges, data, mode }) {
     const gl = document.createElement('canvas').getContext('webgl2', { antialias: false });
     if (!gl) throw Error('WebGL2 unavailable');
     const info = gl.getExtension('WEBGL_debug_renderer_info');
@@ -112,7 +113,9 @@ function exercise({ bundles, data, mode }) {
             if (loc === null) throw Error('missing uniform ' + u.path);
             if (u.type === 'mat4x4') gl.uniformMatrix4fv(loc, false, data[u.path]);
             else if (u.type === 'vec4') gl.uniform4fv(loc, data[u.path]);
-            else gl.uniform3fv(loc, data[u.path]);
+            else if (u.type === 'float') gl.uniform1f(loc, data[u.path]);
+            else if (u.type === 'vec3') gl.uniform3fv(loc, data[u.path]);
+            else throw Error('Unsupported uniform ' + u.type);
         }
         gl.viewport(0, 0, 16, 16);
         gl.clearColor(0, 0, 0, 1);
@@ -177,7 +180,61 @@ function exercise({ bundles, data, mode }) {
         // At (8.5,8.5) the top contributes 17/32 and the base 15/32.
         transfer: sample([0,1,0], [17,0,0, 17,0,0, 0,15,0]),
     };
-    return { pixels, renderer, values, samples, branches };
+    // Upload exact Float32 bits, including -0, without a JSON round trip.
+    function frame(bundle, bits, offset) {
+        data.coordinate = [-16, 16, 0].map(x => 2 * (x + offset));
+        data.probe = new Float32Array(new Uint32Array([bits]).buffer)[0];
+        render(bundle, true);
+        const image = new Float32Array(16 * 16 * 4);
+        gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.FLOAT, image);
+        if (gl.getError()) throw Error('Float frame readback failed');
+        return [...image.filter((_, i) => i % 4 === 0)];
+    }
+    const frames = edges.probes.map(bits => [frame(edges.reference, bits, 0), frame(edges.reference, bits, 1)]);
+    const mutant = frame(edges.mutant, 0x80000000, 0);
+    return { pixels, renderer, values, samples, branches, frames, mutant };
+}
+
+// Each expected band is independent of the generated predicate sequence.
+const bands = new Map([
+    [0xbf800000, 0.125], [0x80000000, 0.25], [0, 0.25],
+    [0x3f7fffff, 0.375], [0x3f800000, 0.5], [0x3f800001, 0.625],
+]);
+
+function edgePrograms() {
+    const source = readFileSync('tests/fixtures/graphics/edges.abv', 'utf8');
+    const args = '--entry shade --vertex clip,coordinate --draw probe';
+    return {
+        probes: [...bands.keys()],
+        reference: compile('edges', args, source),
+        mutant: compile('inclusive', args, source.replace('probe < 0.0', 'probe <= 0.0')),
+    };
+}
+
+function checkFrame(red, band, offset) {
+    assert.equal(red.length, 256);
+    for (const [i, actual] of red.entries()) {
+        const col = i % 16;
+        const row = Math.floor(i / 16);
+        // Triangle sides in pixel coordinates are x=y/2 and x=16-y/2.
+        const inside = Math.abs(col - 7.5) < 8 - (row + 0.5) / 2;
+        const x = 2 * col - 15 + offset;
+        const shade = x > 0 ? band + x / 64 : 0.5 / (1 - x);
+        const expected = inside ? shade : 0;
+        assert.ok(Math.abs(actual - expected) <= 2e-6,
+            'pixel ' + col + ',' + row + ' expected ' + expected + ', got ' + actual);
+    }
+}
+
+function checkEdges(frames, mutant) {
+    assert.equal(frames.length, bands.size);
+    for (const [i, band] of [...bands.values()].entries()) {
+        assert.equal(frames[i].length, 2);
+        frames[i].forEach((red, offset) => checkFrame(red, band, offset));
+    }
+    checkFrame(mutant, 0.125, 0);
+    assert.throws(() => checkFrame(mutant, 0.25, 0), assert.AssertionError);
+    console.log('Float edge reference passed, 12 frames, 3072 red samples, inclusive mutation rejected');
 }
 
 const position = [-1,-1,0,1, 1,-1,0,1, 0,1,0,1];
@@ -213,8 +270,8 @@ try {
             ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface']
             : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
     const page = await browser.newPage();
-    const { pixels, renderer, values, samples, branches } = await page.evaluate(exercise, {
-        bundles, mode, data: { ...data, offset: [3,0,0,0] },
+    const { pixels, renderer, values, samples, branches, frames, mutant } = await page.evaluate(exercise, {
+        bundles, mode, edges: mode === 'draw' ? null : edgePrograms(), data: { ...data, offset: [3,0,0,0] },
     });
     assert.deepEqual(branches.map(s => s.red), samples.map(s => s.red), 'structured choice disagrees with control');
     if (mode !== 'draw') checkDecisions(samples, browser, renderer);
@@ -234,6 +291,7 @@ try {
     // The host fixture calls the same .bv helper with cosine 0.5 and ambient 0.25.
     assert.equal(pixels.shared[0], 207);
     if (mode !== 'draw') {
+        checkEdges(frames, mutant);
         console.log(renderer, values);
         await checkHosts(browser);
         const expectedLight = {
@@ -245,7 +303,7 @@ try {
                 name + ' expected ' + reference + ', got ' + values[name]);
         }
     }
-    console.log('WebGL2 linked and drew nine generated pairs, rejected mismatched pair', pixels);
+    console.log('WebGL2 linked and drew nine base pairs, rejected mismatched pair', pixels);
 } finally {
     await browser?.close();
     rmSync(dir, { recursive: true, force: true });

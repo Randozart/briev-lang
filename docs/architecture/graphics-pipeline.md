@@ -479,6 +479,29 @@ deterministic with no clock or random seed. These durations establish
 execution coverage only. Keep the existing default draw mode usable
 without a native linker.
 
+### Float32 branch boundaries
+
+The same software and hardware commands exercise the
+[edge draw](../../tests/fixtures/graphics/edges.abv) through the current
+conservative WebGL2 build path. There are no optional graphics optimisation
+passes on this path. Preserve it as a reference when adding optimisations.
+The optional compiler path in the commands selects the executable to test.
+
+Each draw reads the red component of all 256 pixels, including uncovered
+pixels and those nearest the triangle edges. Two placements of the scalar
+coordinate put the decision boundary between sample centres and directly
+on a centre. Six uniform inputs cover −1, both signed zeros, 1 and its
+immediate Float32 neighbours. The oracle computes coverage from pixel
+centres and checks each result within 2e−6 absolute error. This tests that
+both zeros select the equality arm. It makes no claim about preserving a
+zero sign bit through arithmetic. An independently compiled change from
+`<` to `<=` must produce the altered image and fail the original comparison.
+
+The [emission test](../../tests/graphics_plan.rs) separately checks that
+the selector multiplication occurs once and that the division stays in
+the fallback. Its denominator would vanish at a covered sample where the
+other arm is selected. Driver execution cost remains unmeasured.
+
 ## Structured decisions
 
 Inspect the branching draw with

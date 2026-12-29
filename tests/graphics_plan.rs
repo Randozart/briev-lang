@@ -885,3 +885,41 @@ fn unsupported_operations_and_crossings_explain_the_controlling_helper() {
         assert!(err.contains(part), "{err}");
     }
 }
+
+#[test]
+fn edge_selector_is_evaluated_once_and_partial_division_stays_in_fallback() {
+    let source = include_str!("fixtures/graphics/edges.abv");
+    let [vertex, fragment, _] = build(
+        tempfile::tempdir().unwrap().path(),
+        source,
+        "--entry shade --vertex clip,coordinate --draw probe",
+    )
+    .unwrap();
+    assert!(!vertex.contains("if ("));
+    let mut arms = Vec::new();
+    let mut products = Vec::new();
+    let mut divisions = Vec::new();
+    for line in fragment.lines().map(str::trim) {
+        if line.starts_with("if (") {
+            arms.push(true);
+        }
+        if line == "} else {" {
+            assert_eq!(arms.pop(), Some(true));
+            arms.push(false);
+        }
+        if line == "}" && !arms.is_empty() {
+            arms.pop();
+        }
+        if line.contains(" * ") {
+            products.push(arms.clone());
+        }
+        if line.contains(" / ") {
+            divisions.push(arms.clone());
+        }
+    }
+    // One selector before the split, one scale in the selected helper.
+    assert_eq!(products, [vec![], vec![true]], "{fragment}");
+    // At x=1 this denominator would vanish if hoisted into the parent.
+    assert_eq!(divisions, [vec![false]], "{fragment}");
+    assert!(arms.is_empty());
+}

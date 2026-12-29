@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Vector } from "std/types/tensor.bv";
+import { raster } from "std/graphics.bv";
+
+// The two zeros compare equal. Adjacent Float32 values around one must not.
+defn classify(probe: Float) -> Float {
+    when probe < 0.0 { term 0.125; };
+    when probe == 0.0 { term 0.25; };
+    when probe < 1.0 { term 0.375; };
+    when probe == 1.0 { term 0.5; };
+    term 0.625;
+};
+
+defn right(x: Float, probe: Float) -> Float {
+    let band = classify(probe);
+    term band + x * 0.015625;
+};
+
+defn shade(clip: Vector<Float32, 4>, coordinate: Float, probe: Float) {
+    term match raster(clip, coordinate) * 0.5 {
+        x when x > 0.0 => right(x, probe),
+        x => 0.5 / (1.0 - x),
+    };
+};
