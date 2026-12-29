@@ -282,3 +282,36 @@ fn native_reactor_honors_the_guard_and_the_authored_update() {
         }
     }
 }
+
+#[test]
+fn statement_control_reads_survive_on_both_paths() {
+    let items = parse(
+        r#"
+        let enabled: Bool = false;
+        let choice: Int = 0;
+        let bound: Int = 0;
+        let unused: Int = 0;
+        async node step [true][true] {
+            enabled = true;
+            choice = 1;
+            bound = 2;
+            unused = 3;
+            let ready = enabled;
+            when ready {
+                foreach i in 0..bound {
+                    match choice { 1 => { Print#(i); }, _ => { break; } };
+                };
+            };
+            term;
+        };
+    "#,
+    );
+    let ast = ReactorTransitionGraph::build(&items, &None, &[]);
+    let hir = HirReactorTransitionGraph::build(&lower_program(&items), None, &[]);
+    for graph in [&ast.live_fields, &hir.live_fields] {
+        for name in ["enabled", "choice", "bound"] {
+            assert!(graph.contains(name), "missing {name} in {graph:?}");
+        }
+        assert!(!graph.contains("unused"));
+    }
+}

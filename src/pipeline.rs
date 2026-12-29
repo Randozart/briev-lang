@@ -19,9 +19,9 @@
 use crate::ast::{Expr, StageKind, TopLevel, Type};
 pub use crate::backend::llvm::TrgUnresolvedAction;
 use crate::lexer::Token;
-use crate::plugin::loader::{discover_system_plugins, extract_inline_stage_blocks};
 use crate::plugin::PluginManager;
-use crate::target::{get_extension, BackendKind};
+use crate::plugin::loader::{discover_system_plugins, extract_inline_stage_blocks};
+use crate::target::{BackendKind, get_extension};
 use crate::type_universe::TypeUniverse;
 use crate::{analysis, dbriev, macros};
 use std::collections::HashMap;
@@ -589,7 +589,7 @@ pub fn emit_beast_snapshot(
 /// `warn:` policy is enforced module-wide. Errors are never silenceable (D29).
 pub fn enforce_module_config(items: &mut Vec<TopLevel>) -> Result<(), String> {
     use crate::ast::TopLevel;
-    use crate::config_tuning::{apply_module_config, IrrPolicy};
+    use crate::config_tuning::{IrrPolicy, apply_module_config};
     let Some(pos) = items
         .iter()
         .position(|i| matches!(i, TopLevel::ModuleConfig(_)))
@@ -983,7 +983,11 @@ pub fn view_root_signals(
                 // write + flush.
                 set.insert(crate::view_compiler::root_signal(target).0.to_string());
             }
-            Directive::Trigger { .. } => {}
+            Directive::Trigger { params, .. } => {
+                set.extend(params.iter().filter_map(|(_, value)| {
+                    crate::view_compiler::trigger_signal(value).map(str::to_owned)
+                }));
+            }
         }
     }
     set
@@ -995,8 +999,8 @@ pub fn view_root_signals(
 /// against the wasm export table (`_txn(name)` → `exports[name] ||
 /// exports["txn_"+name]`), so a trigger-bound txn that defn-liveness drops
 /// compiles to a dead button: the export is missing and the click throws at
-/// runtime. Trigger txns contribute NO field signal, so `view_root_signals`
-/// cannot cover them (`Directive::Trigger { .. } => {}` above); they are
+/// runtime. Trigger arguments may observe fields, but a transaction name
+/// is not a field signal. The handlers themselves are
 /// roots exactly like reactor dispatch names. Computed from the PARSED
 /// bindings — never by re-scanning view HTML. Empty for non-view builds.
 pub fn view_trigger_txns(
@@ -1269,7 +1273,7 @@ pub fn check_source_with_abv(
 /// CLI is a fresh process per invocation — that is the boundary where the
 /// config belongs.
 pub fn install_contract_gate_from_config() {
-    use crate::config_tuning::{install_contract_gate_policy, ContractGatePolicy};
+    use crate::config_tuning::{ContractGatePolicy, install_contract_gate_policy};
     let path = crate::resource_root().join("config/contracts.dbvl");
     let Ok(content) = std::fs::read_to_string(&path) else {
         return;
@@ -1348,7 +1352,7 @@ fn path_within(source_path: &str, root: &str) -> bool {
 
 /// Install the gate for a compile of `source_path`, honouring an exempt root.
 pub fn install_contract_gate_for_source(source_path: &str) {
-    use crate::config_tuning::{install_contract_gate_policy, ContractGatePolicy};
+    use crate::config_tuning::{ContractGatePolicy, install_contract_gate_policy};
     install_contract_gate_from_config();
     let Some(root) = contract_gate_exempt_roots()
         .into_iter()
@@ -1373,7 +1377,7 @@ pub fn install_contract_gate_for_source(source_path: &str) {
 /// so the information is not lost, only the refusal.
 pub fn install_contract_gate_for_inspection() {
     use crate::config_tuning::{
-        contract_gate_policy, install_contract_gate_policy, ContractGatePolicy,
+        ContractGatePolicy, contract_gate_policy, install_contract_gate_policy,
     };
     install_contract_gate_from_config();
     if contract_gate_policy() == ContractGatePolicy::Deny {

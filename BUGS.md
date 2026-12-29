@@ -1,3 +1,27 @@
+## 2026-12-29 — Checkout name emptied the conformance inventory
+
+The sweep found zero active files under a parent named `compiler`.
+Directory exclusions now examine repository-relative paths. Tests cover
+`compiler`, `glue` and `bad` ancestors alongside their in-tree exclusions.
+The original inventory floor stays in force.
+
+## 2026-12-29 — Control reads and browser event values
+
+In the Hall of Stars, state read only by a guard was reported as unused.
+Both transition graphs now seed reads that determine control flow before
+propagating through aliases. The [parity test](tests/hir_transition_graph_parity.rs)
+also keeps a genuinely unused field dead. This was a false warning. We
+did not establish a lost branch at runtime.
+
+A top-level event argument such as `copy(wakeIn)` became a free browser
+variable. Reading packed offsets instead would have produced 33554432 for
+an aligned 2 after a Bool. The shim uses the address published by the flush.
+A Float of 2.5 was decoded as integer bits 1075838976. The layout now
+preserves the floating tag and the decoder respects the slot width.
+[Browser regressions](tests/issue331_333_browser.rs) exercise updated
+values, conditional expressions, nested calls and quoted punctuation.
+See the [investigation plan](docs/plans/2026-12-29-113438-control-liveness.md).
+
 ## 2026-12-29 — Negated null checks lost cleanup evidence
 
 The [lifetime pass](src/hir/allocation_lifetime.rs) proved a guarded free

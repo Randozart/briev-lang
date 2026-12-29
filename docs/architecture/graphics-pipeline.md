@@ -456,3 +456,18 @@ Software mode requires SwiftShader. Hardware mode requests ANGLE Vulkan
 and fails on software fallback or an unrecognised renderer. Record the
 printed device name alongside the results. Omitting the mode retains the
 original SwiftShader draw checks without the additional host requirements.
+
+## Proposed control flow after the straight-line subset
+
+Use ordinary Briev `when` and `match` for conditional evaluation in graphics
+helpers. For example, a fragment outside a flame's footprint should be able
+to skip computing its noise. Preserve the selected arm's semantics through
+stage inference, including control dependencies. Distinguish a draw-uniform
+choice from one that can differ between neighbouring fragments. Check
+derivative legality in divergent control flow before emission. An `async`
+declaration concerns independent scheduling and supplies no predicate.
+
+The current graphics checker still requires straight-line helpers. Future
+acceptance needs a uniform and a varying fixture, a divergent derivative
+rejection, image comparisons and device timings. A driver can predicate
+or flatten a choice. Source branching alone promises no speedup.

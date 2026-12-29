@@ -884,6 +884,7 @@ pub fn compute_live_fields(
     for node in nodes {
         collect_identifiers(&node.precondition, &mut live);
         seed_observable_call_operands(&node.body, &mut live);
+        seed_control_reads(&node.body, &mut live);
     }
 
     // Backward may-liveness across all transaction bodies. The traversal is
@@ -902,6 +903,43 @@ pub fn compute_live_fields(
     live
 }
 
+/// A control decision can suppress an observable effect even when the
+/// effect has no arguments. Seed before propagating through local aliases.
+fn seed_control_reads(body: &[Statement], live: &mut HashSet<String>) {
+    for stmt in body {
+        match stmt {
+            Statement::Guarded(test, nested) => {
+                collect_identifiers(test, live);
+                seed_control_reads(nested, live);
+            }
+            Statement::Foreach {
+                list: test,
+                body: nested,
+                ..
+            } => {
+                collect_identifiers(test, live);
+                seed_control_reads(nested, live);
+            }
+            Statement::Match { expr, arms } => {
+                collect_identifiers(expr, live);
+                arms.iter()
+                    .for_each(|arm| seed_control_reads(&arm.body, live));
+            }
+            Statement::Check(test)
+            | Statement::Gate(test)
+            | Statement::Wait(test)
+            | Statement::EndProgram(Some(test))
+            | Statement::Rollback(Some(test))
+            | Statement::Term(Some(test)) => collect_identifiers(test, live),
+            Statement::Block(nested)
+            | Statement::SyncBlock(nested)
+            | Statement::Defer(nested)
+            | Statement::Mutex(nested) => seed_control_reads(nested, live),
+            _ => {}
+        }
+    }
+}
+
 /// Seed every identifier that reaches an observable call as an operand.
 /// Walk the exhaustive AST visitor so calls nested in assignments, guards,
 /// matches, fors, and terminal expressions are all covered. A call is treated
@@ -909,6 +947,15 @@ pub fn compute_live_fields(
 /// decide whether its result is otherwise observable.
 fn seed_observable_call_operands(stmts: &[Statement], live: &mut HashSet<String>) {
     crate::ast::visit::walk_stmts(stmts, &mut |expr| match expr {
+        Expr::Match(subject, arms) => {
+            collect_identifiers(subject, live);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_identifiers(guard, live);
+                }
+            }
+        }
+        Expr::Block(body) => seed_control_reads(body, live),
         Expr::Call(_, args, _) | Expr::Spawn { args, .. } => {
             for arg in args {
                 collect_identifiers(arg, live);

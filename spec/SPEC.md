@@ -6468,6 +6468,14 @@ cross the numeric slot ABI, and numeric values stay numeric. This rule applies
 equally to top-level triggers and to per-item `b-each` triggers after the item
 expression is evaluated.
 
+In top-level element and window triggers, a whole argument naming a scalar
+state field reads its current value when the event fires. For example,
+`copy(wakeIn)` reads the latest `wakeIn`. Event locals such as `event` and
+`el` retain their host meaning where available. Compound browser expressions
+are passed through without substituting field names. Quoted punctuation and
+commas inside nested calls belong to the argument. A conditional expression's
+colon does not introduce an argument label.
+
 The browser shim installs view bindings and event listeners before it
 initializes state. If startup misses `DOMContentLoaded` or `load`, the
 shim replays that event's transaction once after the initial state flush.

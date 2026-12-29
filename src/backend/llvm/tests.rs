@@ -12472,7 +12472,7 @@ fn test_web_generator_type_tag_from_protocol_category() {
     use crate::glue::web_generator::TypeTag;
     assert_eq!(TypeTag::from_protocol_category(Some("Int")), TypeTag::Int);
     assert_eq!(TypeTag::from_protocol_category(Some("UInt")), TypeTag::Int);
-    assert_eq!(TypeTag::from_protocol_category(Some("Float")), TypeTag::Int);
+    assert_eq!(TypeTag::from_protocol_category(Some("Float")), TypeTag::Float);
     assert_eq!(TypeTag::from_protocol_category(Some("Bool")), TypeTag::Bool);
     assert_eq!(
         TypeTag::from_protocol_category(Some("String")),

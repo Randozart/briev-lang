@@ -87,6 +87,10 @@ try {
         ['Add', '1'],
         ['Reset', '-1'],
         ['Add', '0'],
+        ['Read', '2'],
+        ['Bump', '2'],
+        ['Read', '3'],
+        ['Expression', '5'],
     ]) {
         // Read after the click handler returns, including when a successful
         // checkpoint is supposed to leave the displayed value unchanged.
@@ -99,6 +103,12 @@ try {
 
         }, label);
         assert.equal(actual, expected, `336 ${label}`);
+    }
+    await page.evaluate(() => window.dispatchEvent(new Event('sample')));
+    assert.equal(await page.locator('output').textContent(), '3');
+    for (const [label, expected] of [['Field', 'Entrée'], ['Literal', 'Æ, B: C']]) {
+        await page.getByText(label, { exact: true }).click();
+        assert.equal(await page.locator('span').textContent(), expected);
     }
     assert.deepEqual(pageErrors, [], '336 page errors');
     assert.deepEqual(consoleErrors, [], '336 console errors');
