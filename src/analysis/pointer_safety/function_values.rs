@@ -130,37 +130,11 @@ impl Aliases {
 
 /// 2026-12-29: both native routes need the same direct edge. Recheck
 /// the result so direct contracts and section checks see the actual target.
-pub(crate) fn elaborate(items: &mut [TopLevel]) -> bool {
-    let mut ids = super::IdSupply::default();
-    let declarations = Declarations::new(items, &mut ids);
-    let mut edits = Vec::new();
-    for source in declarations.entries.iter().filter(|s| s.owner.is_none()) {
-        if !source
-            .body
-            .iter()
-            .any(|stmt| candidate(stmt, &declarations))
-        {
-            continue;
-        }
-        let mut callable = source.lower(&mut ids);
-        let mut bindings = crate::hir::fact_layer::body_bindings(&callable);
-        let aliases = Aliases::discover(&callable, &mut bindings, &declarations);
-        if let Some(body) = aliases.rewrite(source, &mut callable, &bindings, &declarations) {
-            edits.push((source.item_index, body));
-        }
-    }
-    let changed = !edits.is_empty();
+pub(super) fn apply(items: &mut [TopLevel], edits: super::Edits) {
     for (index, replacement) in edits {
         let body = free_body(&mut items[index]).expect("free callable in current revision");
         *body = replacement;
     }
-    changed
-}
-
-fn candidate(stmt: &Statement, declarations: &Declarations<'_>) -> bool {
-    matches!(stmt, Statement::Let {
-        expr: Some(crate::ast::Expr::Identifier(name)), ..
-    } if declarations.function_value(name).is_some())
 }
 
 fn free_body(item: &mut TopLevel) -> Option<&mut Vec<Statement>> {

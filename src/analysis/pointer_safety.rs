@@ -33,14 +33,34 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod function_values;
 pub(super) mod overlap;
-pub(crate) use function_values::elaborate;
+type Edits = Vec<(usize, Vec<crate::ast::Statement>)>;
 
 /// Full program check invoked by the typechecker after body checking.
 pub fn check(items: &[TopLevel]) -> Vec<TypeError> {
-    check_selected(items, CheckedCalls::default())
+    check_revision(items, CheckedCalls::default(), None)
 }
 
-pub(crate) fn check_selected(items: &[TopLevel], checked: CheckedCalls) -> Vec<TypeError> {
+/// Return None only after applying a checked edit. The caller must
+/// typecheck the new revision before consuming any dispatch evidence.
+pub(crate) fn check_selected(
+    items: &mut [TopLevel],
+    checked: CheckedCalls,
+    allow_edits: bool,
+) -> Option<Vec<TypeError>> {
+    let mut edits = Vec::new();
+    let errors = check_revision(items, checked, allow_edits.then_some(&mut edits));
+    if edits.is_empty() {
+        return Some(errors);
+    }
+    function_values::apply(items, edits);
+    None
+}
+
+fn check_revision(
+    items: &[TopLevel],
+    checked: CheckedCalls,
+    edits: Option<&mut Edits>,
+) -> Vec<TypeError> {
     let globals = global_bindings(items)
         .into_iter()
         .map(|(name, ty)| (name.to_owned(), ty.cloned()))
@@ -49,7 +69,13 @@ pub(crate) fn check_selected(items: &[TopLevel], checked: CheckedCalls) -> Vec<T
     // even for skipped bodies. Never reuse them after a Typed edit.
     let mut ids = IdSupply::checked(checked);
     let declarations = Declarations::new(items, &mut ids);
-    let bodies = prepare_bodies(&declarations, &mut ids, &globals);
+    let mut bodies = prepare_bodies(&declarations, &mut ids, &globals);
+    if let Some(edits) = edits {
+        edits.extend(bodies.values_mut().filter_map(|b| b.rewrite.take()));
+        if !edits.is_empty() {
+            return Vec::new();
+        }
+    }
     let effects = declaration_effects(&declarations, &globals, &HashSet::new(), &bodies);
     let fresh = bodies
         .iter()
@@ -68,6 +94,7 @@ pub(crate) fn check_selected(items: &[TopLevel], checked: CheckedCalls) -> Vec<T
         bindings,
         escape,
         sites,
+        ..
     } in bodies.into_values()
     {
         let calls = sites
@@ -346,6 +373,7 @@ pub(super) struct PreparedBody {
     pub callable: HirCallable,
     pub bindings: BodyBindings,
     escape: bool,
+    rewrite: Option<(usize, Vec<crate::ast::Statement>)>,
     sites: BTreeMap<NodeId, Site>,
 }
 
@@ -397,14 +425,15 @@ fn prepare_body(
     let mut callable = source.lower(ids);
     let mut bindings = crate::hir::fact_layer::body_bindings(&callable);
     let aliases = function_values::Aliases::discover(&callable, &mut bindings, declarations);
-    if aliases
+    let rewrite = aliases
         .rewrite(source, &mut callable, &bindings, declarations)
-        .is_some()
-    {
+        .map(|body| (source.item_index, body));
+    if rewrite.is_some() {
         bindings = crate::hir::fact_layer::body_bindings(&callable);
     }
     let sites = call_sites(ids, &callable, &bindings, declarations, globals);
     Some(PreparedBody {
+        rewrite,
         sites,
         callable,
         bindings,

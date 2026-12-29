@@ -22,6 +22,16 @@ preserves the floating tag and the decoder respects the slot width.
 values, conditional expressions, nested calls and quoted punctuation.
 See the [investigation plan](docs/plans/2026-12-29-113438-control-liveness.md).
 
+## 2026-12-29 — Lost expression writes and incomplete array regions
+
+A shadowing local counted as shared storage while an assignment inside
+a match expression could disappear from a caller's effects. After
+conditional pointer rebinding, one recorded region could mask a second
+read or write on the same array. A nested match could also preserve a
+stale offset. [Regressions](tests/pointer_slice_mutation.rs) exercise
+both conflicts and independent private storage. The [repair](docs/plans/2026-12-29-183252-hir-authority-and-native-qualification.md)
+uses lexical assignment identities and refuses incomplete region proofs.
+
 ## 2026-12-29 — Lost function values and conditional pointer reads
 
 A copied function could trigger a false mutable overlap or emit a call to

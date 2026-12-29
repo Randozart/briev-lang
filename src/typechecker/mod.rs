@@ -8865,17 +8865,17 @@ fn check_revision(
 
     // 2026-12-29: consume call-only aliases only after their original
     // signatures check. Rebuild evidence before using the rewritten body.
-    if errors.is_empty() && crate::analysis::pointer_safety::elaborate(items) {
-        return Ok(None);
-    }
-
     // 2026-12-18 (#274): pointer/slice lifetime and alias-exclusivity
     // obligations. Kept as a focused post-body pass so every callable's local
     // set and the interprocedural written-parameter summaries are available.
-    errors.extend(crate::analysis::pointer_safety::check_selected(
+    let Some(pointer_errors) = crate::analysis::pointer_safety::check_selected(
         items,
         checked_calls.take(),
-    ));
+        errors.is_empty(),
+    ) else {
+        return Ok(None);
+    };
+    errors.extend(pointer_errors);
 
     // 2026-09-06 (Phase 8, plan 2026-09-06-cpp-expressiveness.md): the
     // section(".name") placement proofs. A sectioned defn runs where the
