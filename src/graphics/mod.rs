@@ -1,6 +1,7 @@
-//! Inspect or project a bound, straight-line draw without invoking a compute backend.
+//! Inspect or project a bound draw without invoking a compute backend.
 mod build;
 pub use build::build_webgl;
+mod choices;
 mod math;
 mod plan;
 mod records;
@@ -191,7 +192,7 @@ impl<'a> Eval<'a> {
             self.bind(&mut scope, name, Some(ty), v.clone())?;
         }
         self.stack.push(d);
-        let value = self.body(&d.body, &mut scope)?;
+        let value = self.body(&d.body, &mut scope, false)?;
         self.stack.pop();
         match &d.output_type {
             None => Ok(value),
@@ -236,11 +237,40 @@ impl<'a> Eval<'a> {
         Ok(())
     }
 
-    fn body(&mut self, body: &[Statement], scope: &mut Scope) -> Result<Data, String> {
+    fn body(
+        &mut self,
+        body: &[Statement],
+        scope: &mut Scope,
+        nested: bool,
+    ) -> Result<Data, String> {
         let [lets @ .., Statement::Term(Some(result))] = body else {
             return Err("expected a final term expression".into());
         };
-        for stmt in lets {
+        self.sequence(
+            lets,
+            result,
+            scope,
+            nested.then(std::collections::BTreeSet::new),
+        )
+    }
+
+    fn sequence(
+        &mut self,
+        lets: &[Statement],
+        result: &Expr,
+        scope: &mut Scope,
+        mut locals: Option<std::collections::BTreeSet<String>>,
+    ) -> Result<Data, String> {
+        for (index, stmt) in lets.iter().enumerate() {
+            if let Statement::Guarded(test, taken) = stmt {
+                let predicate = self.expr(test, scope)?.leaf()?;
+                let mut local = scope.clone();
+                return self.choice(
+                    predicate,
+                    |ev| ev.body(taken, &mut local, true),
+                    |ev| ev.sequence(&lets[index + 1..], result, scope, locals),
+                );
+            }
             let Statement::Let {
                 name,
                 names,
@@ -251,14 +281,13 @@ impl<'a> Eval<'a> {
             else {
                 let operation = match stmt {
                     Statement::Assign(..) => "assignment",
-                    Statement::Guarded(..) => "when",
                     Statement::Wait(..) => "wait",
                     Statement::Check(..) => "check",
                     Statement::Expression(Expr::Call(name, ..)) => name,
                     _ => "statement",
                 };
                 return Err(format!(
-                    "{operation} is unsupported. Use only pure let bindings before term or move this work to the host."
+                    "{operation} is unsupported. Use pure let bindings and returning guards before term or move this work to the host."
                 ));
             };
             if names.len() > 1 || !modifiers.is_empty() {
@@ -267,6 +296,12 @@ impl<'a> Eval<'a> {
             let value = self
                 .expr(expr, scope)
                 .map_err(|e| format!("let {name}: {e}"))?;
+            if locals
+                .as_mut()
+                .is_some_and(|seen| seen.insert(name.clone()))
+            {
+                scope.remove(name);
+            }
             self.bind(scope, name, ty.as_ref(), value)?;
         }
         self.expr(result, scope)
@@ -278,6 +313,14 @@ impl<'a> Eval<'a> {
             .checked_sub(1)
             .ok_or("graphics expression budget exceeded")?;
         match e {
+            Expr::Bool(v) => self
+                .plan
+                .add(Shape::Bool, Rate::Constant, plan::Kind::Bool(*v), &[])
+                .map(Data::Leaf),
+            Expr::Match(subject, arms) => {
+                let subject = self.expr(subject, scope)?.leaf()?;
+                self.match_value(subject, arms, scope)
+            }
             Expr::Identifier(n) => scope
                 .get(n)
                 .cloned()

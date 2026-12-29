@@ -162,7 +162,12 @@ impl<'a> Interface<'a> {
                     reader: id,
                     shape: s.value.shape,
                 }),
-                Kind::Float(_) | Kind::Int(_) | Kind::Binary(_) | Kind::Call(_) => (),
+                Kind::Bool(_)
+                | Kind::Choice { .. }
+                | Kind::Float(_)
+                | Kind::Int(_)
+                | Kind::Binary(_)
+                | Kind::Call(_) => (),
             }
         }
         // Portable minimum for ES 3.0. No varying packing in this profile.
@@ -231,6 +236,9 @@ fn validate_webgl(step: &Step) -> Result<(), String> {
         Shape::Matrix(1, _) | Shape::Matrix(_, 1) | Shape::Vector(1) => Err(format!(
             "webgl2 %{id} cannot represent {} directly. Use a scalar or dimensions from 2 through 4.",
             step.value.shape
+        )),
+        Shape::Bool if matches!(step.kind, Kind::Input(_)) => Err(format!(
+            "webgl2 %{id} has no Boolean input binding. Compare a numeric input instead."
         )),
         Shape::Int => Err(format!(
             "webgl2 %{id} requires a proven integer width, Int projection unavailable. Keep integer operations on the host."

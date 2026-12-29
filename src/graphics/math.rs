@@ -28,6 +28,7 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
+    Bool,
     Float,
     Int,
     Vector(usize),
@@ -37,6 +38,7 @@ pub(super) enum Shape {
 impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Bool => write!(f, "Bool"),
             Self::Float => write!(f, "Float32"),
             Self::Int => write!(f, "Int"),
             Self::Vector(n) => write!(f, "Vector<Float32,{n}>"),
@@ -50,6 +52,15 @@ impl Shape {
         use BinaryOpKind::{Add, Div, Mul, Sub};
         use Shape::*;
         match (self, op, rhs) {
+            (
+                Float | Int,
+                BinaryOpKind::Gt | BinaryOpKind::Lt | BinaryOpKind::Ge | BinaryOpKind::Le,
+                b,
+            ) if self == b => Ok(Bool),
+            (Float | Int | Bool, BinaryOpKind::Eq | BinaryOpKind::Neq, b) if self == b => Ok(Bool),
+            (Bool, _, _) | (_, _, Bool) => {
+                Err(format!("invalid graphics operands {self} {op} {rhs}"))
+            }
             (a, Add | Sub, b) if a == b => Ok(a),
             (Int, Mul | Div, Int) => Ok(Int),
             (Float, Mul, b) if b != Int => Ok(b),
@@ -73,7 +84,7 @@ impl Shape {
             (Function::Reflect, [v @ Vector(n), Vector(m)]) if n == m => Ok(*v),
             (Function::Mix, [a @ (Float | Vector(_)), b, Float]) if a == b => Ok(*a),
             (Function::Clamp, [v @ (Float | Vector(_)), Float, Float]) => Ok(*v),
-            (Function::Max, [a, b]) if a == b && !matches!(a, Matrix(..)) => Ok(*a),
+            (Function::Max, [a, b]) if a == b && !matches!(a, Matrix(..) | Bool) => Ok(*a),
             _ => Err(format!("incompatible arguments to {name}: {args:?}")),
         }
     }

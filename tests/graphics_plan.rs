@@ -679,27 +679,125 @@ fn late_webgl_error_traces_the_live_transfer_only() {
     inspect(&source.replace("linear(v)", "v"), &args).expect("dead transfer ignored");
 }
 
-// Replace these refusals with the same draws and pixel checks when structured
-// control becomes legal. Rejecting a malformed fixture would prove nothing.
+const CHOICES: &str = include_str!("fixtures/graphics/choices.abv");
+const CHOICE_ARGS: &str = "--entry shade --vertex clip,axis --draw weights";
+
 #[test]
-fn straight_line_decision_builds_but_branch_forms_are_staged() {
-    let source = include_str!("fixtures/graphics/decision.abv");
-    let args = "--entry shade --vertex clip,axis --draw weights";
+fn guarded_power_stays_in_the_selected_region() {
+    let report = inspect(CHOICES, CHOICE_ARGS).unwrap();
+    assert_eq!(report.matches("fragment choice").count(), 3);
+    let line = CHOICES
+        .lines()
+        .position(|l| l.starts_with("defn power"))
+        .unwrap()
+        + 1;
+    assert!(report.contains(&format!("defn {line}:1")), "{report}");
     let dir = tempfile::tempdir().unwrap();
-    build(dir.path(), source, args).expect("straight-line control");
-    let options = format!("{args} --target webgl2");
-    let guarded = source.replace("let positive", "when x > 0.0 { term 1.0; }; let positive");
-    let matched = source.replace("fourth * fourth;", "match 0 { 0 => fourth, _ => x, };");
-    for (candidate, reason) in [
-        (guarded, "when is unsupported"),
-        (matched, "unsupported graphics expression match"),
+    let [vertex, fragment, _] = build(dir.path(), CHOICES, CHOICE_ARGS).unwrap();
+    assert!(!vertex.contains("if ("));
+    assert_eq!(fragment.matches("dot(").count(), 1);
+    let mut depth = 0;
+    let mut products = 0;
+    for line in fragment.lines() {
+        if line.contains("if (") {
+            depth += 1;
+        }
+        if line.trim() == "}" {
+            depth -= 1;
+        }
+        if line.contains(" * ") {
+            assert_eq!(depth, if products == 0 { 2 } else { 3 }, "{fragment}");
+            products += 1;
+        }
+    }
+    assert_eq!(products, 4);
+}
+
+#[test]
+fn comparison_controls_the_rate_even_with_constant_results() {
+    let prefix = CHOICES.split("    term match").next().unwrap();
+    for expression in [
+        "match x > 0.0 { false => 0.0, true => 1.0, }",
+        "match x { x when x > 0.0 => 1.0, _ => 0.0, }",
     ] {
+        let source = format!("{prefix}    term {expression};\n}};");
+        let report = inspect(&source, CHOICE_ARGS).unwrap();
+        assert!(report.contains("fragment choice"), "{report}");
+        build(tempfile::tempdir().unwrap().path(), &source, CHOICE_ARGS).unwrap();
+    }
+}
+
+#[test]
+fn choices_reject_invalid_arms_before_publication() {
+    let options = format!("{CHOICE_ARGS} --target webgl2");
+    for (from, to, reason) in [
+        ("when x > 0.0", "when x", "Bool condition"),
+        ("_ => 0.0,", "", "incomplete graphics match"),
+        ("_ => 0.0,", "_ => 0.0, _ => 1.0,", "unreachable"),
+        ("_ => 0.0,", "_ => weights,", "choice results differ"),
+        ("_ => 0.0,", "_ => n,", "unbound graphics value n"),
+        (
+            "_ => 0.0,",
+            "_ => dot(raster(clip, axis),weights),",
+            "conditional raster",
+        ),
+        ("_ => 0.0,", "_ => dot(axis,weights),", "G042"),
+        (
+            "term fourth * fourth;",
+            "let unused = fourth;",
+            "final term",
+        ),
+        (
+            "term fourth * fourth;",
+            "term fourth * fourth; x = 1.0;",
+            "final term",
+        ),
+    ] {
+        let candidate = CHOICES.replace(from, to);
         rejects(&candidate, &options, reason);
         let fresh = tempfile::tempdir().unwrap();
-        let error = build(fresh.path(), &candidate, args).expect_err("branch silently accepted");
+        let error =
+            build(fresh.path(), &candidate, CHOICE_ARGS).expect_err("invalid choice accepted");
         assert!(error.contains(reason), "{error}");
         for suffix in ["vert.glsl", "frag.glsl", "bindings.json"] {
             assert!(!fresh.path().join(format!("fixture.{suffix}")).exists());
         }
     }
+}
+
+#[test]
+fn guarded_locals_shadow_without_leaking_and_preserve_fallthrough() {
+    let source = CHOICES.replace(
+        "let square = x * x;",
+        "let x = x * x; when x > 2.0 { term x; }; let square = x;",
+    );
+    let [_, fragment, _] =
+        build(tempfile::tempdir().unwrap().path(), &source, CHOICE_ARGS).unwrap();
+    assert_eq!(fragment.matches("if (").count(), 4);
+    rejects(
+        &source.replace("term 0.0;", "term square;"),
+        CHOICE_ARGS,
+        "unbound graphics value square",
+    );
+    rejects(
+        &source.replace("let square = x;", "let x = x; let square = x;"),
+        CHOICE_ARGS,
+        "duplicate binding x",
+    );
+}
+
+#[test]
+fn integer_choice_is_logical_only_until_webgl_has_an_integer_contract() {
+    let control = include_str!("fixtures/graphics/decision.abv");
+    let source = control.replace("fourth * fourth;", "match 0 { 0 => fourth, _ => x, };");
+    assert!(
+        inspect(&source, CHOICE_ARGS)
+            .unwrap()
+            .contains("fragment choice")
+    );
+    rejects(
+        &source,
+        &format!("{CHOICE_ARGS} --target webgl2"),
+        "integer width",
+    );
 }

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Vector } from "std/types/tensor.bv";
+import { raster, dot } from "std/graphics.bv";
+
+defn power(x: Float) -> Float {
+    when x > 0.0 {
+        let square = x * x;
+        let fourth = square * square;
+        term fourth * fourth;
+    };
+    term 0.0;
+};
+
+defn shade(clip: Vector<Float32, 4>, axis: Vector<Float32, 3>, weights: Vector<Float32, 3>) {
+    let x = dot(raster(clip, axis), weights);
+    // At -1 both guards match. Only the first gives the correct black pixel.
+    term match x {
+        n when n < 0.0 => 0.0,
+        n when n != 0.0 => power(n * n),
+        _ => 0.0,
+    };
+};

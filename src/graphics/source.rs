@@ -46,9 +46,33 @@ impl Imports {
 }
 
 fn parse(source: &str) -> Result<Vec<TopLevel>, String> {
-    Parser::new(lexer::tokenize(source)?, source)
-        .parse_program()
-        .map_err(|e| e.to_string())
+    let mut parser = Parser::new(lexer::tokenize(source)?, source);
+    let mut items = parser.parse_program().map_err(|e| e.to_string())?;
+    // The general AST leaves defn spans empty. In the graphics module
+    // grammar each definition has a unique token pair. Use the same token
+    // stream to retain the declaration site without changing native ASTs.
+    let sites: BTreeMap<_, _> = parser
+        .tokens
+        .windows(2)
+        .filter_map(|pair| {
+            let [
+                (lexer::Token::Defn, span),
+                (lexer::Token::Identifier(name), _),
+            ] = pair
+            else {
+                return None;
+            };
+            Some((name, span))
+        })
+        .collect();
+    for item in &mut items {
+        if let TopLevel::Definition(d) = item
+            && let Some(span) = sites.get(&d.name)
+        {
+            d.span = Some(parser.make_span((*span).clone()));
+        }
+    }
+    Ok(items)
 }
 
 pub(super) struct Module {
@@ -169,6 +193,7 @@ impl Module {
     pub fn shape(&self, ty: &Type) -> Result<Shape, String> {
         match ty {
             Type::Custom(n) if n == "Float" => Ok(Shape::Float),
+            Type::Custom(n) if n == "Bool" => Ok(Shape::Bool),
             Type::Custom(n) if n == "Int" => Ok(Shape::Int),
             Type::Applied(name, args) => {
                 let info = self

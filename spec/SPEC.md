@@ -2751,6 +2751,25 @@ in which its computation is legal. Check called functions transitively,
 including derivative requirements, control-flow uniformity and effects.
 Compute dispatch (§9.7) cannot silently become a draw.
 
+Pure graphics helpers admit ordinary returning `when` blocks and scalar
+`match` expressions. A true guard executes its block through `term`. A false
+guard continues with the remaining statements. Each such block and the
+enclosing body require a final result. Independent guards retain their
+ordinary semantics. A match evaluates its subject once and selects the
+first matching arm whose guard succeeds. Only the selected result is
+evaluated. Check all paths statically, require Boolean conditions and a
+single common result shape, and keep local bindings inside their arm.
+The predicate contributes to the result's variation even for constant arms.
+
+The initial subset accepts unguarded scalar literals, bindings and wildcards,
+with optional guards on bindings and wildcards. Require an unconditional
+last binding or wildcard, or two complementary unguarded Boolean literals.
+Joins carry one scalar, vector or matrix value. Rasterisation must remain
+unconditional. WebGL 2 permits internal Boolean decisions and retains its
+existing numeric input, transfer and colour restrictions. Loops, mutation,
+recursion and effects remain outside this subset. `async` expresses scheduling
+independence and supplies no branch condition.
+
 The compiler may choose among proven equivalent implementations. Equivalence
 includes numerical contracts, coverage, interpolation, resource observations,
 ordering, evaluation count where observable and failures. Reassociation,

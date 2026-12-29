@@ -30,6 +30,14 @@ pub(super) struct Value {
 
 pub(super) enum Kind {
     Input(String),
+    Bool(bool),
+    // Ordered inputs are predicate, taken result and fallback result.
+    // The branch-local steps occupy [start,split) and [split,join).
+    Choice {
+        start: usize,
+        split: usize,
+        location: Option<(usize, usize)>,
+    },
     Float(f32),
     Int(i64),
     Binary(BinaryOpKind),
@@ -40,6 +48,18 @@ impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Input(n) => write!(f, "input {n}"),
+            Self::Bool(v) => write!(f, "{v}"),
+            Self::Choice {
+                start,
+                split,
+                location,
+            } => {
+                write!(f, "choice arms @{start} @{split}")?;
+                if let Some((line, col)) = location {
+                    write!(f, " defn {line}:{col}")?;
+                }
+                Ok(())
+            }
             Self::Float(n) => write!(f, "{n:?}"),
             Self::Int(n) => write!(f, "{n}"),
             Self::Binary(op) => write!(f, "{op}"),
@@ -64,10 +84,15 @@ struct Step {
 #[derive(Default)]
 pub(super) struct Plan {
     steps: Vec<Step>,
+    pub depth: usize,
     pub origin: Option<Rc<str>>,
 }
 
 impl Plan {
+    pub fn cursor(&self) -> usize {
+        self.steps.len()
+    }
+
     pub fn diagnostic(&self, reason: String) -> String {
         match &self.origin {
             Some(trace) => format!("{reason}\n  call path: {trace}"),
@@ -149,6 +174,11 @@ impl Plan {
     }
 
     pub fn raster(&mut self, clip: Value, payload: Value, path: &str) -> Result<Value, String> {
+        if self.depth != 0 {
+            return Err(
+                "conditional raster is unsupported. Transfer the payload before the choice".into(),
+            );
+        }
         clip.unmarked()?;
         if clip.shape != Shape::Vector(4) {
             return Err("raster requires a four-component Float32 clip position".into());
@@ -182,6 +212,9 @@ impl Plan {
                 "G042: {} reaches fragment output without raster. Transfer the result with raster(clip, result) or transfer vertex inputs before shading",
                 self.steps[result.id].kind
             ));
+        }
+        if result.shape == Shape::Bool {
+            return Err("a predicate is not a colour. Choose a numeric result".into());
         }
         if matches!(result.shape, Shape::Matrix(..)) {
             return Err("matrix is not a colour output".into());
@@ -270,6 +303,7 @@ impl Value {
     }
     fn interpolation(self) -> Result<Mode, String> {
         let default = match self.shape {
+            Shape::Bool => return Err("transfer a numeric value and compare after raster".into()),
             Shape::Int => Mode::Flat,
             Shape::Float | Shape::Vector(_) => Mode::Perspective,
             Shape::Matrix(..) => return Err("matrix raster payload unsupported".into()),

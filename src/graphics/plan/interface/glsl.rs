@@ -6,6 +6,7 @@ use serde_json::{Value as Json, json};
 
 fn ty(shape: Shape) -> Result<String, String> {
     match shape {
+        Shape::Bool => Ok("bool".into()),
         Shape::Float => Ok("float".into()),
         Shape::Vector(n @ 2..=4) => Ok(format!("vec{n}")),
         Shape::Matrix(r @ 2..=4, c @ 2..=4) => Ok(format!("mat{c}x{r}")),
@@ -15,6 +16,7 @@ fn ty(shape: Shape) -> Result<String, String> {
 
 fn expression(step: &Step) -> Result<String, String> {
     match (&step.kind, step.inputs.as_slice()) {
+        (Kind::Bool(v), []) => Ok(v.to_string()),
         (Kind::Float(v), []) => Ok(format!("{v:?}")),
         (Kind::Binary(op), [a, b]) => Ok(format!("v{a} {op} v{b}")),
         (Kind::Call(f), [a]) => Ok(format!("{}(v{a})", f.name())),
@@ -69,18 +71,12 @@ impl Interface<'_> {
         );
         vertex.line("void main() {".into(), None);
         fragment.line("void main() {".into(), None);
-        for &id in live {
-            let step = &plan.steps[id];
-            if matches!(step.kind, Kind::Input(_) | Kind::Raster(_)) {
-                continue;
-            }
-            let code = format!(
-                "    {} v{id} = {};",
-                ty(step.value.shape)?,
-                expression(step)?
-            );
-            self.declare(id, code, &mut vertex, &mut fragment);
-        }
+        let regions = Regions {
+            plan,
+            live,
+            indent: "    ".into(),
+        };
+        regions.emit(self, &mut vertex, &mut fragment, 0..plan.steps.len())?;
         vertex.line(format!("    gl_Position = v{clip};"), Some(clip));
         for link in &self.links {
             vertex.line(
@@ -175,5 +171,64 @@ impl Interface<'_> {
                 "interpolation":t.mode.name(),"sampling":t.location(),"producer":t.source,"consumer":id}));
         }
         Ok(list)
+    }
+}
+
+// A join follows both of its arms in SSA order. Walk backwards to skip
+// their intervals, then emit siblings in source order. No speculative work.
+struct Regions<'a> {
+    plan: &'a Plan,
+    live: &'a BTreeSet<usize>,
+    indent: String,
+}
+
+impl Regions<'_> {
+    fn emit(
+        &self,
+        interface: &Interface<'_>,
+        vertex: &mut Shader,
+        fragment: &mut Shader,
+        mut range: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        let mut siblings = Vec::new();
+        while let Some(id) = range.next_back() {
+            if let Kind::Choice { start, .. } = self.plan.steps[id].kind {
+                range.end = start;
+            }
+            if self.live.contains(&id) {
+                siblings.push(id);
+            }
+        }
+        for id in siblings.into_iter().rev() {
+            let step = &self.plan.steps[id];
+            let pad = &self.indent;
+            let mut line = |text| interface.declare(id, text, vertex, fragment);
+            match step.kind {
+                Kind::Input(_) | Kind::Raster(_) => (),
+                Kind::Choice { start, split, .. } => {
+                    let [test, yes, no] = step.inputs[..] else {
+                        return Err("invalid choice inputs".into());
+                    };
+                    let child = Regions {
+                        indent: format!("{pad}    "),
+                        ..*self
+                    };
+                    line(format!("{pad}{} v{id};", ty(step.value.shape)?));
+                    line(format!("{pad}if (v{test}) {{"));
+                    child.emit(interface, vertex, fragment, start..split)?;
+                    interface.declare(id, format!("{pad}    v{id} = v{yes};"), vertex, fragment);
+                    interface.declare(id, format!("{pad}}} else {{"), vertex, fragment);
+                    child.emit(interface, vertex, fragment, split..id)?;
+                    interface.declare(id, format!("{pad}    v{id} = v{no};"), vertex, fragment);
+                    interface.declare(id, format!("{pad}}}"), vertex, fragment);
+                }
+                _ => line(format!(
+                    "{pad}{} v{id} = {};",
+                    ty(step.value.shape)?,
+                    expression(step)?
+                )),
+            }
+        }
+        Ok(())
     }
 }

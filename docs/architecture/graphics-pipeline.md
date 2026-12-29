@@ -9,7 +9,7 @@ and [current compute support](features/accelerated-briev.md).
 
 ## Inspect a draw today
 
-The frontend checks a straight-line graphics module and its selected helpers.
+The frontend checks a graphics module and its selected helpers.
 Run these commands from the repository root with a current compiler.
 
 ```sh
@@ -39,7 +39,8 @@ It makes no claim that an instance expression executes exactly once on hardware.
   with a restricted import environment. Rebuild the compiler after changing either bundled library.
   Custom library roots, plugins and arbitrary module imports are outside it.
 - Use ordinary typed parameters, simple local `let` bindings, nonrecursive
-  pure helpers and a final `term`. The current limits are 32 nested calls and
+  pure helpers, [returning guards and matches](#structured-decisions) and a final
+  `term`. The current limits are 32 nested calls, 32 nested choices and
   8192 expression visits per root. Shapes include scalars, Float32 column
   vectors and matrices with dimensions 1 through 4. Scalar and vector transfers
   carry interpolation requests. Matrix products check inner dimensions.
@@ -72,7 +73,7 @@ ambient 0.25 yields 0.8125, or 207 on an eight-bit channel.
   each other and import other files. Rebuild the draw after editing any helper.
 - The module may contain imports, records and definitions. Keep host state,
   nodes and transactions in the caller's host module. Each reached function
-  must fit the straight-line graphics subset. Explicit contracts are rejected
+  must fit the pure graphics subset. Explicit contracts are rejected
   because this path cannot discharge them. Records stay local to their module.
   Type and execution frequency follow each call's arguments.
 - The compiler rejects cycles and bounds loading to 16 nested imports and 64
@@ -457,10 +458,12 @@ and fails on software fallback or an unrecognised renderer. Record the
 printed device name alongside the results. Omitting the mode retains the
 original SwiftShader draw checks without the additional host requirements.
 
-## Decision reference before branching
+## Decision reference
 
 The two renderer modes above compare a [native decision](../../tests/fixtures/graphics/decision.bv)
-using match and a guarded power calculation with a [straight-line control](../../tests/fixtures/graphics/decision.abv).
+using match and a guarded power calculation with a [straight-line control](../../tests/fixtures/graphics/decision.abv)
+and a [branching draw](../../tests/fixtures/graphics/choices.abv). At −1 both
+guards in the draw match. Taking the second would return white instead of black.
 The control computes the eighth power of the positive part of a dot product.
 They agree at the sampled inputs only. Neither arm skipping nor the cost of
 a future shader branch follows from this comparison.
@@ -476,21 +479,30 @@ deterministic with no clock or random seed. These durations establish
 execution coverage only. Keep the existing default draw mode usable
 without a native linker.
 
-The [plan tests](../../tests/graphics_plan.rs) require inspection and build
-to refuse shader guards and match expressions without publishing artifacts.
-Convert each refusal into a positive readback test when that form lands.
+## Structured decisions
 
-## Proposed control flow after the straight-line subset
+Inspect the branching draw with
 
-Use ordinary Briev `when` and `match` for conditional evaluation in graphics
-helpers. For example, a fragment outside a flame's footprint should be able
-to skip computing its noise. Preserve the selected arm's semantics through
-stage inference, including control dependencies. Distinguish a draw-uniform
-choice from one that can differ between neighbouring fragments. Check
-derivative legality in divergent control flow before emission. An `async`
-declaration concerns independent scheduling and supplies no predicate.
+```sh
+target/debug/brievc explain graphics tests/fixtures/graphics/choices.abv --entry shade --vertex clip,axis --draw weights --target webgl2
+```
 
-The current graphics checker still requires straight-line helpers. Future
-acceptance needs a uniform and a varying fixture, a divergent derivative
-rejection, image comparisons and device timings. A driver can predicate
-or flatten a choice. Source branching alone promises no speedup.
+A returning `when` becomes a choice between its block and the rest of the
+body. A match evaluates the subject once, binds it locally and tests arms in
+order. A failed guard continues to the next arm. See SPEC §9.9.4 for the
+accepted patterns. Each join records its predicate, both result IDs, the
+two arm boundaries and the enclosing definition's line and column when
+available. Value IDs distinguish shadowed bindings. The predicate stays
+live even when the arms return constants.
+
+The WebGL writer emits a typed temporary and an `if` with an `else`.
+Each arm computes and assigns its own result inside that block. Both arms
+are checked before publication. The [plan tests](../../tests/graphics_plan.rs)
+cover scope, fall-through, incompatible exits and conditional raster rejection.
+The existing integer ABI restriction still applies.
+
+Remaining work includes tracing control uniformity separately from value
+variation and legal placement, checking derivative legality before admitting
+derivatives, and measuring uniform and varying choices on devices. A driver
+can predicate or flatten a choice. Source branching alone promises no speedup.
+Scheduling independent work with `async` supplies no predicate.
