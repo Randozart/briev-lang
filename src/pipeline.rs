@@ -1636,6 +1636,20 @@ fn prepare_plugin_manager(file_path: &str, opts: &BuildOptions) -> Result<Plugin
     Ok(plugins)
 }
 
+fn register_inline_blocks(
+    items: &mut Vec<TopLevel>,
+    plugins: &mut PluginManager,
+) -> Result<(), String> {
+    if items
+        .iter()
+        .any(|item| matches!(item, TopLevel::StageBlock(block) if block.stage == StageKind::Source))
+    {
+        return Err("inline $(Source) is discovered after parsing. Register a source plugin before compilation or use $(Parsed) for syntax edits".into());
+    }
+    extract_inline_stage_blocks(items, plugins);
+    Ok(())
+}
+
 fn prepare_parsed_frontend(
     file_path: &str,
     source: &str,
@@ -1645,7 +1659,8 @@ fn prepare_parsed_frontend(
     // 2026-08-11: keep `preprocessed` for later view compilation; PreLex
     // mutates a separate source buffer whose post-transform form downstream
     // validation receives.
-    let preprocessed = preprocess_source_for_path(file_path, source)?;
+    let authored = plugins.authored_source(source)?;
+    let preprocessed = preprocess_source_for_path(file_path, &authored)?;
     let mut prelexed = preprocessed.briev_source.clone();
     plugins.run_source(StageKind::PreLex, &mut prelexed)?;
     let tokens = lex_for_path(file_path, &prelexed)?;
@@ -1659,7 +1674,7 @@ fn prepare_parsed_frontend(
 
     // Extract inline $(Stage) blocks before the Parsed stage runs so they are
     // plugins rather than runtime code.
-    extract_inline_stage_blocks(&mut items, plugins);
+    register_inline_blocks(&mut items, plugins)?;
     // 2026-07-25: Evaluate $let/$const initializers before Parsed runs.
     {
         let mut eval_universe = TypeUniverse::new();
@@ -1750,7 +1765,7 @@ fn run_resolved_stages(
     items: &mut Vec<TopLevel>,
 ) -> Result<(), String> {
     // Imported modules can introduce inline stages and comptime bindings.
-    extract_inline_stage_blocks(items, plugins);
+    register_inline_blocks(items, plugins)?;
     {
         let mut eval_universe = TypeUniverse::new();
         evaluate_pending_comptime(plugins, items, &mut eval_universe)?;
@@ -2011,7 +2026,8 @@ pub fn compile_to_typed(
     source: &str,
     opts: &BuildOptions,
 ) -> Result<(Vec<TopLevel>, TypeUniverse), String> {
-    compile_to_typed_frontend(file_path, source, opts)
+    let prepared = compile_to_typed_frontend(file_path, source, opts)?;
+    Ok((prepared.items, prepared.universe))
 }
 
 /// Test/VM entrypoint: return both the typed AST and the checked semantic HIR
@@ -2021,21 +2037,24 @@ pub fn compile_to_typed_checked(
     source: &str,
     opts: &BuildOptions,
 ) -> Result<CheckedProgram, String> {
-    let (items, universe) = compile_to_typed_frontend(file_path, source, opts)?;
-    CheckedProgram::from_typed(items, universe).map_err(|error| {
-        format!(
-            "cannot build the checked semantic HIR for '{}': {error}",
-            file_path
-        )
-    })
+    let mut prepared = compile_to_typed_frontend(file_path, source, opts)?;
+    let checked =
+        CheckedProgram::from_typed(prepared.items, prepared.universe).map_err(|error| {
+            format!(
+                "cannot build the checked semantic HIR for '{}': {error}",
+                file_path
+            )
+        })?;
+    prepared.plugins.run_milestone(StageKind::Checked)?;
+    Ok(checked)
 }
 
 fn compile_to_typed_frontend(
     file_path: &str,
     source: &str,
     opts: &BuildOptions,
-) -> Result<(Vec<TopLevel>, TypeUniverse), String> {
-    let prepared = prepare_frontend(
+) -> Result<PreparedFrontend, String> {
+    prepare_frontend(
         file_path,
         source,
         opts,
@@ -2046,8 +2065,7 @@ fn compile_to_typed_frontend(
             validate_bad_gpu_target: false,
             runs_late_ast_plugins: false,
         },
-    )?;
-    Ok((prepared.items, prepared.universe))
+    )
 }
 
 pub fn effective_view_html(
@@ -2109,6 +2127,7 @@ fn parse_and_check_with_abv(
         items,
         universe,
         source,
+        mut plugins,
         ..
     } = prepare_frontend(
         file_path,
@@ -2220,6 +2239,7 @@ fn parse_and_check_with_abv(
             file_path
         )
     })?;
+    plugins.run_milestone(StageKind::Checked)?;
     Ok((items, universe))
 }
 

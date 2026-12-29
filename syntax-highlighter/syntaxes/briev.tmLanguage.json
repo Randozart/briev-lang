@@ -527,7 +527,7 @@
     "stage-blocks": {
       "patterns": [
         {
-          "match": "\\$\\((PreLex|Parsed|Resolved|Typed|Normalized|Verified|Allocated|Provenanced|Generated|Optimized|Linked)\\)",
+          "match": "\\$\\((Source|Parsed|Resolved|Typed|Checked|Realized|Produced|PreLex|Normalized|Verified|Allocated|Provenanced|Generated|Optimized|Linked)(?:\\s*@\\s*(?:[0-9]+|lowest|low|normal|high|highest))?\\)",
           "name": "entity.name.function.stage-block.briev"
         },
         {

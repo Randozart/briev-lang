@@ -31,11 +31,10 @@ use crate::type_universe::TypeUniverse;
 ///
 /// The plugin runs at the stage specified by the block. Its body is a
 /// sequence of statements that may call compiler-known $ intrinsics
-/// (e.g., InsertRegistryImport$). The $ intrinsics are evaluated when
-/// the plugin's on_ast / on_ir method is called.
+/// (e.g., EmitInfo$). The stage determines the available operations.
 ///
 /// 2026-07-15: Phase 2 — StageBlockPlugin wraps parsed AST blocks.
-/// Phase 3 will implement the $ intrinsic dispatch.
+/// Native text, tree and observer dispatch share this adapter.
 #[derive(Debug)]
 pub struct StageBlockPlugin {
     name: String,
@@ -74,6 +73,33 @@ impl Plugin for StageBlockPlugin {
 
     fn stages(&self) -> Vec<StageKind> {
         vec![self.stage]
+    }
+
+    fn on_source(&self, source: &mut String) -> Result<(), String> {
+        macros::ir_eval::evaluate_source_block(&self.body, source)
+    }
+
+    fn on_milestone(&self, stage: StageKind) -> Result<(), String> {
+        use crate::ast::{Expr, Statement};
+        let unsupported = || {
+            format!("$({stage:?}) is read-only. Use EmitInfo$, EmitWarning$ or EmitError$ with one string literal. Move program edits to $(Typed) or earlier")
+        };
+        for statement in &self.body {
+            let Statement::Expression(Expr::Call(name, args, _)) = statement else {
+                return Err(unsupported());
+            };
+            let [Expr::Quoted(bytes)] = args.as_slice() else {
+                return Err(unsupported());
+            };
+            let message = String::from_utf8_lossy(bytes);
+            match name.as_str() {
+                "EmitInfo$" => eprintln!("info: {message}"),
+                "EmitWarning$" => eprintln!("warning: {message}"),
+                "EmitError$" => return Err(format!("$({stage:?}): {message}")),
+                _ => return Err(unsupported()),
+            }
+        }
+        Ok(())
     }
 
     fn on_ast(

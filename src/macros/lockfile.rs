@@ -31,21 +31,7 @@ pub struct PluginLockEntry {
     pub requested: Vec<String>,
 }
 
-/// All stage directory names for plugin discovery.
-/// Must match the directories in discover_system_plugins.
-const STAGE_DIRS: &[&str] = &[
-    "prelex",
-    "parsed",
-    "resolved",
-    "typed",
-    "normalized",
-    "verified",
-    "allocated",
-    "provenanced",
-    "generated",
-    "optimized",
-    "linked",
-];
+use crate::plugin::loader::STAGE_DIRS;
 
 /// Load macro-lock.toml from the given directory.
 pub fn load_lockfile(dir: &str) -> Result<Option<MacroLock>, String> {

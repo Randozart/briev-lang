@@ -63,6 +63,18 @@ pub fn format_item(item: &TopLevel) -> String {
     out
 }
 
+fn format_stage_block(out: &mut String, block: &StageBlock) {
+    let _ = write!(out, "$({:?}", block.stage);
+    if block.priority != 500 {
+        let _ = write!(out, " @ {}", block.priority);
+    }
+    out.push_str(") { ");
+    for stmt in &block.body {
+        let _ = write!(out, "{} ", stmt);
+    }
+    let _ = write!(out, "}};");
+}
+
 fn format_item_into(item: &TopLevel, out: &mut String, level: usize) {
     match item {
         TopLevel::TestBlock(t) => {
@@ -336,11 +348,7 @@ fn format_item_into(item: &TopLevel, out: &mut String, level: usize) {
         }
         TopLevel::StageBlock(block) => {
             indent(out, level);
-            let _ = write!(out, "$({:?}) {{ ", block.stage);
-            for stmt in &block.body {
-                let _ = write!(out, "{} ", stmt);
-            }
-            let _ = write!(out, "}};");
+            format_stage_block(out, block);
         }
         TopLevel::Statement(stmt) => {
             format_stmt_into(stmt, out, level);

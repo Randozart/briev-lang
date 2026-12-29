@@ -1,3 +1,14 @@
+## 2026-12-29 — Plugin effects and emitted artifacts
+
+The [portable stage probes](tests/plugin_pipeline.rs) cover source-order
+ties, final IR edits and failed output publication. Inline extraction used
+to reverse equal-priority blocks and final text edits ran after the write.
+The first Produced implementation also ran before persistent writes could
+fail. Registration now preserves source order, final edits precede writes,
+and publication must succeed before Produced. Text operations reject
+empty searches and invalidate selections after writes to prevent reusing
+obsolete byte ranges. [Decision record](docs/plans/2026-12-29-113254-portable-language-stages.md).
+
 ## 2026-12-29 — Negated null checks lost cleanup evidence
 
 The [lifetime pass](src/hir/allocation_lifetime.rs) proved a guarded free

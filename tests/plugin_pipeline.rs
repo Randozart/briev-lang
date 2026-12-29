@@ -524,3 +524,235 @@ node main [done == false][done == true] { done = true; term; };
         "error names the IR-plugin surface:\n{log}"
     );
 }
+fn ordered(log: &str, markers: &[&str]) {
+    let mut from = 0;
+    for marker in markers {
+        assert_eq!(
+            log.matches(marker).count(),
+            1,
+            "{marker} must run once: {log}"
+        );
+        let at = log[from..]
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker:?} missing or out of order:\n{log}"));
+        from += at + marker.len();
+    }
+}
+
+fn run_check(src: &str) -> (bool, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("milestones.bv");
+    std::fs::write(&path, src).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("check")
+        .arg(&path)
+        .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("spawn brievc");
+    (
+        output.status.success(),
+        format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        ),
+    )
+}
+
+const PORTABLE_MILESTONES: &str = r#"
+$(Parsed)   { EmitInfo$("milestone:parsed"); };
+$(Resolved) { EmitInfo$("milestone:resolved"); };
+$(Typed)    { EmitInfo$("milestone:typed"); };
+$(Checked)  { EmitInfo$("milestone:checked"); };
+$(Realized) { EmitInfo$("milestone:realized"); };
+$(Produced) { EmitInfo$("milestone:produced"); };
+
+let done: Bool = false;
+node main [done == false][done == true] {
+    done = true;
+    term;
+};
+"#;
+
+#[test]
+fn portable_milestone_observers_run_in_pipeline_order() {
+    let (ok, log, _) = compile(PORTABLE_MILESTONES);
+    assert!(ok, "build failed:\n{log}");
+    ordered(
+        &log,
+        &[
+            "milestone:parsed",
+            "milestone:resolved",
+            "milestone:typed",
+            "milestone:checked",
+            "milestone:realized",
+            "milestone:produced",
+        ],
+    );
+}
+
+#[test]
+fn check_runs_through_checked_and_stops_before_realized() {
+    let (ok, log) = run_check(PORTABLE_MILESTONES);
+    assert!(ok, "check failed:\n{log}");
+    ordered(
+        &log,
+        &[
+            "milestone:parsed",
+            "milestone:resolved",
+            "milestone:typed",
+            "milestone:checked",
+        ],
+    );
+    assert!(!log.contains("milestone:realized"), "{log}");
+    assert!(!log.contains("milestone:produced"), "{log}");
+}
+
+#[test]
+fn source_milestone_is_unavailable_to_inline_plugins() {
+    let (ok, log, _) = compile(
+        r#"
+$(Source) { EmitInfo$("source-inline-ran"); };
+let done: Bool = false;
+node main [done == false][done == true] { done = true; term; };
+"#,
+    );
+    assert!(!ok, "inline $(Source) must be rejected:\n{log}");
+    assert!(log.contains("Source"), "{log}");
+    assert!(log.contains("inline $(Source) is discovered"), "{log}");
+}
+
+#[test]
+fn observers_respect_priority_source_order_and_errors() {
+    let source = r#"
+$(Checked @ 300) { EmitError$("stop-here"); };
+$(Checked @ 200) { EmitWarning$("first-tie"); };
+$(Checked @ 100) { EmitInfo$("early-marker"); };
+$(Checked @ 200) { EmitInfo$("second-tie"); };
+$(Checked @ 400) { EmitInfo$("never-reached"); };
+$(Realized) { EmitInfo$("never-reached"); };
+node start [beginprogram][true] { endprogram 0; }
+"#;
+    let (ok, log, ir) = compile(source);
+    assert!(!ok && ir.is_empty(), "{log}");
+    ordered(
+        &log,
+        &[
+            "early-marker",
+            "warning: first-tie",
+            "second-tie",
+            "stop-here",
+        ],
+    );
+    assert!(!log.contains("never-reached"), "{log}");
+}
+
+#[test]
+fn checked_is_observable_in_test_build_and_check() {
+    assert_frontends(
+        r#"$(Checked) { EmitError$("checked-observer-refusal"); };
+        node start [beginprogram][true] { endprogram 0; }"#,
+        false,
+        &["checked-observer-refusal"],
+    );
+}
+
+#[test]
+fn failed_type_check_suppresses_observers() {
+    let (ok, log) = run_check(&format!(
+        "{PORTABLE_MILESTONES}\ndefn broken() -> Int {{ term missing_value; }}"
+    ));
+    assert!(!ok && log.contains("missing_value"), "{log}");
+    assert!(!log.contains("info: milestone:checked"), "{log}");
+}
+
+#[test]
+fn late_observers_reject_unsupported_operations() {
+    for stage in ["Checked", "Realized", "Produced"] {
+        let (ok, log, ir) = compile(&format!(
+            r#"
+            $({stage}) {{ Named$("start").Delete$(); }};
+            node start [beginprogram][true] {{ endprogram 0; }}"#
+        ));
+        assert!(
+            !ok && log.contains(&format!("$({stage}) is read-only")),
+            "{log}"
+        );
+        assert_eq!(!ir.is_empty(), stage == "Produced", "{log}");
+    }
+}
+
+#[test]
+fn final_text_edits_reach_the_produced_module() {
+    let (ok, log, ir) = compile(&format!(
+        r#"{SOURCE}
+        $(Optimized) {{ Find$("; plugin-ran").ReplaceWith$("; final-edit"); }};
+        $(Produced) {{ EmitInfo$("output-ready"); }};"#
+    ));
+    assert!(ok && log.contains("output-ready"), "{log}");
+    assert!(ir.contains("; final-edit") && !ir.contains("; plugin-ran"));
+}
+
+#[test]
+fn registered_source_transform_runs_before_parsing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("lib")).unwrap();
+    std::fs::create_dir_all(root.join("plugins/source")).unwrap();
+    std::fs::write(root.join("plugins/source/rewrite.bv"),
+        r#"$(Source) { Source$.Find$("INVALID_INPUT").ReplaceWith$("node start [beginprogram][true] { endprogram 0; }"); EmitInfo$("rewritten-input"); };"#).unwrap();
+    let files = briev_compiler::macros::lockfile::discover_plugin_files(root.to_str());
+    assert_eq!(files.len(), 1);
+    let path = root.join("source.bv");
+    std::fs::write(&path, "INVALID_INPUT").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("build")
+        .arg(&path)
+        .args(["--enable-plugin", "rewrite", "--llvm", "--out"])
+        .arg(root)
+        .env("BRIEV_HOME", root)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && log.contains("rewritten-input"),
+        "{log}"
+    );
+}
+
+#[test]
+fn produced_waits_for_persistent_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = dir.path().join("file");
+    std::fs::write(&blocked, "not a directory").unwrap();
+    let source = format!(
+        r#"
+        $(Parsed) {{ FileWrite$("{}/result", "ok", true); }};
+        $(Produced) {{ EmitInfo$("all-outputs-ready"); }};
+        endprogram 0;"#,
+        blocked.display()
+    );
+    let (ok, log, _) = compile_in(dir.path(), &source, &["--allow-write"]);
+    assert!(!ok && log.contains("artifact publication"), "{log}");
+    assert!(!log.contains("all-outputs-ready"), "{log}");
+}
+
+#[test]
+fn priority_survives_formatting_and_rejects_overflow() {
+    use briev_compiler::{lexer, parser::Parser};
+    let text = "$(Checked @ 42) { };";
+    let items = Parser::new(lexer::tokenize(text).unwrap(), text)
+        .parse_program()
+        .unwrap();
+    let formatted = briev_compiler::ast::format_program(&items);
+    let parsed = Parser::new(lexer::tokenize(&formatted).unwrap(), &formatted)
+        .parse_program()
+        .unwrap();
+    assert!(
+        matches!(&parsed[..], [briev_compiler::ast::TopLevel::StageBlock(block)] if block.priority == 42)
+    );
+    let (ok, log) = run_check("$(Checked @ 4294967296) { }; endprogram 0;");
+    assert!(!ok && log.contains("priority out of range"), "{log}");
+}

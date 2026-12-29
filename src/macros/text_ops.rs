@@ -59,19 +59,15 @@ impl TextSelection {
         }
     }
 
-    /// Find all matches of a regex/literal pattern in text.
+    /// Find disjoint literal matches. Empty needles never select text.
     pub fn find(text: &str, pattern: &str) -> TextSelection {
-        let mut ranges = Vec::new();
-        let mut search_start = 0;
-        loop {
-            let Some(pos) = text[search_start..].find(pattern) else {
-                break;
-            };
-            let start = search_start + pos;
-            let end = start + pattern.len();
-            ranges.push((start, end));
-            search_start = end;
+        if pattern.is_empty() {
+            return Self::empty();
         }
+        let ranges = text
+            .match_indices(pattern)
+            .map(|(start, value)| (start, start + value.len()))
+            .collect();
         TextSelection { ranges }
     }
 

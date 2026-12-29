@@ -23,11 +23,37 @@ enum Value {
     Count(usize),
 }
 
-type Env = HashMap<String, Value>;
+struct Env {
+    buffer: &'static str,
+    bindings: HashMap<String, Value>,
+}
+
+pub fn evaluate_source_block(body: &[Statement], source: &mut String) -> Result<(), String> {
+    let mut env = Env {
+        buffer: "Source$",
+        bindings: HashMap::new(),
+    };
+    for stmt in body {
+        if !matches!(
+            stmt,
+            Statement::Expression(_) | Statement::Let { expr: Some(_), .. }
+        ) {
+            return Err(
+                "Source plugin requires a text operation. Use Find$ and ReplaceWith$".into(),
+            );
+        }
+        eval_stmt(source, stmt, &mut env)
+            .map_err(|e| e.replacen("IR plugin:", "Source plugin:", 1))?;
+    }
+    Ok(())
+}
 
 /// Evaluate one IR-stage `$(Stage)` block against the emitted IR text.
 pub fn evaluate_ir_block(body: &[Statement], ir: &mut String) -> Result<(), String> {
-    let mut env = Env::new();
+    let mut env = Env {
+        buffer: "Ir$",
+        bindings: HashMap::new(),
+    };
     for stmt in body {
         eval_stmt(ir, stmt, &mut env)?;
     }
@@ -46,7 +72,7 @@ fn eval_stmt(ir: &mut String, stmt: &Statement, env: &mut Env) -> Result<(), Str
             ..
         } => {
             let value = eval(ir, expr, env)?;
-            env.insert(name.clone(), value);
+            env.bindings.insert(name.clone(), value);
             Ok(())
         }
         // The block body is wrapped in a defn for parsing; its terminator is
@@ -63,11 +89,11 @@ fn eval(ir: &mut String, expr: &Expr, env: &mut Env) -> Result<Value, String> {
     match expr {
         Expr::Quoted(bytes) => Ok(Value::Text(String::from_utf8_lossy(bytes).into_owned())),
         Expr::Decimal(n) => Ok(Value::Count(*n as usize)),
-        Expr::Identifier(name) if name == "Ir$" => Ok(Value::Text(ir.clone())),
-        Expr::Identifier(name) => env
+        Expr::Identifier(name) if name == env.buffer => Ok(Value::Text(ir.clone())),
+        Expr::Identifier(name) => env.bindings
             .get(name)
             .cloned()
-            .ok_or_else(|| format!("IR plugin: unknown binding '{name}'")),
+            .ok_or_else(|| format!("IR plugin: unknown binding '{name}'. Repeat Find$ after a text edit")),
         Expr::Call(name, args, _) => eval_call(ir, name, args, env),
         Expr::MethodCall(receiver, name, args, _) => eval_method(ir, receiver, name, args, env),
         other => Err(format!(
@@ -83,7 +109,7 @@ fn eval_call(ir: &mut String, name: &str, args: &[Expr], env: &mut Env) -> Resul
             eprintln!("{}", string_arg(args, env, "EmitInfo$")?);
             Ok(Value::Count(0))
         }
-        other => Err(format!("IR plugin: unsupported call '{other}$'")),
+        other => Err(format!("IR plugin: unsupported call '{other}'")),
     }
 }
 
@@ -95,7 +121,7 @@ fn eval_method(
     env: &mut Env,
 ) -> Result<Value, String> {
     // `Ir$.Find$("x")` — the receiver is the text buffer itself.
-    if matches!(receiver, Expr::Identifier(id) if id == "Ir$") {
+    if matches!(receiver, Expr::Identifier(id) if id == env.buffer) {
         return eval_call(ir, name, args, env);
     }
     let value = eval(ir, receiver, env)?;
@@ -107,6 +133,15 @@ fn eval_method(
             ));
         }
     };
+    // A write can change every subsequent byte offset, including UTF-8 boundaries.
+    // Selections belong to the revision they were computed against.
+    if matches!(
+        name,
+        "ReplaceWith$" | "InsertBefore$" | "InsertAfter$" | "Delete$"
+    ) {
+        env.bindings
+            .retain(|_, value| !matches!(value, Value::Selection(_)));
+    }
     match name {
         "First$" => Ok(Value::Selection(selection.first(1))),
         "Last$" => Ok(Value::Selection(selection.last(1))),
@@ -137,7 +172,7 @@ fn eval_method(
             selection.delete(ir);
             Ok(Value::Count(selection.count()))
         }
-        other => Err(format!("IR plugin: unsupported method '{other}$'")),
+        other => Err(format!("IR plugin: unsupported method '{other}'")),
     }
 }
 
@@ -148,16 +183,21 @@ fn text_selection(
     op: &str,
 ) -> Result<TextSelection, String> {
     let needle = string_arg(args, env, op)?;
+    if needle.is_empty() {
+        return Err("IR plugin: Find$ requires a nonempty string".into());
+    }
     Ok(TextSelection::find(ir, &needle))
 }
 
 fn string_arg(args: &[Expr], env: &mut Env, op: &str) -> Result<String, String> {
-    let Some(arg) = args.first() else {
-        return Err(format!("IR plugin: {op} requires a string argument"));
+    let [arg] = args else {
+        return Err(format!(
+            "IR plugin: {op} requires exactly one string argument"
+        ));
     };
     match arg {
         Expr::Quoted(bytes) => Ok(String::from_utf8_lossy(bytes).into_owned()),
-        Expr::Identifier(name) => match env.get(name) {
+        Expr::Identifier(name) => match env.bindings.get(name) {
             Some(Value::Text(text)) => Ok(text.clone()),
             _ => Err(format!("IR plugin: '{op}' argument '{name}' is not text")),
         },
@@ -191,6 +231,23 @@ mod tests {
                 _ => None,
             })
             .expect("defn body")
+    }
+
+    #[test]
+    fn text_queries_reject_empty_needles_and_stale_offsets() {
+        assert!(TextSelection::find("abc", "").is_empty());
+        for (src, reason) in [
+            (r#"Find$("").Delete$();"#, "nonempty"),
+            (
+                r#"let s = Find$("b"); Find$("a").Delete$(); s.Delete$();"#,
+                "Repeat Find$",
+            ),
+        ] {
+            let mut input = "ab".to_owned();
+            let body = block(src);
+            let error = evaluate_ir_block(&body, &mut input).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]

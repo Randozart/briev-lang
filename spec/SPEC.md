@@ -5579,12 +5579,104 @@ let r: Int = aligned_size!(4);   // r = 20 — computed at the call site
 
 ### 18.3 Stages
 
+A stage names a guarantee about the current program. The portable vocabulary
+is closed and case-sensitive. A stage block requests execution at that
+milestone. A priority, when present, belongs inside the parentheses.
+
 ```briev
-$(Parsed) { ... }
-$(Allocated) { ... }
+$(Parsed) { EmitInfo$("syntax available"); };
+$(Typed @ normal) { EmitInfo$("types available"); };
+$(Checked) { EmitInfo$("required checks passed"); };
 ```
 
-Stage blocks state when compile-time work executes. Stage vocabulary is compiler-known and exact.
+| Milestone | What the implementation guarantees on entry |
+|---|---|
+| `$(Source)` | The authored input is available before language processing. A registered source transform may supply replacement input for parsing. |
+| `$(Parsed)` | The grammatical structure of the input is available. Imports and names may still be unresolved. |
+| `$(Resolved)` | Imports and declaration references are resolved to the extent independent of typing. Type-directed choices can remain pending. |
+| `$(Typed)` | Types, applicable operations, conversions and required specializations are known for this revision. Semantic checks can still reject it. |
+| `$(Checked)` | Required language checks have succeeded for this revision under the active target and policy. Each proof outcome retains its actual strength. |
+| `$(Realized)` | The selected implementation has established how to execute or represent the program for this target. |
+| `$(Produced)` | The requested output artifact exists in the form promised by the invocation. |
+
+#### Ordering and availability
+
+The order above is observable for a compilation unit. Each scheduled block
+runs once at its milestone in a successful invocation that reaches it.
+Within a milestone, lower numeric priorities run first. Priorities range
+from 0 through 4294967295. The aliases `lowest`, `low`, `normal` (default),
+`high` and `highest` denote 0, 250, 500, 750 and 1000. Equal priorities
+follow registration order. Inline blocks in the same unit register in
+source order. New callbacks may only be scheduled for future milestones.
+A failed prerequisite prevents entry. An error in a block fails the
+invocation and prevents later blocks from running. An artifact already
+produced need not be rolled back.
+
+No implementation must construct an AST, HIR, textual IR, object file or
+executable to satisfy these guarantees. It may combine passes, establish
+facts lazily or concurrently, reuse valid work and optimize at any time.
+Those choices must preserve observable ordering, diagnostics and effects.
+Rechecking an edit does not replay the block that made it. A cache hit must
+preserve required effects or the implementation must execute the relevant
+work again.
+
+A source transform must be registered before reading the unit it affects.
+An inline `$(Source)` discovered by parsing that unit is too late and must be
+diagnosed. An invocation may stop at an earlier milestone. For example,
+ordinary `check` ends at Checked. A VM may realize an execution plan without
+producing a file. Producing a requested IR module does not require linking.
+Blocks for later milestones do not force the invocation to continue.
+
+#### Edits, evidence and capabilities
+
+Source, Parsed, Resolved and Typed permit transformations subject to the
+capabilities of the stage. Any edit invalidates dependent facts. Before
+another consumer relies on a guarantee, the implementation must establish
+it for the edited revision or reject the edit. Checked observers may inspect
+established evidence and impose requirements. A transformation offered at
+Checked must re-establish all affected obligations. After Checked, only
+transformations preserving the checked program's observable semantics are
+eligible. A target extension cannot silently bypass a language obligation.
+
+Checked does not turn an optional, skipped or inconclusive proof into a
+successful proof. Realized does not imply allocation. A value may occupy
+registers, be represented differently at different uses, or have no storage
+at all (§2.1). Reflection reports the properties exposed by its contract.
+Asking a question must not force storage. Allocation, provenance, ownership,
+proof results and costs are facts, not additional portable stages.
+
+A metaprogram needing target or artifact services requests the corresponding
+registered environment capability (§7.6). No specific provider, linker,
+output format or machine is implicit. A required capability unavailable at
+the requested milestone must produce a diagnostic naming the requirement
+and a remedy. Do not silently substitute another milestone or fabricate a
+value. Compiler instrumentation and snapshots may expose additional internal
+boundaries without extending the portable vocabulary.
+
+Ordinary declarative compile-time requirements need no stage annotation.
+For stage-independent bindings and laws such as `$hold`, the implementation
+uses their dependencies to determine the earliest point at which the
+required information is available. A changed input invalidates affected
+results and maintained laws. This rule does not permit reordering observable
+stage effects. Cyclic or unavailable requirements must be diagnosed.
+
+#### Implementation and migration
+
+The native compiler retains `PreLex`, `Normalized`, `Verified`, `Allocated`,
+`Provenanced`, `Generated`, `Optimized` and `Linked` as implementation-specific
+compatibility hooks. They are not aliases for portable guarantees. In
+particular, protocol verification alone does not establish Checked, and
+allocation planning alone does not establish Realized. Use the existing
+`$(Stage)` syntax for portable blocks. Target-specific output tools can
+continue to use legacy hooks during migration.
+
+The initial native profile supports registered Source text plugins and
+diagnostic observers at Checked, Realized and Produced. The latter accept
+`EmitInfo$`, `EmitWarning$` and `EmitError$` with string literals. General
+late reflection, validated late transformations, environment services and
+automatic scheduling of the staged compile-time laws remain implementation
+work. See the [plugin guide](../docs/architecture/features/plugins.md) and
+[roadmap](../docs/ROADMAP.md) for coverage.
 
 ### 18.4 `$txn` — the convergent loop (2026-09-22)
 

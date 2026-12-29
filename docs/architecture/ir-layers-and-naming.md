@@ -114,8 +114,11 @@ supplies the string type before lowering HIR.
 
 ## 5. Plugin system intended shape (verified)
 
-- 11 stages: `PreLex, Parsed, Resolved, Typed, Normalized, Verified,
-  Allocated, Provenanced, Generated, Optimized, Linked`.
+- [Portable stages](../../spec/SPEC.md#183-stages) follow Source, Parsed,
+  Resolved, Typed, Checked, Realized and Produced. The last three dispatch
+  diagnostic observers without passing any mutable representation. Eight
+  [compatibility hooks](features/plugins.md#pipeline-stages) remain separate.
+  A BEAST snapshot does not constitute a language milestone.
 - AST stages call `on_ast(&mut Vec<TopLevel>, &mut TypeUniverse)` on the live
   program; IR stages call `on_ir(&mut String)` with backend IR text; Linked
   calls `on_bin(path)`. No serialization in the data path.
@@ -124,8 +127,8 @@ supplies the string type before lowering HIR.
   `config/targets.dbvl`.
 - `.beast` is authoring/debug output only; plugins operate on the live AST.
 - Build, check and test obtain the Typed AST from
-  `pipeline::prepare_frontend`. That helper owns lockfile handling, source
-  preprocessing/PreLex, parsing, `###` module-config extraction, the
+  `pipeline::prepare_frontend`. That helper owns lockfile handling, registered Source
+  transforms, preprocessing/PreLex, parsing, `###` module-config extraction, the
   Parsed/Resolved plugin stages, import resolution, ordered syntax expansion
   and the Typed boundary. Entry points supply only policy in
   `FrontendConfig` (package resolve mode, ABV compiler, ISR mechanism and the

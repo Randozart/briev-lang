@@ -19,7 +19,7 @@ below and re-derive it from evidence, not memory.
 | Axis | Mechanism winner | Evidence |
 |---|---|---|
 | Compile-time computation | Briev | `$const`/`$let`/`$defn` erased pre-runtime (SPEC §18.1) vs `constexpr` |
-| Staged execution | Briev | 11 explicit stages `PreLex…Linked`, user `$(Stage)` blocks (`src/plugin/mod.rs`, `src/parser/definitions.rs:1344`) — template instantiation is implicit and unstagable |
+| Staged execution | Briev | [Seven portable milestones](../../spec/SPEC.md#183-stages) from Source to Produced, user `$(Stage)` blocks — template instantiation is implicit and unstagable |
 | Program representation access | Briev | Live-AST DSL (`Tag$`/`Named$`/`ForEach$`/`Insert$`/`Delete$`/`Set$`) — C++ TMP computes types, never sees the AST without libclang |
 | Hygiene | Briev | Quotation/interpolation on AST values, hygiene preserved unless explicitly waived (SPEC §18.4) — C/C++ macros are textual, unhygienic |
 | Metaprogramming security | Briev | Privileged macros declare capabilities; `macro-lock.toml` grants, diffs shown on change (`src/macros/lockfile.rs`) — no C/C++ equivalent |

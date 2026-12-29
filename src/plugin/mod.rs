@@ -1,15 +1,16 @@
 // ── Plugin System — Stage-Based Architecture ────────────────────────────
 //
-// 2026-07-21: Expanded from 4 to 11 granular stages. Each stage maps to a
-// compiler pass: PreLex, Parsed, Resolved, Typed, Normalized, Verified,
+// 2026-07-21: Expanded from 4 to 11 granular stages. The original hooks were
+// named for passes: PreLex, Parsed, Resolved, Typed, Normalized, Verified,
 // Allocated, Provenanced, Generated, Optimized, Linked. Each plugin declares
 // which stages it runs at via stages(). Plugins are sorted by priority
 // (lower = earlier) within each stage.
 //
-// Stage dispatch pipeline:
-//   PreLex(source) → Parsed(ast) → Resolved(ast) → Typed(ast)
+// 2026-12-29: SPEC §18.3 orders guarantees independently of compiler passes.
+// The native implementation interleaves its compatibility hooks here:
+//   Source(authored) → PreLex(source) → Parsed(ast) → Resolved(ast) → Typed(ast)
 //   → Normalized(ast) → Verified(ast) → Allocated(ast) → Provenanced(ast)
-//   → Generated(ir) → Optimized(ir) → Linked(bin)
+//   → Checked → Realized → Generated(ir) → Optimized(ir) → Linked(bin) → Produced
 //
 // System plugins ship in plugins/{parsed,resolved,typed,...}/ directories.
 // User inline plugins are $(Stage) blocks parsed from source files.
@@ -54,8 +55,8 @@ pub type Vfs = HashMap<String, String>;
 ///
 /// Each plugin declares which pipeline stages it participates in via
 /// `stages()`. The corresponding `on_source`/`on_ast`/`on_ir`/`on_bin`
-/// method is called for each stage in the plugin's list. Default
-/// implementations do nothing — override only the stages you need.
+/// method handles mutable targets. Implement `on_milestone` for read-only
+/// observations at Checked, Realized and Produced.
 pub trait Plugin: std::fmt::Debug {
     /// Human-readable unique plugin name (e.g. "prelude", "inline-block").
     fn name(&self) -> &str;
@@ -63,7 +64,12 @@ pub trait Plugin: std::fmt::Debug {
     /// Which pipeline stages this plugin runs at.
     fn stages(&self) -> Vec<StageKind>;
 
-    /// Transform source text before lexing. Runs at PreLex stage only.
+    /// Observe a completed guarantee without access to mutable compiler state.
+    fn on_milestone(&self, stage: StageKind) -> Result<(), String> {
+        Err(format!("plugin '{}' has no {stage:?} observer. Implement on_milestone or remove the registration", self.name()))
+    }
+
+    /// Transform authored Source or preprocessed PreLex text.
     fn on_source(&self, _source: &mut String) -> Result<(), String> {
         Ok(())
     }
@@ -324,13 +330,41 @@ impl PluginManager {
         self.explicit_enable_filter = false;
     }
 
+    /// Avoid copying the authored input when no Source transform is active.
+    pub fn authored_source<'a>(
+        &mut self,
+        source: &'a str,
+    ) -> Result<std::borrow::Cow<'a, str>, String> {
+        let mut input = std::borrow::Cow::Borrowed(source);
+        self.dispatch(StageKind::Source, |plugin| plugin.on_source(input.to_mut()))?;
+        Ok(input)
+    }
+
     /// Run all active plugins' `on_source` at the given stage.
-    /// Only PreLex matches — source is only available before lexing.
-    pub fn run_source(&self, stage: StageKind, source: &mut String) -> Result<(), String> {
-        for entry in self.active_plugins(None) {
-            if entry.plugin.stages().contains(&stage) {
-                entry.plugin.on_source(source)?;
-            }
+    pub fn run_source(&mut self, stage: StageKind, source: &mut String) -> Result<(), String> {
+        self.dispatch(stage, |plugin| plugin.on_source(source))
+    }
+
+    pub fn run_milestone(&mut self, stage: StageKind) -> Result<(), String> {
+        self.dispatch(stage, |plugin| plugin.on_milestone(stage))
+    }
+
+    fn callbacks(&self, stage: StageKind) -> Vec<Rc<dyn Plugin>> {
+        self.active_plugins(None)
+            .into_iter()
+            .filter(|entry| entry.plugin.stages().contains(&stage))
+            .map(|entry| Rc::clone(&entry.plugin))
+            .collect()
+    }
+
+    fn dispatch(
+        &mut self,
+        stage: StageKind,
+        mut invoke: impl FnMut(&dyn Plugin) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for plugin in self.callbacks(stage) {
+            self.sandbox.consume(plugin.name())?;
+            invoke(plugin.as_ref())?;
         }
         Ok(())
     }
@@ -377,12 +411,7 @@ impl PluginManager {
         program: &mut Vec<TopLevel>,
         universe: &mut TypeUniverse,
     ) -> Result<bool, String> {
-        let callbacks: Vec<_> = self
-            .active_plugins(None)
-            .into_iter()
-            .filter(|entry| entry.plugin.stages().contains(&stage))
-            .map(|entry| Rc::clone(&entry.plugin))
-            .collect();
+        let callbacks = self.callbacks(stage);
         self.pending_schedule = Some(ScheduleEdits::default());
         let result = callbacks.into_iter().try_for_each(|plugin| {
             // 2026-12-19 (#289 Slice 1): every plugin invocation consumes one
@@ -705,10 +734,9 @@ mod tests {
             vec![StageKind::Parsed],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(
-            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
-                .is_ok()
-        );
+        assert!(mgr
+            .run_ast(StageKind::Parsed, &mut program, &mut universe)
+            .is_ok());
     }
 
     #[test]
@@ -719,10 +747,9 @@ mod tests {
             vec![StageKind::Typed],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(
-            mgr.run_ast(StageKind::Typed, &mut program, &mut universe)
-                .is_ok()
-        );
+        assert!(mgr
+            .run_ast(StageKind::Typed, &mut program, &mut universe)
+            .is_ok());
     }
 
     #[test]
@@ -761,10 +788,9 @@ mod tests {
         mgr = mgr.with_enabled_only(vec!["plugin:a".to_string()]);
 
         let (mut program, mut universe) = empty_state();
-        assert!(
-            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
-                .is_ok()
-        );
+        assert!(mgr
+            .run_ast(StageKind::Parsed, &mut program, &mut universe)
+            .is_ok());
 
         let names = mgr.enabled_names(None);
         assert_eq!(names.len(), 1);
@@ -797,15 +823,13 @@ mod tests {
             vec![StageKind::Typed],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(
-            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
-                .is_ok()
-        );
+        assert!(mgr
+            .run_ast(StageKind::Parsed, &mut program, &mut universe)
+            .is_ok());
         let (mut program2, mut universe2) = empty_state();
-        assert!(
-            mgr.run_ast(StageKind::Typed, &mut program2, &mut universe2)
-                .is_ok()
-        );
+        assert!(mgr
+            .run_ast(StageKind::Typed, &mut program2, &mut universe2)
+            .is_ok());
     }
 
     #[test]
@@ -816,10 +840,9 @@ mod tests {
             vec![StageKind::Parsed, StageKind::Generated],
         )));
         let (mut program, mut universe) = empty_state();
-        assert!(
-            mgr.run_ast(StageKind::Parsed, &mut program, &mut universe)
-                .is_ok()
-        );
+        assert!(mgr
+            .run_ast(StageKind::Parsed, &mut program, &mut universe)
+            .is_ok());
         let mut ir = String::new();
         assert!(mgr.run_ir(StageKind::Generated, &mut ir).is_ok());
     }

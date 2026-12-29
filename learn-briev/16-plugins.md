@@ -30,6 +30,26 @@ Run the executable twice, edit the heading in the source and run the existing ex
 
 A compiler plugin can transform the program during compilation. The print expansion and the script machinery do separate jobs. One turns a macro call into output operations. The other gives file-scope statements a place to run.
 
+## Choose a guarantee
+
+Try adding these blocks to the receipt program.
+
+```briev
+$(Checked) { EmitInfo$("receipt checked"); };
+$(Produced) { EmitInfo$("receipt built"); };
+```
+
+Ordinary `check` prints only the first message. A successful build also
+prints the second, even when you request just LLVM IR. A type error prevents
+both. Running the resulting executable repeats neither message.
+
+The [seven milestones](../spec/SPEC.md#183-stages) are Source, Parsed,
+Resolved, Typed, Checked, Realized and Produced. Source needs an external
+registration because an inline block is discovered during parsing. The last
+three currently accept diagnostics with a single string literal. See the
+[plugin guide](../docs/architecture/features/plugins.md#pipeline-stages)
+for priorities and implementation-specific hooks.
+
 ## What exists only at build time?
 
 The specification uses this declaration as an example of a compile-time binding.

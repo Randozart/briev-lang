@@ -69,37 +69,26 @@
 
 ## Pipeline
 
+[SPEC §18.3](../../spec/SPEC.md#183-stages) defines the guarantees available
+to portable metaprograms. The [native plugin schedule](features/plugins.md#pipeline-stages)
+also accommodates existing plugins that operate on particular representations.
+A build may stop before later milestones.
+
 ```
-                         FAST PATH (default, zero overhead)
-Source ─► PreLex ─► Lex ─► Parse ─► Parsed ─► Resolve ─► Resolved ─► TypeCheck
-                                           │            │               │
-                                        AST plugins  AST snapshot    AST snapshot
+Portable
+Source → Parsed → Resolved → Typed → Checked → Realized → Produced
 
-──► Typed ─► Normalize ─► Normalized ─► Verify ─► Verified ─► AllocAnalyze
-      │          │              │           │           │
-   AST        AST            AST         AST         AST
-   snapshot                                     snapshot
+Native build with compatibility hooks
+Source → preprocessing → PreLex → parsing → Parsed → imports → Resolved
+→ typing → Typed → Normalized → Verified → Allocated → Provenanced
+→ final checks → Checked → target generation → Realized
+→ Generated → Optimized → output → optional linking and Linked
+→ publication → Produced
 
-──► Allocated ─► Provenance ─► Provenanced ─► Codegen ─► Generated ─► Optimize
-      │              │                │                      │
-   AST            AST              AST                   Ir$ plugins
-   snapshot                      snapshot                    snapshot
+Registered text plugins can run at Source. Tree plugins operate on the
+live tree. For example, a Parsed block can introduce an import.
 
-──► Optimized ─► Link ─► Linked
-      │                     │
-    Ir$                  Bin$ plugins
-   snapshot
-
-Every stage is a plugin hook point.  Plugins use the AST Navigation DSL
-(Tag$, Named$, First$, Insert$, etc.) for tree stages and text operations
-(Find$, ReplaceWith$, etc.) for text/IR stages.
-
-
-                         PLUGIN ARCHITECTURE (2026-07-21)
-Each stage maps to a $(StageName) block in .bv source or plugins/{stage}/.bv
-files. Plugins operate on the LIVE data (no serialize/deserialize):
-
-  $(Parsed) @ highest {
+  $(Parsed @ highest) {
       Tag$("import").First$().Before$()
           .Insert$(Import$("std/types/bootstrap.bv"));
   };
@@ -418,7 +407,7 @@ the convergent txn loops through SROA + loop unrolling.
 |------|---------|
 | `src/config.rs` | `TypeConfig`, `OpConfig`, `derive_llvm_type()` |
 | `src/target.rs` | `TargetConfig`, `BackendKind` resolution |
-| `src/compile.rs` | Compilation pipeline with 11-stage dispatch, `BeastStage` snapshots |
+| `src/compile.rs` | Compilation pipeline with portable and compatibility callbacks, `BeastStage` snapshots |
 | `src/macros/` | AST navigation DSL: `selection.rs`, `pattern_live.rs`, `actions.rs`, `text_ops.rs`, `flow.rs` |
 | `src/main.rs` | CLI entry point with `--backend`, `--emit-beast [stage]` |
 | `src/lib.rs` | Crate root, module declarations |

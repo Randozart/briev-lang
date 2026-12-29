@@ -18,7 +18,7 @@ use briev_compiler::abv_import::CompileAbv;
 use briev_compiler::ast::{StageKind, TopLevel};
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::backend::spirv::runner::RunnerArtifact;
-use briev_compiler::target::{BackendKind, get_extension};
+use briev_compiler::target::{get_extension, BackendKind};
 use briev_compiler::type_universe::TypeUniverse;
 
 /// Re-export the LLVM backend's TrgUnresolvedAction for CLI flag parsing.
@@ -26,14 +26,14 @@ use briev_compiler::type_universe::TypeUniverse;
 pub use briev_compiler::backend::llvm::TrgUnresolvedAction;
 // 2026-08-23 (Phase 10): frontend pipeline moved into the LIB so the sweep
 // and library consumers run the real path.
-pub use briev_compiler::pipeline::{
-    BeastFilter, BeastPosition, BeastStage, BuildOptions, check_data_source, check_source,
-    compile_to_typed,
-};
 use briev_compiler::pipeline::{
-    CompiledView, ViewMountSpecs, beast_requested, compile_view, effective_view_html,
-    emit_beast_snapshot, load_target_config, resolve_bind_routes, snapshot_base,
-    view_external_roots, view_root_signals,
+    beast_requested, compile_view, effective_view_html, emit_beast_snapshot, load_target_config,
+    resolve_bind_routes, snapshot_base, view_external_roots, view_root_signals, CompiledView,
+    ViewMountSpecs,
+};
+pub use briev_compiler::pipeline::{
+    check_data_source, check_source, compile_to_typed, BeastFilter, BeastPosition, BeastStage,
+    BuildOptions,
 };
 
 /// Pipeline stage at which to emit a BEAST snapshot or IR snapshot.
@@ -365,6 +365,26 @@ pub fn compile_source_with_report(
 
 fn emitting_llvm_ir(opts: &BuildOptions, extension: &str) -> bool {
     opts.emit_ir_only && opts.backend == BackendKind::Llvm && extension == ".ll"
+}
+
+/// Packaged targets write their artifacts during target generation.
+fn write_text_output(backend: BackendKind, path: &str, output: &str) -> Result<(), String> {
+    if matches!(
+        backend,
+        BackendKind::Spirv | BackendKind::Vm | BackendKind::Ptx
+    ) {
+        return Ok(());
+    }
+    if let Some(parent) = std::path::Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create output dir '{}': {e}", parent.display()))?;
+    }
+    std::fs::write(path, output).map_err(|e| format!("cannot write '{path}': {e}"))?;
+    println!("wrote {path}");
+    Ok(())
 }
 
 fn compile_program(
@@ -886,6 +906,7 @@ fn compile_program(
     // once for this final revision and hand that exact program to analysis.
     // A debug analysis re-lowers and rejects a mismatched handoff.
     let checked_hir = checked_emission_program(file_path, &items, &universe)?;
+    pm.run_milestone(StageKind::Checked)?;
     mark_phase("checked_hir", &mut phase_start);
 
     // ── Code generation ───────────────────────────────────────────────
@@ -928,12 +949,16 @@ fn compile_program(
         &component_initializers,
         &init_roots,
     )?;
+    pm.run_milestone(StageKind::Realized)?;
     mark_phase("codegen", &mut phase_start);
     let _write_verify_phase = PhaseEnd {
         enabled: phase_timings,
         start: phase_start,
     };
-    if capture_abv.is_some() {
+    if let Some(capture) = capture_abv {
+        if capture.is_some() {
+            pm.run_milestone(StageKind::Produced)?;
+        }
         return Ok(());
     }
 
@@ -982,29 +1007,16 @@ fn compile_program(
     // ── Generated stage: IR text manipulation ──────────────────────────
     let mut output = codegen_output;
     pm.run_ir(StageKind::Generated, &mut output)?;
+    // Apply final text edits before writing the artifact seen by downstream tools.
+    pm.run_ir(StageKind::Optimized, &mut output)?;
 
     // ── Write output ──────────────────────────────────────────────────
     let out_path = determine_out_path(file_path, opts.out_dir.as_deref())?;
     let out_path = out_path.replace(".ll", ext);
 
-    if opts.backend != BackendKind::Spirv
-        && opts.backend != BackendKind::Vm
-        && opts.backend != BackendKind::Ptx
-    {
-        if let Some(parent) = std::path::Path::new(&out_path).parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    format!("cannot create output dir '{}': {}", parent.display(), e)
-                })?;
-            }
-        }
-        std::fs::write(&out_path, &output)
-            .map_err(|e| format!("cannot write '{}': {}", out_path, e))?;
-        println!("wrote {}", out_path);
-    }
+    write_text_output(opts.backend, &out_path, &output)?;
 
     // ── Optimized stage: final IR validation ──────────────────────────
-    pm.run_ir(StageKind::Optimized, &mut output)?;
     emit_ir_snapshot(
         file_path,
         BeastStage::Optimize,
@@ -1084,6 +1096,8 @@ fn compile_program(
             all_objects.sort();
             all_objects.dedup();
             compile_ll_to_library(&out_path, binary_base, &all_objects)?;
+            pm.publish_staged_artifacts()?;
+            pm.run_milestone(StageKind::Produced)?;
             return Ok(());
         }
         let binary_path = if opts.shared {
@@ -1488,6 +1502,7 @@ fn compile_program(
     // failed at any earlier point returns before this point, so no partial
     // artifacts are ever left on disk.
     pm.publish_staged_artifacts()?;
+    pm.run_milestone(StageKind::Produced)?;
 
     // ── VFS dump / flush ────────────────────────────────────────────
     // 2026-07-23: If --dump-vfs was specified, print virtual filesystem contents.
@@ -2503,14 +2518,7 @@ fn check_backend_errors(errors: &[String]) -> Result<(), String> {
 // existing codegen interval. Remove these checkpoints together if the
 // driver replaces phase timings with a structured trace.
 fn report_codegen_timings(marks: [Option<std::time::Instant>; 5]) {
-    let [
-        Some(start),
-        Some(analysis),
-        Some(validation),
-        Some(backend),
-        Some(end),
-    ] = marks
-    else {
+    let [Some(start), Some(analysis), Some(validation), Some(backend), Some(end)] = marks else {
         return;
     };
     eprintln!(
@@ -4612,8 +4620,8 @@ mod tests {
     /// error naming both symbol and path.
     #[test]
     fn test_extern_missing_source_is_hard_error() {
-        use briev_compiler::ast::TopLevel;
         use briev_compiler::ast::top::*;
+        use briev_compiler::ast::TopLevel;
         let cell = TopLevel::Cell(CellDef {
             name: "Ghost".into(),
             type_params: vec![],
@@ -4640,7 +4648,7 @@ mod tests {
     }
 
     use super::*;
-    use briev_compiler::pipeline::{PreprocessedSource, preprocess_source_for_path};
+    use briev_compiler::pipeline::{preprocess_source_for_path, PreprocessedSource};
 
     /// 2026-08-31 (plan abv-gpu-by-default B3): `.abv` assumes GPU. The
     /// extension selects the try-all compiler mode without annotations; an

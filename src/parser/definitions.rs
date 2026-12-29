@@ -7,7 +7,7 @@
 // replace the marker with explicit macros.
 
 use super::helpers::{ModifierPrefix, Parser};
-use super::quantity::{UnitSuffix, dimension_name, parse_unit_suffix};
+use super::quantity::{dimension_name, parse_unit_suffix, UnitSuffix};
 use crate::ast::*;
 use crate::errors::{Span, SyntaxError};
 use crate::lexer::Token;
@@ -1436,9 +1436,9 @@ impl<'a> Parser<'a> {
     /// dissolved). 2026-09-14 (machine-entry plan).
     fn parse_node_item(&mut self) -> Result<TopLevel, SyntaxError> {
         self.pos += 1; // consume 'node'
-        // 2026-09-22 (order-free-modifiers plan): `async` is PREFIX-only
-        // (`async node name`). The `node async` postfix is removed — the
-        // modifier scanner sets is_async before dispatch.
+                       // 2026-09-22 (order-free-modifiers plan): `async` is PREFIX-only
+                       // (`async node name`). The `node async` postfix is removed — the
+                       // modifier scanner sets is_async before dispatch.
         let is_async = false;
         let name = self.expect_identifier()?;
         let name_span = self
@@ -2333,8 +2333,7 @@ impl<'a> Parser<'a> {
 
     /// Parse: $(Stage @ priority) { body }
     /// 2026-07-15: Compile-time metaprogramming block.
-    /// Stage is one of: PreLex, Parsed, Resolved, Typed, Normalized, Verified,
-    /// Allocated, Provenanced, Generated, Optimized, Linked.
+    /// Portable milestones and compatibility hooks are listed in SPEC §18.3.
     /// Priority is optional, defaults to 500 (normal).
     /// Old names (Front, Mid, Post, Back) produce a clear migration error.
     fn parse_stage_block(&mut self) -> Result<StageBlock, SyntaxError> {
@@ -2359,6 +2358,10 @@ impl<'a> Parser<'a> {
             });
         }
         let stage = match stage_str.as_str() {
+            "Source" => StageKind::Source,
+            "Checked" => StageKind::Checked,
+            "Realized" => StageKind::Realized,
+            "Produced" => StageKind::Produced,
             "PreLex" => StageKind::PreLex,
             "Parsed" => StageKind::Parsed,
             "Resolved" => StageKind::Resolved,
@@ -2373,7 +2376,7 @@ impl<'a> Parser<'a> {
             _ => {
                 return Err(SyntaxError::InvalidExpression {
                     reason: format!(
-                        "unknown stage '{}'. Expected one of: PreLex, Parsed, Resolved, Typed, \
+                        "unknown stage '{}'. Use Source, Parsed, Resolved, Typed, Checked, Realized or Produced. Compatibility hooks: PreLex, \
                          Normalized, Verified, Allocated, Provenanced, Generated, Optimized, Linked",
                         stage_str
                     ),
@@ -2385,7 +2388,10 @@ impl<'a> Parser<'a> {
         // Optional priority: @ N or @ name
         let priority = if self.eat(&Token::At) {
             if let Some(Token::Integer(n)) = self.peek() {
-                let p = *n as u32;
+                let p = u32::try_from(*n).map_err(|_| SyntaxError::InvalidExpression {
+                    reason: "stage priority out of range. Use 0 through 4294967295".into(),
+                    span: self.current_span(),
+                })?;
                 self.pos += 1;
                 p
             } else {
@@ -3484,7 +3490,7 @@ impl<'a> Parser<'a> {
     fn parse_isr_handler(&mut self) -> Result<IsrHandler, SyntaxError> {
         let start = self.pos;
         self.advance(); // consume 'isr'
-        // Optional <mechanism> — explicit beats configured.
+                        // Optional <mechanism> — explicit beats configured.
         let mechanism = if self.eat(&Token::Lt) {
             let mech = self.expect_identifier()?;
             self.expect(Token::Gt)?;
@@ -3529,7 +3535,7 @@ impl<'a> Parser<'a> {
     fn parse_asm_fn(&mut self) -> Result<AsmFn, SyntaxError> {
         let start = self.pos;
         self.advance(); // consume 'asm'
-        // expect '<'
+                        // expect '<'
         self.expect(Token::Lt)?;
         // expect target identifier
         let target = self.expect_identifier()?;
@@ -3595,8 +3601,8 @@ impl<'a> Parser<'a> {
     fn parse_bad_fn(&mut self, bootstrap: bool) -> Result<BadFn, SyntaxError> {
         let start = self.pos;
         self.advance(); // consume 'bad'
-        // 2026-10-01 (bad-ptx-family plan M2): `bad<ptx> fn` — the
-        // explicit target marker (D26 disclosure); absent = host triple.
+                        // 2026-10-01 (bad-ptx-family plan M2): `bad<ptx> fn` — the
+                        // explicit target marker (D26 disclosure); absent = host triple.
         let target = if self.eat(&Token::Lt) {
             let t = self.expect_identifier()?;
             self.expect(Token::Gt)?;
@@ -3852,7 +3858,7 @@ impl<'a> Parser<'a> {
     /// 2026-07-14: Parse: type Name : Parent { slot; slot; }
     fn parse_type_or_group(&mut self) -> Result<Box<TypeDef>, SyntaxError> {
         self.pos += 1; // consume `type` token
-        // 2026-07-16: All type names are Token::Identifier after Type token removal.
+                       // 2026-07-16: All type names are Token::Identifier after Type token removal.
         let name = self.expect_identifier()?;
         // 2026-07-20: Parse type parameters: type List<T: String, V>
         let type_params = self.parse_type_params()?;
@@ -3915,7 +3921,7 @@ impl<'a> Parser<'a> {
                     self.eat(&Token::Semicolon);
                 } else if self.check(&Token::Op) {
                     self.pos += 1; // consume 'op' — expect_identifier would
-                    // otherwise accept the keyword itself as the name
+                                   // otherwise accept the keyword itself as the name
                     self.parse_op_definition(&mut op_bindings, None)?;
                 } else {
                     return self.error_at_current("expected 'defn' or 'op' in impl block");
@@ -6460,7 +6466,7 @@ mod tests {
         // 2026-09-23 (fab plan): bare `m` (metre), `mm`, `cm` resolve to
         // the Length dimension in SI (metres); `mA` must still resolve via
         // the prefix path (the `m` length addition must not break it).
-        use crate::parser::quantity::{UnitSuffix, parse_unit_suffix};
+        use crate::parser::quantity::{parse_unit_suffix, UnitSuffix};
         let expect =
             |suffix: &str, si: f64, dim: crate::ast::QuantityDim| match parse_unit_suffix(suffix) {
                 Some(UnitSuffix::Explicit { scale, dim: got }) => {

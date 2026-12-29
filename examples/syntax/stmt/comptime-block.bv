@@ -1,9 +1,6 @@
-// SPEC §15.2 — `$(StageName)` compile-time metaprogramming block.
-// The stage name selects which compilation pipeline stage processes
-// the body: PreLex, Parsed, Resolved, Typed, Normalized, Verified,
-// Allocated, Provenanced, Generated, Optimized, Linked.
-// Optional priority goes inside the parens: `$(Stage @ N)`.
-
-$(Typed @ normal) {
-    let x: Int = 42;
-};
+// SPEC §18.3. Source must be registered before the unit is parsed.
+// Inline milestones follow Parsed, Resolved, Typed, Checked, Realized, Produced.
+// A build that stops at Checked never runs the Produced block.
+$(Typed @ normal) { EmitInfo$("types available"); };
+$(Checked) { EmitInfo$("checks complete"); };
+$(Produced) { EmitInfo$("artifact available"); };

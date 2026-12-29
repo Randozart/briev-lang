@@ -10,12 +10,12 @@
 // Source$, Ir$, Bin$, Stage$ are pre-bound identifiers.
 
 use super::actions::{
-    Position, delete_selection, insert_items, rename_selection, replace_selection, set_metadata,
-    wrap_selection,
+    delete_selection, insert_items, rename_selection, replace_selection, set_metadata,
+    wrap_selection, Position,
 };
 use super::selection::{
-    AllSelector, NamedSelector, NodeRef, Selection, Selector, TagSelector, WithAttrSelector,
-    WithKeySelector, top_level_name, top_level_tag,
+    top_level_name, top_level_tag, AllSelector, NamedSelector, NodeRef, Selection, Selector,
+    TagSelector, WithAttrSelector, WithKeySelector,
 };
 use super::text_ops::TextSelection;
 use crate::ast::top::*;
@@ -37,7 +37,8 @@ pub struct CTTextSelection(pub TextSelection);
 /// The data target for the current operation chain.
 #[derive(Debug, Clone)]
 pub enum CTTarget {
-    /// Source text (mutable at PreLex only).
+    Diagnostics,
+    /// Source text at Source or PreLex.
     Source(String),
     /// AST (live Vec<TopLevel>).
     Ast,
@@ -68,14 +69,19 @@ impl<'a> EvalContext<'a> {
         universe: &'a mut TypeUniverse,
         stage: crate::ast::StageKind,
     ) -> Self {
-        let target = if stage.is_ast_stage() {
-            CTTarget::Ast
-        } else if stage == crate::ast::StageKind::PreLex {
-            CTTarget::Source(String::new())
-        } else if stage.is_ir_stage() {
-            CTTarget::Ir(String::new())
-        } else {
-            CTTarget::Bin(std::path::PathBuf::new())
+        use crate::ast::StageKind;
+        let target = match stage {
+            StageKind::Source | StageKind::PreLex => CTTarget::Source(String::new()),
+            StageKind::Generated | StageKind::Optimized => CTTarget::Ir(String::new()),
+            StageKind::Linked => CTTarget::Bin(std::path::PathBuf::new()),
+            StageKind::Checked | StageKind::Realized | StageKind::Produced => CTTarget::Diagnostics,
+            StageKind::Parsed
+            | StageKind::Resolved
+            | StageKind::Typed
+            | StageKind::Normalized
+            | StageKind::Verified
+            | StageKind::Allocated
+            | StageKind::Provenanced => CTTarget::Ast,
         };
         EvalContext {
             program,

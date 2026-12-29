@@ -6,7 +6,7 @@ Briev's metaprogramming system has three tiers:
 
 | Tier | Mechanism | Use case |
 |------|-----------|----------|
-| `$(Stage)` blocks | `$` intrinsics (compile-time DSL) | AST navigation, file I/O, code generation at any pipeline stage |
+| `$(Stage)` blocks | `$` intrinsics (compile-time DSL) | Stage-specific transformations and diagnostics |
 | `template $` | Hygienic `quote { }` substitution | Safe boilerplate reduction |
 | `macro $!` | String mixin via `compile#()` | Full-power AST transformation with I/O |
 
@@ -18,7 +18,7 @@ system is maintained for backward compatibility but new code should use
 
 ## 0. `$` Intrinsic System (`$(Stage) { }`)
 
-Run at compile time at a specified pipeline stage.
+Choose a [portable milestone](../../spec/SPEC.md#183-stages) by the information required. The [native plugin profile](../architecture/features/plugins.md#pipeline-stages) lists the operations available at each stage.
 
 ### Stage Block Syntax
 

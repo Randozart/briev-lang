@@ -7,6 +7,14 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Portable language stages](plans/2026-12-29-113254-portable-language-stages.md).**
+[SPEC §18.3](../spec/SPEC.md#183-stages) defines seven guarantees.
+Native builds support registered Source transforms, Parsed, Resolved and
+Typed callbacks and diagnostic observers at Checked, Realized and Produced.
+The eight older implementation hooks remain available. Late reflection,
+validated late transformations and dependency scheduling for compile-time
+laws remain open under T9–T10.
+
 **[Shared check revision](plans/2026-12-29-102422-checked-advisory-owner.md).**
 Watchdog, termination, casing and checked validation share one whole-program
 lowering in the check probe, down from three. Build shares the typed audit with
@@ -29,6 +37,12 @@ on either edge. No elapsed-time improvement has been established.
 **Status key.** Verified means the stated criterion has evidence on the named revision. Partial means a subset has evidence. Open means completion still needs evidence. Staged means the SPEC settles the design and complete compiler support is pending. Blocked names a prerequisite. A queued assignment does not imply a running worker.
 
 ## Next batch
+
+**Portable milestones take precedence over H1.** Qualify the initial
+[plugin profile](architecture/features/plugins.md#pipeline-stages) across
+build, check and test, including failed publication and unsupported edits.
+Resume the migration below only with these observable boundaries protected.
+Keep internal pass names out of portable programs.
 
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with

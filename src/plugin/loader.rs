@@ -36,30 +36,29 @@ pub use super::stage_block::StageBlockPlugin;
 // ── System Plugin Discovery ───────────────────────────────────────────
 
 /// Stage directory names under the plugins/ root.
-/// 2026-07-21: Will be updated to granular directories as part of the
-/// granular pipeline implementation:
-///   ("parsed", StageKind::Parsed),
-///   ("typed", StageKind::Typed),
-///   ("verified", StageKind::Verified),
-///   etc.
-/// See docs/plans/2026-07-21-granular-pipeline-and-ast-navigation.md.
-const STAGE_DIRS: &[(&str, StageKind)] = &[
-    ("prelex", StageKind::PreLex),
-    ("parsed", StageKind::Parsed),
-    ("resolved", StageKind::Resolved),
-    ("typed", StageKind::Typed),
-    ("normalized", StageKind::Normalized),
-    ("verified", StageKind::Verified),
-    ("allocated", StageKind::Allocated),
-    ("provenanced", StageKind::Provenanced),
-    ("generated", StageKind::Generated),
-    ("optimized", StageKind::Optimized),
-    ("linked", StageKind::Linked),
+/// Shared by discovery and macro lockfiles so a new stage cannot be missed
+/// by one of them. The block itself selects its callback.
+pub(crate) const STAGE_DIRS: &[&str] = &[
+    "source",
+    "prelex",
+    "parsed",
+    "resolved",
+    "typed",
+    "normalized",
+    "verified",
+    "allocated",
+    "provenanced",
+    "checked",
+    "realized",
+    "generated",
+    "optimized",
+    "linked",
+    "produced",
 ];
 
 /// Discover system plugins from the compiler's plugins/ directory.
 ///
-/// Scans `plugins/{front,mid,post,back}/` for `.bv` files, parses each,
+/// Scans `plugins/<stage>/` for `.bv` files, parses each,
 /// extracts all `$(Stage)` blocks, and wraps each as a `StageBlockPlugin`
 /// registered into the provided `PluginManager`.
 ///
@@ -86,7 +85,7 @@ pub fn discover_system_plugins(mgr: &mut PluginManager) -> Result<(), String> {
         ));
     };
     let mut registered = 0usize;
-    for (dir_name, stage) in STAGE_DIRS {
+    for dir_name in STAGE_DIRS {
         let dir = base.join(dir_name);
         if !dir.is_dir() {
             continue;
@@ -94,7 +93,9 @@ pub fn discover_system_plugins(mgr: &mut PluginManager) -> Result<(), String> {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        for entry in entries.flatten() {
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("bv") {
                 continue;
@@ -202,9 +203,11 @@ pub fn extract_inline_stage_blocks(program: &mut Vec<TopLevel>, mgr: &mut Plugin
         }
     }
 
-    // Extract in reverse order to preserve indices during removal.
-    let mut block_idx = 0u32;
-    for (i, block) in blocks.into_iter().rev() {
+    // Register in source order for stable ties. Retain historical reverse IDs
+    // so explicit filters still select the same block.
+    let count = blocks.len();
+    for (position, (_, block)) in blocks.into_iter().enumerate() {
+        let block_idx = count - 1 - position;
         let plugin_name = format!("inline:{}", block_idx);
         let priority = block.priority;
         let plugin = StageBlockPlugin::new(plugin_name.clone(), block);
@@ -214,9 +217,8 @@ pub fn extract_inline_stage_blocks(program: &mut Vec<TopLevel>, mgr: &mut Plugin
         if !mgr.enabled_only().is_empty() {
             mgr.enabled_only_mut().push(plugin_name);
         }
-        program.remove(i);
-        block_idx += 1;
     }
+    program.retain(|item| !matches!(item, TopLevel::StageBlock(_)));
 
     // 2026-07-23: Extract $defn/$txn compile-time functions.
     // These are top-level items, registered in fn_registry and removed

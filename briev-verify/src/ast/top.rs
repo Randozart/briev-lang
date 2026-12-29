@@ -728,13 +728,16 @@ pub struct StageBlock {
 
 /// Pipeline stages at which compile-time plugins can run.
 /// 2026-07-21: Expanded from 4 to 11 granular stages.
-/// Each stage maps to one compiler pass and has a default data target:
+/// 2026-12-29: Ord represents callback order, independent of pass boundaries.
+/// Portable milestones (SPEC §18.3) coexist with these compatibility targets:
 ///   PreLex        — Source$ (source text, mutable)
 ///   Parsed–Provenanced — AST (implicit, tree operations)
 ///   Generated–Optimized — Ir$ (text operations)
 ///   Linked        — Bin$ (binary path operations)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StageKind {
+    /// Authored input before preprocessing.
+    Source,
     /// Raw source text before lexing. Default: Source$.
     PreLex,
     /// Freshly parsed AST, imports not resolved. Default: AST.
@@ -751,12 +754,18 @@ pub enum StageKind {
     Allocated,
     /// Pointer provenance validated. Default: AST.
     Provenanced,
+    /// Required checks succeeded for this revision and policy.
+    Checked,
+    /// Target implementation decisions are available.
+    Realized,
     /// Backend IR generated (.ll, .mlir, .ts). Default: Ir$.
     Generated,
     /// Backend optimizations applied. Default: Ir$.
     Optimized,
     /// Final binary linked. Default: Bin$.
     Linked,
+    /// The requested artifact was successfully produced.
+    Produced,
 }
 
 impl StageKind {
