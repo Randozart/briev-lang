@@ -190,7 +190,24 @@ function exercise({ bundles, edges, data, mode }) {
         if (gl.getError()) throw Error('Float frame readback failed');
         return [...image.filter((_, i) => i % 4 === 0)];
     }
-    const frames = edges.probes.map(bits => [frame(edges.reference, bits, 0), frame(edges.reference, bits, 1)]);
+    const frames = edges.probes.map(bits => [0, 1].map(offset => {
+        const red = frame(edges.reference, bits, offset);
+        const candidate = frame(edges.candidate, bits, offset);
+        if (red.some((v, i) => v !== candidate[i])) throw Error('Edge replay differs at ' + bits);
+        return red;
+    }));
+    for (const offset of [0, 1]) {
+        const reference = frame(edges.full, 0, offset);
+        const folded = frame(edges.folded, 0, offset);
+        for (const [i, actual] of folded.entries()) {
+            const row = Math.floor(i / 16);
+            const col = i % 16;
+            const x = 2 * (2 * col - 15 + offset);
+            const covered = Math.abs(col - 7.5) < 8 - (row + 0.5) / 2;
+            const expected = covered ? (x > 0 ? x + 0.25 : x / 2) : 0;
+            if (actual !== reference[i] || Math.abs(actual - expected) > 2e-6) throw Error(JSON.stringify({i, offset, actual, reference: reference[i], expected}));
+        }
+    }
     const mutant = frame(edges.mutant, 0x80000000, 0);
     return { pixels, renderer, values, samples, branches, frames, mutant };
 }
@@ -204,9 +221,18 @@ const bands = new Map([
 function edgePrograms() {
     const source = readFileSync('tests/fixtures/graphics/edges.abv', 'utf8');
     const args = '--entry shade --vertex clip,coordinate --draw probe';
+    const fold = readFileSync('tests/fixtures/graphics/fold.abv', 'utf8');
+    const bindings = '--entry shade --vertex clip,coordinate';
+    const full = compile('full', bindings + ' --graphics-opt off', fold);
+    const folded = compile('folded', bindings + ' --graphics-opt on', fold);
+    assert.ok(full.fragment.includes(' * ') && !folded.fragment.includes(' * '));
+    assert.equal(folded.fragment.match(/if \(/g)?.length, 1);
+    console.log('Fold branches', full.fragment.match(/if \(/g).length, '->', 1);
     return {
+        full, folded,
         probes: [...bands.keys()],
-        reference: compile('edges', args, source),
+        reference: compile('edges', args + ' --graphics-opt off', source),
+        candidate: compile('candidate', args + ' --graphics-opt on', source),
         mutant: compile('inclusive', args, source.replace('probe < 0.0', 'probe <= 0.0')),
     };
 }

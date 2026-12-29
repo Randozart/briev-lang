@@ -21,7 +21,7 @@ pub fn build_webgl(args: &[String]) -> Result<(), String> {
             "--out" if out.is_none() => {
                 out = Some(PathBuf::from(iter.next().ok_or("missing --out directory")?))
             }
-            "--target" | "--entry" | "--vertex" | "--instance" | "--draw" => {
+            "--graphics-opt" | "--target" | "--entry" | "--vertex" | "--instance" | "--draw" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| format!("missing value for {key}"))?;

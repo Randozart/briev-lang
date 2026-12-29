@@ -1,3 +1,4 @@
+mod fold;
 mod interface;
 use super::{Shape, math::Function};
 use crate::ast::BinaryOpKind;
@@ -83,10 +84,17 @@ struct Step {
     kind: Kind,
 }
 
+impl Step {
+    fn arm(&self, taken: bool) -> usize {
+        self.inputs[if taken { 1 } else { 2 }]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
     steps: Vec<Step>,
     pub guards: Vec<Value>,
+    pub reference: bool,
     pub origin: Option<Rc<str>>,
 }
 
@@ -270,7 +278,10 @@ impl Plan {
                 "incompatible clip positions across raster calls, share one clip binding".into(),
             );
         }
-        let interface = Interface::derive(self, &live, profile, result.id)?;
+        let mut interface = Interface::derive(self, &live, profile, result.id)?;
+        if profile == Profile::WebGl2 && !self.reference {
+            interface.selected = self.specialise(&mut live, result.id);
+        }
         Ok((live, clip, interface))
     }
 
@@ -294,8 +305,21 @@ impl Plan {
             .resolve(result, profile)
             .map_err(|e| format!("{} draw {entry}: {e}", profile.label()))?;
         let mut report = format!("graphics {entry} (triangle, logical plan)\n");
+        let keep_reason = match (profile, self.reference) {
+            (Profile::Logical, _) => "",
+            (_, true) => "  keep both arms: reference mode\n",
+            (_, false) => "  keep both arms: predicate not proven\n",
+        };
         for id in live {
             let s = &self.steps[id];
+            if let Some(&taken) = interface.selected.get(&id) {
+                let selected = s.arm(taken);
+                report.push_str(&format!(
+                    "%{id} folded choice: predicate %{} proven {}, use %{selected} -> {}\n",
+                    s.inputs[0], taken, s.value.shape
+                ));
+                continue;
+            }
             let rate = format!("{:?}", s.value.rate).to_lowercase();
             let refs = s
                 .inputs
@@ -307,6 +331,7 @@ impl Plan {
                 s.kind, s.value.shape
             ));
             if let Kind::Choice { .. } = s.kind {
+                report.push_str(keep_reason);
                 let test = self.steps[s.inputs[0]].value;
                 let control = s
                     .varying_parent

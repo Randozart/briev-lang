@@ -592,6 +592,10 @@ pub(in crate::analysis) fn collect_edges(
         let (receiver, args) = match &expr.kind {
             E::Call { args, .. } => (None, args),
             E::MethodCall { receiver, args, .. } => (Some(receiver.as_ref()), args),
+            // 2026-12-29: use the converged set, including both sides
+            // of a conditional rebind. A single AST root loses both reads.
+            E::Index(base, _) => return record_accesses(analysis.project(base), false, direct),
+            E::Deref(pointer) => return record_accesses(analysis.value(pointer), false, direct),
             _ => return,
         };
         let site = &body.sites[&expr.id];

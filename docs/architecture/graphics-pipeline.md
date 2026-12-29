@@ -482,10 +482,9 @@ without a native linker.
 ### Float32 branch boundaries
 
 The same software and hardware commands exercise the
-[edge draw](../../tests/fixtures/graphics/edges.abv) through the current
-conservative WebGL2 build path. There are no optional graphics optimisation
-passes on this path. Preserve it as a reference when adding optimisations.
-The optional compiler path in the commands selects the executable to test.
+[edge draw](../../tests/fixtures/graphics/edges.abv) with WebGL2 optimisation
+off and on. They compare both images with each other and the expected pixels.
+The compiler path in the commands selects the executable to test.
 
 Each draw reads the red component of all 256 pixels, including uncovered
 pixels and those nearest the triangle edges. Two placements of the scalar
@@ -501,6 +500,36 @@ The [emission test](../../tests/graphics_plan.rs) separately checks that
 the selector multiplication occurs once and that the division stays in
 the fallback. Its denominator would vanish at a covered sample where the
 other arm is selected. Driver execution cost remains unmeasured.
+
+### Folding proven choices
+
+WebGL2 builds and inspections default to `--graphics-opt on`. Use
+`--graphics-opt off` to reproduce the conservative G4 lowering. This
+switch controls Briev's optional graphics pass only. The driver can still
+optimise either shader. Logical inspection remains target independent.
+
+```sh
+for mode in off on; do
+  target/release/brievc explain graphics tests/fixtures/graphics/fold.abv --entry shade --vertex clip,coordinate --target webgl2 --graphics-opt "$mode"
+done
+```
+
+The [fixture](../../tests/fixtures/graphics/fold.abv) has a pixel-dependent
+choice and two calls to the same helper with different known flags.
+The planner validates both arms and the original live WebGL interface
+before specialising. It propagates Boolean literals through selected
+joins, compares known Booleans and directly compares finite Float32
+literals that are normal or zero. It declines subnormal operands, host
+arithmetic and unknown inputs. A known result retains its join ID and
+uses only the selected arm. The report names the original predicate ID
+for comparison with the reference plan, even when its evaluation disappears.
+
+A backwards walk retains shared producers, the original inputs and all
+previously live raster links, including clip dependencies. The emitted
+binding layout and stage assignments remain stable. Source maps describe
+the actual emitted lines. Unknown choices keep both regions. The browser
+test compares both versions against an independent image at two offsets.
+Fewer emitted branches alone establish no GPU speedup.
 
 ## Structured decisions
 

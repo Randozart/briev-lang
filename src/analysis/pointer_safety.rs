@@ -31,7 +31,9 @@ use crate::hir::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod function_values;
 pub(super) mod overlap;
+pub(crate) use function_values::elaborate;
 
 /// Full program check invoked by the typechecker after body checking.
 pub fn check(items: &[TopLevel]) -> Vec<TypeError> {
@@ -372,6 +374,9 @@ fn prepare_body(
         .any(|(_, ty)| matches!(ty, Type::Function(..)));
     let mut allocates = false;
     crate::ast::visit::walk_stmts(body, &mut |expr| match expr {
+        Expr::Identifier(name) if globals.contains_key(name) || declarations.has_name(name) => {
+            overlap = true
+        }
         Expr::AddrOf(_) => escape = true,
         Expr::Call(name, ..) if matches!(name.as_str(), "Malloc#" | "Calloc#") => allocates = true,
         Expr::Block(_) => overlap = true,
@@ -389,8 +394,15 @@ fn prepare_body(
     if !escape && !overlap && !allocates {
         return None;
     }
-    let callable = source.lower(ids);
-    let bindings = crate::hir::fact_layer::body_bindings(&callable);
+    let mut callable = source.lower(ids);
+    let mut bindings = crate::hir::fact_layer::body_bindings(&callable);
+    let aliases = function_values::Aliases::discover(&callable, &mut bindings, declarations);
+    if aliases
+        .rewrite(source, &mut callable, &bindings, declarations)
+        .is_some()
+    {
+        bindings = crate::hir::fact_layer::body_bindings(&callable);
+    }
     let sites = call_sites(ids, &callable, &bindings, declarations, globals);
     Some(PreparedBody {
         sites,

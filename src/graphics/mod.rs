@@ -35,9 +35,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>, plan::Profile), String> {
+struct Bindings<'a> {
+    entry: &'a str,
+    rates: BTreeMap<&'a str, Rate>,
+    profile: plan::Profile,
+    reference: bool,
+}
+
+fn bindings(options: &[String]) -> Result<Bindings<'_>, String> {
     let mut entry = None;
     let mut profile = None;
+    let mut reference = None;
     let mut rates = BTreeMap::new();
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
@@ -52,6 +60,14 @@ fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>, plan::Pro
                 profile = Some(plan::Profile::parse(value)?);
                 continue;
             }
+            "--graphics-opt" if reference.is_none() => {
+                reference = Some(match value.as_str() {
+                    "off" => true,
+                    "on" => false,
+                    _ => return Err("use --graphics-opt on or off".into()),
+                });
+                continue;
+            }
             "--vertex" => Rate::Vertex,
             "--instance" => Rate::Instance,
             "--draw" => Rate::Draw,
@@ -64,11 +80,15 @@ fn bindings(options: &[String]) -> Result<(&str, BTreeMap<&str, Rate>, plan::Pro
             Ok::<_, String>(())
         })?;
     }
-    Ok((
-        entry.ok_or("select a draw with --entry NAME")?,
+    if reference.is_some() && profile != Some(plan::Profile::WebGl2) {
+        return Err("--graphics-opt requires --target webgl2".into());
+    }
+    Ok(Bindings {
+        entry: entry.ok_or("select a draw with --entry NAME")?,
         rates,
-        profile.unwrap_or(plan::Profile::Logical),
-    ))
+        profile: profile.unwrap_or(plan::Profile::Logical),
+        reference: reference.unwrap_or(false),
+    })
 }
 
 fn explain(path: &Path, source: &str, options: &[String]) -> Result<String, String> {
@@ -81,9 +101,17 @@ fn lower<'a>(
     source: &str,
     options: &'a [String],
 ) -> Result<(&'a str, Plan, Value, plan::Profile), String> {
-    let (entry, rates, profile) = bindings(options)?;
+    let Bindings {
+        entry,
+        rates,
+        profile,
+        reference,
+    } = bindings(options)?;
     evaluate(path, source, entry, rates)
-        .map(|(plan, result)| (entry, plan, result, profile))
+        .map(|(mut plan, result)| {
+            plan.reference = reference;
+            (entry, plan, result, profile)
+        })
         .map_err(|e| format!("{} draw {entry}: {e}", profile.label()))
 }
 

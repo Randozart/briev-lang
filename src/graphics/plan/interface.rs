@@ -150,6 +150,7 @@ struct Link<'a> {
 #[derive(Default)]
 pub(super) struct Interface<'a> {
     pub(super) uses: Vec<Uses>,
+    pub(super) selected: std::collections::BTreeMap<usize, bool>,
     attributes: Vec<Attribute>,
     uniforms: Vec<(usize, Uses)>,
     links: Vec<Link<'a>>,

@@ -1299,6 +1299,13 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         self.join_versions(snapshot, changed, loop_join);
     }
 
+    fn bind_local(&mut self, name: &str, key: HirValueKey) {
+        if let Some(projection) = &mut self.body_projection {
+            projection.bound_names.insert(name.to_owned());
+        }
+        self.state.bind(name, key);
+    }
+
     fn bind_params(&mut self, callable: &HirCallable) {
         let contract_ranges = contract_param_intervals(callable);
         for (index, param) in callable.params.iter().enumerate() {
@@ -1306,7 +1313,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             if let Some(projection) = &mut self.body_projection {
                 projection.record_owner(key.clone(), &param.ty);
             }
-            self.state.bind(&param.name, key.clone());
+            self.bind_local(&param.name, key.clone());
             let generation = self.state.allocate_generation(&key);
             let version = ValueVersion {
                 value: key.clone(),
@@ -1434,6 +1441,17 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     }
 
     fn visit_stmt(&mut self, stmt: &HirStmt) {
+        if let Some(projection) = &mut self.body_projection {
+            projection.opaque |= matches!(
+                stmt.kind,
+                HirStmtKind::Other(_)
+                    | HirStmtKind::InlineDefn(_)
+                    | HirStmtKind::InlineAsm { .. }
+                    | HirStmtKind::Rollback(_)
+                    | HirStmtKind::FreeHint(_)
+                    | HirStmtKind::KeepHint(_)
+            );
+        }
         match &stmt.kind {
             HirStmtKind::Let {
                 name,
@@ -1563,7 +1581,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             };
             self.add_value_generation(key.clone(), bound, "hir.value.let.v1");
             let bound_name = names.get(binding).map(String::as_str).unwrap_or(name);
-            self.state.bind(bound_name, key);
+            self.bind_local(bound_name, key);
         }
     }
 
@@ -1684,7 +1702,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn visit_foreach_body(&mut self, statement: NodeId, item: &str, body: &[HirStmt]) {
         self.state.push_scope();
         let key = HirValueKey::ForeachItem { statement };
-        self.state.bind(item, key.clone());
+        self.bind_local(item, key.clone());
         let generation = self.state.allocate_generation(&key);
         let version = ValueVersion {
             value: key,
@@ -1722,7 +1740,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             binding: 0,
         };
         self.add_value_generation(key.clone(), info, producer);
-        self.state.bind(name, key);
+        self.bind_local(name, key);
     }
 
     fn visit_open_stmt(&mut self, instance: &HirExpr, value: &HirExpr) {
@@ -1759,7 +1777,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     pattern: pattern.id,
                     binding: 0,
                 };
-                self.state.bind(name, key.clone());
+                self.bind_local(name, key.clone());
                 let generation = self.state.allocate_generation(&key);
                 let version = ValueVersion {
                     value: key.clone(),
@@ -3306,6 +3324,8 @@ fn contains_local_borrow(stmt: &HirStmt) -> bool {
 
 #[derive(Default)]
 pub(crate) struct BodyBindings {
+    pub bound_names: BTreeSet<String>,
+    pub opaque: bool,
     pub uses: BTreeMap<NodeId, HirValueKey>,
     pub shadowed: BTreeMap<NodeId, Option<HirValueKey>>,
     pub functions: BTreeMap<HirValueKey, Vec<crate::ast::Type>>,
@@ -3370,6 +3390,15 @@ pub(crate) fn body_bindings(callable: &HirCallable) -> BodyBindings {
         .body_projection
         .take()
         .expect("pre-guard binding projection");
+    super::walk::walk_body(&callable.body.statements, &mut |expr| {
+        bindings.opaque |= matches!(
+            expr.kind,
+            HirExprKind::Lambda { .. }
+                | HirExprKind::Other(_)
+                | HirExprKind::PluginIntercept { .. }
+                | HirExprKind::Exists(_)
+        );
+    });
     bindings.uses = scratch
         .value_versions
         .expression_uses

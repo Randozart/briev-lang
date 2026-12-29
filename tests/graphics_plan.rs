@@ -923,3 +923,97 @@ fn edge_selector_is_evaluated_once_and_partial_division_stays_in_fallback() {
     assert_eq!(divisions, [vec![false]], "{fragment}");
     assert!(arms.is_empty());
 }
+
+const FOLD: &str = include_str!("fixtures/graphics/fold.abv");
+const FOLD_ARGS: &str = "--entry shade --vertex clip,coordinate";
+
+#[test]
+fn known_choices_prune_only_dead_work_and_keep_the_draw_interface() {
+    let out = tempfile::tempdir().unwrap();
+    let compile = |mode: &str| build(out.path(), FOLD, &format!("{FOLD_ARGS} {mode}")).unwrap();
+    let [v, f, meta] = compile("--graphics-opt on");
+    let [rv, rf, reference] = compile("--graphics-opt off");
+    assert_eq!(v, rv);
+    assert_eq!(f.matches("if (").count(), 1, "{f}");
+    assert!(rf.matches("if (").count() > 1 && rf.contains(" * "));
+    assert!(!f.contains(" * "));
+    assert!(f.contains(" + ") && f.contains(" / "));
+    let layout = |text: &str| {
+        let mut layout: serde_json::Value = serde_json::from_str(text).unwrap();
+        layout.as_object_mut().unwrap().remove("sourceMap");
+        layout
+    };
+    assert_eq!(layout(&meta), layout(&reference));
+    assert_eq!(build(out.path(), FOLD, FOLD_ARGS).unwrap(), [v, f, meta]);
+    let report = inspect(FOLD, &format!("{FOLD_ARGS} --target webgl2")).unwrap();
+    for reason in ["proven true", "proven false", "predicate not proven"] {
+        assert!(report.contains(reason), "{report}");
+    }
+}
+
+#[test]
+fn known_choices_cannot_hide_invalid_arms_or_profile_errors() {
+    for mode in ["on", "off"] {
+        let args = format!("{FOLD_ARGS} --graphics-opt {mode}");
+        for (arm, reason) in [
+            ("true", "choice results differ"),
+            ("Dfdx#(x)", "intrinsic Dfdx#"),
+            ("match 0 { 0 => x, _ => x, }", "integer width"),
+        ] {
+            let source = FOLD.replace("x * x", arm);
+            rejects(&source, &format!("{args} --target webgl2"), reason);
+            let dir = tempfile::tempdir().unwrap();
+            let error = build(dir.path(), &source, &args).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert!(!dir.path().join("fixture.frag.glsl").exists());
+        }
+    }
+}
+
+#[test]
+fn folding_preserves_clip_and_shared_producers_even_if_reader_is_dead() {
+    let source = FOLD.split("    let active").next().unwrap().to_owned()
+        + "    let shared = x * x; when false { term shared + x; }; term shared; };";
+    let out = tempfile::tempdir().unwrap();
+    let [_, f, _] = build(out.path(), &source, FOLD_ARGS).unwrap();
+    assert_eq!(f.matches(" * ").count(), 1);
+    assert!(!f.contains(" + "));
+    let constant = source.replace("term shared;", "term 0.5;");
+    let [v, f, _] = build(out.path(), &constant, FOLD_ARGS).unwrap();
+    assert!(v.contains("gl_Position"));
+    assert!(!f.contains(" * "));
+    rejects(
+        FOLD,
+        &format!("{FOLD_ARGS} --graphics-opt off"),
+        "requires --target",
+    );
+    rejects(
+        FOLD,
+        &format!("{FOLD_ARGS} --target webgl2 --graphics-opt maybe"),
+        "on or off",
+    );
+}
+
+#[test]
+fn known_vertex_choice_and_nested_shared_inputs_survive_specialisation() {
+    let source = FOLD.split("    let x = raster").next().unwrap().to_owned()
+        + "    let x = select(coordinate, true); term raster(clip, x); };";
+    let out = tempfile::tempdir().unwrap();
+    let [v, _, _] = build(out.path(), &source, FOLD_ARGS).unwrap();
+    assert!(
+        v.contains(" + ") && !v.contains("if (") && !v.contains(" * "),
+        "{v}"
+    );
+    let alias = source.replace(
+        "select(coordinate, true)",
+        "match false { true => coordinate, false => coordinate, }",
+    );
+    let report = inspect(&alias, &format!("{FOLD_ARGS} --target webgl2")).unwrap();
+    assert!(report.contains("proven false"), "{report}");
+    let unknown = source.replace(
+        "select(coordinate, true)",
+        "select(coordinate, coordinate > 0.0)",
+    );
+    let [v, _, _] = build(out.path(), &unknown, FOLD_ARGS).unwrap();
+    assert_eq!(v.matches("if (").count(), 1);
+}

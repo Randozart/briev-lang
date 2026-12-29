@@ -202,6 +202,16 @@ impl Regions<'_> {
         for id in siblings.into_iter().rev() {
             let step = &self.plan.steps[id];
             let pad = &self.indent;
+            if let Some(&taken) = interface.selected.get(&id) {
+                let selected = step.arm(taken);
+                let Kind::Choice { start, .. } = step.kind else {
+                    return Err("invalid folded choice".into());
+                };
+                self.emit(interface, vertex, fragment, start..id)?;
+                let code = format!("{pad}{} v{id} = v{selected};", ty(step.value.shape)?);
+                interface.declare(id, code, vertex, fragment);
+                continue;
+            }
             let mut line = |text| interface.declare(id, text, vertex, fragment);
             match step.kind {
                 Kind::Input(_) | Kind::Raster(_) => (),

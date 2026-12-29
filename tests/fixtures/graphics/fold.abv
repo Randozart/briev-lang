@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Vector } from "std/types/tensor.bv";
+import { raster } from "std/graphics.bv";
+
+defn select(x: Float, enabled: Bool) -> Float {
+    when enabled {
+        when 2.0 < 1.0 { term x * x; };
+        term x + 0.25;
+    };
+    term x / 2.0;
+};
+
+defn shade(clip: Vector<Float32, 4>, coordinate: Float) {
+    let x = raster(clip, coordinate);
+    let active = match false { true => false, false => true, };
+    term match x > 0.0 {
+        true => select(x, active),
+        false => select(x, false),
+    };
+};
