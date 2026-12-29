@@ -1,3 +1,14 @@
+## 2026-12-29 — Mutable overlap disappeared after shadowing or rebinding
+
+A guarded declaration changed which array an outer pointer appeared to
+reference. Both direct writes and calls writing two arguments could escape
+diagnosis. Joining a conditional reassignment into a single unknown root
+also hid conflicts with either possible array. A match binding lost its
+scrutinee's origin. The [overlap checker](src/analysis/pointer_safety/overlap.rs)
+now uses the escape checker's declaration keys and retains possible roots.
+[Tests](tests/pointer_slice_mutation.rs) check rejection and acceptance as
+well as the interpreter and both native emission modes.
+
 ## 2026-12-29 — Pointer escapes followed names and expired shadows
 
 A guard-local pointer `let r = q` made an outer integer `r` look address-derived,

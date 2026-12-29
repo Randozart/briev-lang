@@ -10,7 +10,7 @@ use super::{
     call_may_carry_pointer, dangling_return_error, dangling_state_error, escaped_param_error,
     is_pointer_type, Taint,
 };
-use crate::ast::{Expr, Statement, Type};
+use crate::ast::Type;
 use crate::errors::TypeError;
 use crate::hir::expr::{HirExpr, HirExprKind as E};
 use crate::hir::ids::NodeId;
@@ -21,21 +21,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(super) fn check(
     params: &[(String, Type)],
-    body: &[Statement],
+    body: &[HirStmt],
+    uses: &BTreeMap<NodeId, Key>,
     carriers: &HashMap<String, bool>,
 ) -> Vec<TypeError> {
-    // The only seeds are local address expressions and incoming pointers.
-    // Avoid lowering bodies with neither. Add any new origin producer here.
-    let mut active = params.iter().any(|(_, ty)| is_pointer_type(ty));
-    if !active {
-        crate::ast::visit::walk_stmts(body, &mut |expr| active |= matches!(expr, Expr::AddrOf(_)));
-    }
-    if !active {
-        return Vec::new();
-    }
-    let body = crate::hir::lower_body_statements(body);
-    let uses = fact_layer::body_bindings(params, &body);
-    let pointer_bindings = pointer_bindings(params, &body, &uses);
+    let pointer_bindings = pointer_bindings(params, body, uses);
     let mut origins = Origins {
         uses,
         pointer_bindings,
@@ -57,17 +47,17 @@ pub(super) fn check(
     }
     loop {
         origins.changed = false;
-        origins.propagate(&body);
-        walk::walk_body(&body, &mut |expr| origins.expression_bindings(expr));
+        origins.propagate(body);
+        walk::walk_body(body, &mut |expr| origins.expression_bindings(expr));
         if !origins.changed {
             break;
         }
     }
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
-    let closed = std::cell::LazyCell::new(|| fact_layer::closed_scalar_borrows(params, &body));
-    origins.diagnose(&body, Some(&|| *closed), &mut seen, &mut errors);
-    walk::walk_body(&body, &mut |expr| {
+    let closed = std::cell::LazyCell::new(|| fact_layer::closed_scalar_borrows(params, body));
+    origins.diagnose(body, Some(&|| *closed), &mut seen, &mut errors);
+    walk::walk_body(body, &mut |expr| {
         if let E::Block(block) = &expr.kind {
             origins.diagnose(block, None, &mut seen, &mut errors);
         }
@@ -76,7 +66,7 @@ pub(super) fn check(
 }
 
 struct Origins<'a> {
-    uses: BTreeMap<NodeId, Key>,
+    uses: &'a BTreeMap<NodeId, Key>,
     /// Declarations whose value is a pointer or slice. An index/field through
     /// one addresses its pointee; every other root addresses the binding's own
     /// storage. Unknown binding shapes keep the conservative local origin.
@@ -441,7 +431,7 @@ impl Origins<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::TopLevel;
+    use crate::ast::{Statement, TopLevel};
 
     fn parse_body(src: &str) -> (Vec<(String, Type)>, Vec<Statement>) {
         let tokens = crate::lexer::tokenize(src).expect("tokenize");

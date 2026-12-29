@@ -958,3 +958,161 @@ defn bad() -> Ptr<const Int> {
         "{message}"
     );
 }
+#[test]
+fn expired_guarded_shadow_does_not_poison_later_alias_overlap() {
+    // False negative: the shadow makes overlapping outer aliases look disjoint.
+    let missed = r#"
+let arr: Float[4];
+defn bad(flag: Int) {
+    let p: Ptr<Float> = &arr[0];
+    let q: Ptr<Float> = &arr[0];
+    when flag > 0 { let p: Ptr<Float> = &arr[1]; }
+    p[0] = 1.0;
+    q[0] = 2.0;
+};
+"#;
+    let message = type_error(missed);
+    assert!(message.contains("overlap"), "{message}");
+
+    // False positive: the shadow makes disjoint outer aliases look overlapping.
+    let invented = r#"
+let arr: Float[4];
+defn good(flag: Int) {
+    let p: Ptr<Float> = &arr[0];
+    let q: Ptr<Float> = &arr[1];
+    when flag > 0 { let p: Ptr<Float> = &arr[1]; }
+    p[0] = 1.0;
+    q[0] = 2.0;
+};
+"#;
+    parse_and_check("expired_guard_alias_fp.bv", invented)
+        .expect("guarded shadow expires before the later alias writes");
+}
+
+#[test]
+fn expired_guarded_shadow_does_not_poison_later_call_overlap() {
+    // False negative: the outer aliases reach the callee as overlapping pointers.
+    let missed = r#"
+let arr: Float[4];
+let other: Float[4];
+defn fill(p: Ptr<Float>, q: Ptr<Float>) {
+    p[0] = 1.0;
+    q[0] = 2.0;
+};
+defn bad(flag: Int) {
+    let p: Ptr<Float> = &arr[0];
+    let q: Ptr<Float> = &arr[0];
+    when flag > 0 { let p: Ptr<Float> = &other[0]; }
+    fill(p, q);
+};
+"#;
+    let message = type_error(missed);
+    assert!(message.contains("multiple mutable pointers"), "{message}");
+
+    // False positive: the callee actually receives pointers into distinct roots.
+    let invented = r#"
+let arr: Float[4];
+let other: Float[4];
+defn fill(p: Ptr<Float>, q: Ptr<Float>) {
+    p[0] = 1.0;
+    q[0] = 2.0;
+};
+defn good(flag: Int) {
+    let p: Ptr<Float> = &arr[0];
+    let q: Ptr<Float> = &other[0];
+    when flag > 0 { let p: Ptr<Float> = &other[0]; }
+    fill(p, q);
+};
+"#;
+    parse_and_check("expired_guard_call_fp.bv", invented)
+        .expect("guarded shadow expires before the later call");
+}
+
+#[test]
+fn conditional_rebinding_retains_each_possible_root() {
+    for use_site in ["p[0] = 1; q[0] = 2;", "fill(p, q);"] {
+        for root in ["a", "b"] {
+            let source = format!(
+                "defn fill(x: Ptr<Int>, y: Ptr<Int>) {{ x[0] = 1; y[0] = 2; }}
+                defn probe(c: Int) {{
+                    let a: Int[2]; let b: Int[2];
+                    let p: Ptr<Int> = &a[0];
+                    when c > 0 {{ p = &b[0]; }}
+                    let q: Ptr<Int> = &{root}[0];
+                    {use_site}
+                }}"
+            );
+            let message = type_error(&source);
+            assert!(message.contains("overlap"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn guarded_pointer_writes_agree_with_interpreter_and_both_emitters() {
+    use briev_compiler::interpreter::Value;
+    let source = r#"
+defn probe(n: Int) -> Int {
+    let a: Int[2] = [0, 0];
+    let p: Ptr<Int> = &a[0];
+    let q: Ptr<Int> = &a[1];
+    when n > 0 { let p: Ptr<Int> = &a[1]; }
+    p[0] = 3; q[0] = 7;
+    term a[0] * 10 + a[1];
+}"#;
+    let (items, _) = parse_and_check("shadow_writes.bv", source).expect("distinct elements");
+    let mut interpreter = Interpreter::new();
+    interpreter.load_program(&items);
+    for input in [0, 1] {
+        let result = interpreter
+            .call_function("probe", &[Value::int(input)])
+            .unwrap();
+        assert_eq!(result.as_i64(), Some(37));
+    }
+    let run = format!("{source}\nnode start [beginprogram][true] {{ Print#(probe(0)); Print#(\" \"); Print#(probe(1)); endprogram; }}");
+    for mode in ["0", "1"] {
+        assert_eq!(
+            build_native_output(&run, "shadow_writes", Some(mode)),
+            "37 37"
+        );
+    }
+}
+
+#[test]
+fn match_and_block_aliases_retain_the_selected_root() {
+    for branch in [
+        "match p { r => { fill(r, p); } };",
+        "let q: Ptr<Int> = match n { 0 => p, _ => &b[0] }; fill(q, p);",
+        "match n { 0 => { let q = p; q[0] = 4; }, _ => {} }; p[0] = 2;",
+    ] {
+        let source = format!(
+            "defn fill(x: Ptr<Int>, y: Ptr<Int>) {{ x[0] = 1; y[0] = 2; }}
+            defn probe(n: Int) {{
+                let a: Int[2]; let b: Int[2];
+                let p: Ptr<Int> = &a[0];
+                {branch}
+            }}"
+        );
+        let message = type_error(&source);
+        assert!(message.contains("overlap"), "{message}");
+    }
+}
+
+#[test]
+fn forwarding_and_address_roundtrips_preserve_possible_overlap() {
+    for bindings in [
+        "let q: Ptr<Int> = forward(p);",
+        "let i: Int = p as Int; let j: Int = i; let q: Ptr<Int> = j as Ptr<Int>;",
+    ] {
+        let source = format!(
+            "defn forward(t: Ptr<Int>) -> Ptr<Int> {{ term t; }}
+            defn probe() {{
+                let a: Int[2]; let p: Ptr<Int> = &a[0];
+                {bindings}
+                p[0] = 1; q[0] = 2;
+            }}"
+        );
+        let message = type_error(&source);
+        assert!(message.contains("overlap"), "{message}");
+    }
+}

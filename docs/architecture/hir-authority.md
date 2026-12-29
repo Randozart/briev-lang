@@ -135,8 +135,20 @@ Address-of a pointer or slice root follows the pointee, while address-of a
 value root retains the binding's storage origin; unknown shapes keep both
 possibilities rather than weakening an escape diagnostic.
 
-Alias-overlap and call-overlap checks still use conservative name-based
-records. Closures and lambdas are not independently checked by this
+The [mutable overlap checker](../../src/analysis/pointer_safety/overlap.rs)
+borrows the same body and use map. It keys local storage and pointer copies by
+declaration, heap sites by expression identity and top-level storage by name.
+Conditional rebindings add possible roots. Different offsets for one root
+widen to an unknown offset, so a cycle cannot enumerate an unbounded range.
+Two direct writes can use distinct, checked constant element offsets as
+evidence. Calls still compare entire roots for parameters marked written by
+the resource summary. That summary does not establish a write extent.
+The union can overstate overlap across exclusive paths. An unresolved pointer may overlap any known root. Casts
+discard element offset evidence while direct integer copies of cast addresses
+retain their possible origins. This pass supplies diagnostics only.
+See the [overlap experiment](../plans/2026-12-29-093813-hir-alias-overlap.md).
+
+Closures and lambdas are not independently checked by this
 pre-guard pass, and version-sensitive effects remain with the shared fact
 layer. Loading an integer through a copy can return the contents safely.
 Returning the address, casting it to an integer, or loading another pointer
