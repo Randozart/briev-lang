@@ -9,6 +9,18 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 const GUARDED_TERM_FIXTURE: &str = r#"let blocked: Bool = false;
 let count: Int = 0;
+let increment: Int = 2;
+let initial: Int = 0;
+txn remember(value: Int) [true][initial == value] { initial = value; term; };
+let fraction: Float = 2.5;
+let caption: String = "Entrée";
+let status: String = "Waiting";
+txn describe(label: String, on: Bool, n: Float) [on && n > 2.0 && n < 4.0][status == label] {
+    status = label;
+    term;
+};
+txn bump [true][increment >= 2] { increment += 1; term; };
+txn apply(value: Int) [true][count == value] { count = value; term; };
 
 txn add [true][count >= 0] {
     when blocked { term; };
@@ -25,10 +37,17 @@ txn reset [blocked][true] {
 };
 
 <view>
+<div id="startup" b-window:load="remember(increment)" b-text="initial"></div>
 <button b-on:click="add">Add</button>
 <button b-on:click="toggle">Toggle</button>
 <button b-on:click="reset">Reset</button>
-<output b-text="count"></output>
+<button b-trigger:click="apply(increment)">Read</button>
+<button b-on:click="bump">Bump</button>
+<button b-on:click="apply(el.disabled ? 0 : Math.max(4, 5))">Expression</button>
+<button b-on:click="describe(caption, blocked, fraction)">Field</button>
+<button b-on:click="describe('Æ, B: C', true, Math.max(2, 3))">Literal</button>
+<span b-text="status"></span>
+<output b-window:sample="apply(increment)" b-text="count"></output>
 </view>
 "#;
 

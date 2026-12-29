@@ -1411,72 +1411,6 @@ impl ViewCompiler {
         }
     }
 
-    fn extract_trigger_value(&self, attr: &str) -> Option<(String, Vec<(String, String)>)> {
-        let after_colon = attr
-            .strip_prefix("b-trigger:")
-            .or_else(|| attr.strip_prefix("b-on:"))
-            .or_else(|| attr.strip_prefix("b-window:"))?;
-        let after_event = after_colon.find('=')?;
-        let value_part = &after_colon[after_event + 1..];
-
-        let value = value_part.trim();
-
-        let extracted = if value.starts_with('"') {
-            let end = value[1..].find('"')?;
-            value[1..end + 1].to_string()
-        } else if value.starts_with('\'') {
-            let end = value[1..].find('\'')?;
-            value[1..end + 1].to_string()
-        } else if value.contains('(') {
-            // Function call: extract up to the matching closing paren
-            let open_pos = value.find('(')?;
-            let rest = &value[open_pos..];
-            let close_pos = if let Some(p) = find_closing_paren(rest) {
-                open_pos + p + 1
-            } else {
-                open_pos + rest.len()
-            };
-            value[..close_pos].to_string()
-        } else {
-            let end = value
-                .find(|c: char| c.is_whitespace() || c == '>')
-                .unwrap_or(value.len());
-            value[..end].to_string()
-        };
-
-        let mut params = Vec::new();
-
-        if let Some(paren_start) = extracted.find('(') {
-            let func_name = extracted[..paren_start].to_string();
-            let inner = &extracted[paren_start + 1..];
-            let inner_trimmed = inner.trim_end_matches(')');
-
-            if !inner_trimmed.is_empty() {
-                if inner_trimmed.contains(':') {
-                    for pair in inner_trimmed.split(',') {
-                        let pair = pair.trim();
-                        if let Some(colon_pos) = pair.find(':') {
-                            let param_name = pair[..colon_pos].trim().to_string();
-                            let raw_value = pair[colon_pos + 1..].trim().to_string();
-                            let param_value = strip_surrounding_quotes(&raw_value);
-                            params.push((param_name, param_value));
-                        }
-                    }
-                } else {
-                    for (i, param) in inner_trimmed.split(',').enumerate() {
-                        let raw_value = param.trim().to_string();
-                        let param_value = strip_surrounding_quotes(&raw_value);
-                        params.push((format!("_{}", i), param_value));
-                    }
-                }
-            }
-
-            Some((func_name, params))
-        } else {
-            Some((extracted, params))
-        }
-    }
-
     /// 2026-08-09 (Phase 14, SPEC 21.4): validate a tag's directives.
     /// - `b-if` is INVALID (structural conditionals use `b-when`).
     /// - `b-each:name` requires a stable `b-key` when children may be
@@ -1623,7 +1557,7 @@ impl ViewCompiler {
         prefix: &str,
     ) -> Option<(String, Vec<(String, String)>)> {
         let name = attribute.split('=').next()?;
-        let start = tag.to_lowercase().find(name)?;
+        let start = tag.to_ascii_lowercase().find(name)?;
         self.extract_trigger_value_from_tag(&tag[start..], prefix)
     }
 
@@ -1632,59 +1566,23 @@ impl ViewCompiler {
         tag: &str,
         prefix: &str,
     ) -> Option<(String, Vec<(String, String)>)> {
-        let tag_lower = tag.to_lowercase();
-        let prefix_lower = prefix.to_lowercase();
-
-        // Find the attribute start
-        let attr_start = tag_lower.find(prefix_lower.as_str())? + prefix_lower.len();
-        let after_prefix = &tag[attr_start..];
-
-        // Extract event (e.g., "click" from "b-trigger:click")
-        let mut event_end = 0;
-        for (i, c) in after_prefix.chars().enumerate() {
-            if c == '=' || c.is_whitespace() {
-                event_end = i;
-                break;
-            }
-        }
-        let event = if event_end > 0 {
-            after_prefix[..event_end].to_string()
-        } else {
-            "click".to_string()
+        // ASCII folding preserves byte offsets even alongside non-ASCII text.
+        let start = tag.to_ascii_lowercase().find(prefix)? + prefix.len();
+        let (_, tail) = tag[start..].split_once('=')?;
+        let raw = tail.trim_start();
+        let value = match raw.chars().next()? {
+            // Search after the opening quote. Reject an unterminated attribute
+            // instead of slicing one byte past the end of the tag.
+            quote @ ('"' | '\'') => raw[1..].split_once(quote)?.0,
+            _ => raw.split(|c: char| c.is_whitespace() || c == '>').next()?,
         };
-
-        // Find the equals sign after event
-        let eq_pos = after_prefix.find('=')?;
-        let value_start = eq_pos + 1;
-        let value_raw = &after_prefix[value_start..];
-
-        // Extract the full quoted value
-        let value = if value_raw.trim_start().starts_with('"')
-            || value_raw.trim_start().starts_with('\'')
-        {
-            let rest = value_raw.trim_start();
-            let quote_char = if rest.starts_with('"') { '"' } else { '\'' };
-            // 2026-08-11: find_closing_quote expects the string to BEGIN with
-            // the opening quote. The previous code passed the tail AFTER the
-            // opening quote, so the first (and only) quote it saw was the
-            // closing one — mistaken for an opening quote → None → the
-            // unwrap_or(len) slice ran out of bounds (panic). Pass `rest`
-            // (which includes the opening quote) and slice to the closing
-            // quote inclusive.
-            match find_closing_quote(rest, quote_char) {
-                Some(end_quote) => rest[..end_quote + 1].to_string(),
-                None => rest.to_string(),
-            }
-        } else {
-            let end = value_raw
-                .find(|c: char| c.is_whitespace() || c == '>')
-                .unwrap_or(value_raw.len());
-            value_raw[..end].trim().to_string()
+        let Some((name, args)) = value.split_once('(') else {
+            return Some((value.to_owned(), Vec::new()));
         };
-
-        // Now parse the extracted value using the existing logic
-        let attr_for_parsing = format!("{}:{}={}", prefix.trim_end_matches(':'), event, value);
-        self.extract_trigger_value(&attr_for_parsing)
+        Some((
+            name.trim().to_owned(),
+            trigger_arguments(args.strip_suffix(')')?),
+        ))
     }
 
     fn extract_attr_value(&self, tag: &str, attr_name: &str) -> Option<String> {
@@ -1996,58 +1894,6 @@ impl Default for ViewCompiler {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn find_closing_paren(s: &str) -> Option<usize> {
-    let mut depth = 0;
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
-    for (i, c) in s.chars().enumerate() {
-        if !in_double_quote && c == '\'' && !in_single_quote {
-            in_single_quote = true;
-        } else if !in_double_quote && c == '\'' && in_single_quote {
-            in_single_quote = false;
-        } else if !in_single_quote && c == '"' && !in_double_quote {
-            in_double_quote = true;
-        } else if !in_single_quote && c == '"' && in_double_quote {
-            in_double_quote = false;
-        } else if !in_single_quote && !in_double_quote {
-            if c == '(' {
-                depth += 1;
-            } else if c == ')' {
-                if depth == 0 {
-                    return Some(i);
-                }
-                depth -= 1;
-            }
-        }
-        // ignore ( and ) inside strings
-    }
-    None
-}
-
-fn find_closing_quote(s: &str, quote_char: char) -> Option<usize> {
-    let chars: Vec<char> = s.chars().collect();
-    let mut first_quote_pos = None;
-    for (i, c) in chars.iter().enumerate() {
-        if *c == quote_char {
-            if first_quote_pos.is_none() {
-                first_quote_pos = Some(i);
-            } else {
-                // This is a candidate closing quote
-                if let Some(next_char) = chars.get(i + 1).copied() {
-                    if next_char.is_whitespace() || next_char == '>' || next_char == '/' {
-                        // This quote terminates the attribute value
-                        return Some(i);
-                    }
-                    // Not a terminator, continue looking for the next quote
-                } else {
-                    return Some(i);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// A bounded, pure visibility condition accepted by `b-show`/`b-hide`.
@@ -2494,15 +2340,61 @@ pub fn verify_srbv(bindings: &[Binding], program: &[ast::TopLevel]) -> Vec<Strin
     errors
 }
 
-fn strip_surrounding_quotes(s: &str) -> String {
-    let trimmed = s.trim();
-    if (trimmed.starts_with('\'') && trimmed.ends_with('\''))
-        || (trimmed.starts_with('"') && trimmed.ends_with('"'))
-    {
-        trimmed[1..trimmed.len() - 1].to_string()
-    } else {
-        trimmed.to_string()
+/// Keep nested browser calls and quoted literals intact. Only an identifier
+/// immediately before a top-level colon denotes a named argument.
+fn trigger_arguments(inner: &str) -> Vec<(String, String)> {
+    if inner.trim().is_empty() {
+        return Vec::new();
     }
+    let mut args = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escape = false;
+    for (i, ch) in inner.char_indices() {
+        if let Some(delimiter) = quote {
+            if ch == delimiter && !escape {
+                quote = None;
+            }
+            escape = ch == '\\' && !escape;
+            continue;
+        }
+        match ch {
+            '\'' | '"' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                args.push(trigger_argument(&inner[start..i], args.len()));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    args.push(trigger_argument(&inner[start..], args.len()));
+    args
+}
+
+fn trigger_argument(raw: &str, position: usize) -> (String, String) {
+    if let Some((key, value)) = raw.split_once(':')
+        && view_identifier(key.trim())
+        && !key.contains('.')
+    {
+        return (key.trim().to_owned(), value.trim().to_owned());
+    }
+    (format!("_{position}"), raw.trim().to_owned())
+}
+
+/// Browser event locals and compound host expressions retain their meaning.
+pub(crate) fn trigger_signal(value: &str) -> Option<&str> {
+    let v = value.trim();
+    (view_identifier(v)
+        && !v.contains('.')
+        && !view_literal(v)
+        && !matches!(
+            v,
+            "el" | "event" | "window" | "document" | "this" | "null" | "undefined"
+        ))
+    .then_some(v)
 }
 
 #[cfg(test)]

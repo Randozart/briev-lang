@@ -713,12 +713,59 @@ fn seed_live_fields(
     for node in nodes {
         collect_identifiers(&node.precondition, &mut live);
         seed_observable_call_operands(&node.body, &mut live);
+        seed_control_reads(&node.body, &mut live);
     }
     live
 }
 
+/// A control decision can suppress an observable effect even when the
+/// effect has no arguments. Seed before propagating through local aliases.
+fn seed_control_reads(body: &[HirStmt], live: &mut HashSet<String>) {
+    for stmt in body {
+        match &stmt.kind {
+            HirStmtKind::Guarded(test, nested)
+            | HirStmtKind::Foreach {
+                list: test,
+                body: nested,
+                ..
+            } => {
+                collect_identifiers(test, live);
+                seed_control_reads(nested, live);
+            }
+            HirStmtKind::Match { expr, arms } => {
+                collect_identifiers(expr, live);
+                arms.iter()
+                    .for_each(|arm| seed_control_reads(&arm.body, live));
+            }
+            HirStmtKind::Check(test)
+            | HirStmtKind::Gate(test)
+            | HirStmtKind::Wait(test)
+            | HirStmtKind::EndProgram(Some(test))
+            | HirStmtKind::Rollback(Some(test))
+            | HirStmtKind::Term(Some(test)) => collect_identifiers(test, live),
+            HirStmtKind::Block(nested)
+            | HirStmtKind::SyncBlock(nested)
+            | HirStmtKind::Defer(nested)
+            | HirStmtKind::Mutex(nested) => seed_control_reads(nested, live),
+            _ => {}
+        }
+    }
+}
+
 fn seed_observable_call_operands(stmts: &[HirStmt], live: &mut HashSet<String>) {
     super::expr_walk::walk_stmts(stmts, &mut |expr| match &expr.kind {
+        HirExprKind::Match {
+            scrutinee: subject,
+            arms,
+        } => {
+            collect_identifiers(subject, live);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_identifiers(guard, live);
+                }
+            }
+        }
+        HirExprKind::Block(body) => seed_control_reads(body, live),
         HirExprKind::Call { args, .. } | HirExprKind::Spawn { args, .. } => {
             for arg in args {
                 collect_identifiers(arg, live);
