@@ -7678,36 +7678,51 @@ pub(crate) fn check_before_guard_lowering(
     isr_mechanism: Option<&str>,
     surface_electronics: bool,
 ) -> Result<CheckedGuards, Vec<TypeError>> {
-    PROVEN_GUARDS.with(|set| set.borrow_mut().clear());
-    crate::proof_engine::ledger::clear();
-    // 2026-08-22 (Phase 5, SPEC §8.5): the parser's relationship list is
-    // SYNTACTIC — a bare name becomes the refinement parent whether or not
-    // it names a trait. Here, with the trait registry known, reclassify:
-    // a parent naming a declared trait is an explicit ASSERTION (traits have
-    // no layout/state to refine), and duplicates collapse.
-    {
-        let trait_names: std::collections::HashSet<String> = items
-            .iter()
-            .filter_map(|i| match i {
-                TopLevel::Trait(t) => Some(t.name.clone()),
-                _ => None,
-            })
-            .collect();
-        for item in items.iter_mut() {
-            if let TopLevel::TypeDef(td) = item {
-                let mut asserted = td.traits.clone();
-                if let Some(crate::ast::Expr::Identifier(pname)) = td.parent.as_deref() {
-                    if trait_names.contains(pname) {
-                        asserted.push(pname.clone());
-                        td.parent = None;
-                    }
-                }
-                let mut seen = std::collections::HashSet::new();
-                asserted.retain(|t| seen.insert(t.clone()));
-                td.traits = asserted;
-            }
+    loop {
+        if let Some(checked) = check_revision(items, universe, isr_mechanism, surface_electronics)?
+        {
+            return Ok(checked);
         }
     }
+}
+
+// 2026-08-22 (Phase 5, SPEC §8.5): the parser provisionally treats bare
+// relationships as refinement parents. Once traits are known, move those
+// names to explicit assertions and collapse duplicates on every revision.
+fn classify_trait_parents(items: &mut [TopLevel]) {
+    let traits: std::collections::HashSet<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            TopLevel::Trait(t) => Some(t.name.clone()),
+            _ => None,
+        })
+        .collect();
+    for item in items {
+        let TopLevel::TypeDef(td) = item else {
+            continue;
+        };
+        if let Some(Expr::Identifier(name)) = td.parent.as_deref()
+            && traits.contains(name)
+        {
+            td.traits.push(name.clone());
+            td.parent = None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        td.traits.retain(|name| seen.insert(name.clone()));
+    }
+}
+
+// 2026-12-29: each retry removes at least one proven alias declaration.
+// Drop the previous revision's evidence before checking the direct calls.
+fn check_revision(
+    items: &mut [TopLevel],
+    universe: &TypeUniverse,
+    isr_mechanism: Option<&str>,
+    surface_electronics: bool,
+) -> Result<Option<CheckedGuards>, Vec<TypeError>> {
+    PROVEN_GUARDS.with(|set| set.borrow_mut().clear());
+    crate::proof_engine::ledger::clear();
+    classify_trait_parents(items);
     // 2026-10-16 (term-semantics plan step 6): arrowless output inference —
     // a defn/txn with NO `-> T` whose body's first value `term <e>;` or
     // tail resolves to type T records T on the item, so every downstream
@@ -8848,6 +8863,12 @@ pub(crate) fn check_before_guard_lowering(
         }
     }
 
+    // 2026-12-29: consume call-only aliases only after their original
+    // signatures check. Rebuild evidence before using the rewritten body.
+    if errors.is_empty() && crate::analysis::pointer_safety::elaborate(items) {
+        return Ok(None);
+    }
+
     // 2026-12-18 (#274): pointer/slice lifetime and alias-exclusivity
     // obligations. Kept as a focused post-body pass so every callable's local
     // set and the interprocedural written-parameter summaries are available.
@@ -9011,7 +9032,7 @@ pub(crate) fn check_before_guard_lowering(
         errors.extend(elaborate_ops(items, universe, &env));
     }
     if errors.is_empty() {
-        Ok(CheckedGuards(PROVEN_GUARDS.with(|set| set.take())))
+        Ok(Some(CheckedGuards(PROVEN_GUARDS.with(|set| set.take()))))
     } else {
         Err(errors)
     }

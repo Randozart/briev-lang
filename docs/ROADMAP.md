@@ -7,6 +7,12 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[H1 function values and reads](plans/2026-12-29-165215-hir-function-values.md).**
+HIR resolves call-only copies of a unique free definition in the outer
+body of a free callable. Both native routes consume the direct call.
+Lexical reads distinguish parameters from globals, and conditional
+pointer rebindings propagate all possible read roots to callers.
+
 **[H1 cell dispatch](plans/2026-12-29-161657-borrowed-member-dispatch.md).**
 Cell transactions and definitions now keep the checked receiver when
 pre-guard HIR computes pointer effects. Both accept safe aliases and
@@ -58,8 +64,8 @@ on either edge. No elapsed-time improvement has been established.
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
-Resolve dynamic call targets where identity is provable. Keep duplicate
-direct declarations conservative. Migrate remaining direct AST resource reads
+Extend target identity to nested and escaping values where provable. Keep duplicate
+direct declarations conservative. Migrate remaining opaque reads, AST writes
 and the region walker before granting finer disjointness. Keep pre-guard
 IDs local to their revision
 and share checked callables with other consumers only on an exact match.

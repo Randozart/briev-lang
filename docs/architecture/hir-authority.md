@@ -155,7 +155,18 @@ Cloned expressions cannot identify live source occurrences. Missing or
 conflicting evidence leaves structural analysis in charge. Never infer a
 scalar or fresh return from an unresolved receiver or a shadowed direct call.
 
-Function values have no edge to a same-named free declaration. Checked
+The [function value pass](../plans/2026-12-29-165215-hir-function-values.md) follows
+single-binding, unmodified lets in the outer statement list of a free
+definition or transaction. Each copy maps a lexical declaration key to a
+unique free, fixed-arity, non-generic definition. Calls match by binding.
+A conflicting local target name, reassignment, address use, other escape,
+opaque body or lossy round trip blocks substitution. The frontend projects
+direct calls and removes their call-only bindings before restarting the
+check with fresh evidence. Each restart removes at least one declaration.
+Typed callbacks and both native routes therefore see checked direct calls.
+Standalone resource analysis performs the same projection locally.
+
+Unresolved function values have no edge to a same-named free declaration. Checked
 signatures and lexical parameter or local signatures establish possible
 reads through pointers and slices, and writes through mutable ones. The
 standalone projection also follows local copies of callback parameters.
@@ -165,8 +176,11 @@ dynamic targets or prove which globals a callback may access.
 
 The [effect graph](../../src/analysis/resource_effects.rs) propagates global
 access and observable effects to a fixed point. Each edge maps formal
-reads and writes back through actual storage roots. The AST direct scan
-still contributes conservative effects. The HIR alias projection retains
+reads and writes back through actual storage roots. The preparation scan
+selects every body mentioning a global identifier. HIR excludes resolved
+locals from global reads and uses converged roots at indexing and
+dereference sites. Opaque bodies retain conservative AST read coverage.
+The AST still contributes writes, observability and scalar call edges. The HIR alias projection retains
 writes through shadowed parameters. Calls without pointer inputs can use
 the cheaper scalar edge scan. The name-only API unions declarations after
 convergence. The region walker refuses a complete proof for ambiguous names

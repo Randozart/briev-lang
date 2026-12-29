@@ -24,7 +24,7 @@
 //!   serialising the pair; a false negative would ship a race.
 //! - **Globals only.** `writes`/`reads` list top-level `let` names. Locals are
 //!   per-call and cannot be shared between workers, so they are not effects. A
-//!   local that shadows a global name is (conservatively) still counted.
+//!   resolved local read is excluded. Opaque bodies and writes retain the conservative scan.
 //! - **One definition of "observable".** The purity probe already owns that
 //!   notion (`analysis::purity::body_has_observable_effect`); this pass consumes
 //!   it rather than growing a second, drift-prone definition.
@@ -645,6 +645,7 @@ pub(crate) fn global_bindings(items: &[TopLevel]) -> Vec<(&str, Option<&Type>)> 
 
 /// The direct (non-transitive) part of one body's summary.
 fn direct_effects(
+    prepared: Option<&pointer_safety::PreparedBody>,
     body: &[crate::ast::Statement],
     globals: &HashSet<String>,
     user_names: &HashSet<String>,
@@ -653,10 +654,23 @@ fn direct_effects(
         .into_iter()
         .filter(|name| globals.contains(name))
         .collect();
-    let reads: BTreeSet<String> = collect_read_identifiers(body)
-        .into_iter()
-        .filter(|name| globals.contains(name))
-        .collect();
+    let mut reads = BTreeSet::new();
+    if let Some(body) = prepared.filter(|b| !b.bindings.opaque) {
+        crate::hir::walk::walk_body(&body.callable.body.statements, &mut |expr| {
+            if let crate::hir::expr::HirExprKind::Identifier(name) = &expr.kind
+                && globals.contains(name)
+                && !body.bindings.uses.contains_key(&expr.id)
+            {
+                reads.insert(name.clone());
+            }
+        });
+    } else if prepared.is_some() {
+        reads.extend(
+            collect_read_identifiers(body)
+                .into_iter()
+                .filter(|name| globals.contains(name)),
+        );
+    }
     ResourceEffects {
         writes,
         reads,
@@ -978,9 +992,16 @@ fn apply_direct_pointer_effects(
         }
         _ => {}
     });
-    // Pointer/slice reads feed the read side of the thread gate. Direct
-    // array indexing is already captured by collect_read_identifiers; only
-    // roots reachable through a pointer alias need adding here.
+}
+
+// 2026-12-29: prepared HIR bodies project reads from the alias
+// fixed point. Only opaque or unprepared bodies need the AST fallback.
+fn fallback_pointer_reads(
+    effects: &mut ResourceEffects,
+    body: &[Statement],
+    roots: &HashMap<String, PointerInfo>,
+    scope: &PointerScope<'_>,
+) {
     crate::ast::visit::walk_stmts(body, &mut |expr| match expr {
         Expr::Index(base, _) => {
             add_base_pointer_access(base, roots, scope, effects, false);
@@ -1106,9 +1127,12 @@ pub(super) fn declaration_effects(
     let mut effects = BTreeMap::new();
     let mut graph = Vec::new();
     for d in &declarations.entries {
-        let mut direct = direct_effects(d.body, &names, &users);
+        let mut direct = direct_effects(bodies.get(&d.id), d.body, &names, &users);
         let roots = collect_pointer_roots(d.body, d.params, &names, globals);
         apply_direct_pointer_effects(&mut direct, d.body, &roots, &scope);
+        if bodies.get(&d.id).is_none_or(|body| body.bindings.opaque) {
+            fallback_pointer_reads(&mut direct, d.body, &roots, &scope);
+        }
         direct.allocates = needs_arena.contains(d.name);
         let edges = match bodies.get(&d.id) {
             Some(body) => {

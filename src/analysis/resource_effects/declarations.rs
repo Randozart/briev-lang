@@ -20,6 +20,7 @@ pub(crate) enum Source<'a> {
 
 pub(crate) struct CallableInfo<'a> {
     pub id: DefId,
+    pub item_index: usize,
     pub name: &'a str,
     pub params: &'a [(String, Type)],
     pub body: &'a [Statement],
@@ -86,6 +87,7 @@ impl CallableInfo<'_> {
 #[derive(Default)]
 pub(crate) struct Declarations<'a> {
     pub entries: Vec<CallableInfo<'a>>,
+    occupied: std::collections::HashSet<&'a str>,
     names: HashMap<&'a str, Vec<DefId>>,
 }
 
@@ -99,8 +101,8 @@ pub(crate) struct Target {
 impl<'a> Declarations<'a> {
     pub fn new(items: &'a [TopLevel], ids: &mut IdSupply) -> Self {
         let mut result = Self::default();
-        for item in items {
-            result.collect(item, None, false, ids);
+        for (index, item) in items.iter().enumerate() {
+            result.collect(item, None, false, (index, ids));
         }
         result
     }
@@ -110,33 +112,57 @@ impl<'a> Declarations<'a> {
         item: &'a TopLevel,
         owner: Option<&'a str>,
         member: bool,
-        ids: &mut IdSupply,
+        origin: (usize, &mut IdSupply),
     ) {
+        let (index, ids) = origin;
         match item {
-            TopLevel::Definition(d) => self.push(Source::Definition(d), owner, member, ids),
-            TopLevel::Transaction(t) => self.push(Source::Transaction(t), owner, member, ids),
-            TopLevel::Export(e) => self.collect(&e.inner, owner, member, ids),
-            TopLevel::SyncGroup { item, .. } => self.collect(item, owner, member, ids),
+            TopLevel::Definition(d) => {
+                self.push(Source::Definition(d), owner, member, (index, ids))
+            }
+            TopLevel::Transaction(t) => {
+                self.push(Source::Transaction(t), owner, member, (index, ids))
+            }
+            TopLevel::Export(e) => self.collect(&e.inner, owner, member, (index, ids)),
+            TopLevel::SyncGroup { item, .. } => self.collect(item, owner, member, (index, ids)),
             TopLevel::Cell(c) => {
                 for t in &c.transactions {
-                    self.push(Source::Transaction(t), Some(&c.name), false, ids);
+                    self.push(Source::Transaction(t), Some(&c.name), false, (index, ids));
                 }
                 for d in &c.definitions {
-                    self.push(Source::Definition(d), Some(&c.name), false, ids);
+                    self.push(Source::Definition(d), Some(&c.name), false, (index, ids));
                 }
             }
             TopLevel::TypeDef(td) => {
                 for m in &td.body.members {
-                    self.collect(m, Some(&td.name), true, ids);
+                    self.collect(m, Some(&td.name), true, (index, ids));
                 }
             }
             TopLevel::Impl(imp) => {
                 for d in &imp.functions {
-                    self.push(Source::Definition(d), Some(&imp.target), true, ids);
+                    self.push(Source::Definition(d), Some(&imp.target), true, (index, ids));
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(name) = other_name(item) {
+                    self.occupied.insert(name);
+                }
+            }
         }
+    }
+
+    pub fn function_value(&self, name: &str) -> Option<DefId> {
+        let [id] = self.names.get(name)?.as_slice() else {
+            return None;
+        };
+        let entry = self.get(*id);
+        let Source::Definition(d) = entry.source else {
+            return None;
+        };
+        (entry.owner.is_none()
+            && d.type_params.is_empty()
+            && entry.rest.is_none()
+            && !self.occupied.contains(name))
+        .then_some(*id)
     }
 
     fn push(
@@ -144,7 +170,7 @@ impl<'a> Declarations<'a> {
         source: Source<'a>,
         owner: Option<&'a str>,
         member: bool,
-        ids: &mut IdSupply,
+        (item_index, ids): (usize, &mut IdSupply),
     ) {
         let (name, params, body, rest) = match source {
             Source::Definition(d) => (&d.name, &d.parameters, &d.body, d.variadic_param.as_ref()),
@@ -155,6 +181,7 @@ impl<'a> Declarations<'a> {
         self.names.entry(name).or_default().push(id);
         self.entries.push(CallableInfo {
             id,
+            item_index,
             name,
             params,
             body,
@@ -249,4 +276,20 @@ pub(crate) fn callable_bodies(items: &[TopLevel]) -> Vec<CallableInfo<'_>> {
         .into_iter()
         .filter(|d| !d.member)
         .collect()
+}
+
+fn other_name(item: &TopLevel) -> Option<&str> {
+    match item {
+        TopLevel::ForeignBinding(f) => Some(f.effective_briev_name()),
+        TopLevel::Init(i) => Some(&i.name),
+        TopLevel::Data(t) => Some(&t.name),
+        TopLevel::Device(d) => Some(&d.name),
+        TopLevel::AsmFn(a) => Some(&a.name),
+        TopLevel::BadFn(b) => Some(&b.name),
+        TopLevel::Statement(s) => match s.as_ref() {
+            Statement::Let { name, .. } => Some(name),
+            _ => None,
+        },
+        _ => crate::macros::selection::top_level_name(item),
+    }
 }

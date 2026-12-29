@@ -1,3 +1,13 @@
+## 2026-12-29 — Lost function values and conditional pointer reads
+
+A copied function could trigger a false mutable overlap or emit a call to
+an undefined local symbol. A parameter sharing a global name counted as a
+global read. A conditional pointer reassignment lost both possible read
+roots. [Regression tests](tests/pointer_slice_mutation.rs) check both native
+routes, writer rejection, callback shadowing and transitive reads.
+The [plan](docs/plans/2026-12-29-165215-hir-function-values.md) describes which call-only aliases can be resolved.
+Native emission for arbitrary escaping function values remains unqualified.
+
 ## 2026-12-29 — Lost receiver selection in cell bodies
 
 The checker copied cell bodies into temporary declarations. Pre-guard HIR

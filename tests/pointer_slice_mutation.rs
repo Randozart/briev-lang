@@ -1447,3 +1447,93 @@ fn cell_members_keep_checked_receiver_effects() {
         );
     }
 }
+
+#[test]
+fn named_function_value_preserves_only_proven_effects() {
+    let source = "
+        defn first(p: Ptr<Int>, q: Ptr<Int>) -> Int { p[0] = 1; term 1; }
+        defn both(p: Ptr<Int>, q: Ptr<Int>) -> Int { p[0] = 1; q[0] = 2; term 2; }
+        defn probe(p: Ptr<Int>, q: Ptr<Int>) -> Int {
+            let f = first;
+            let g = f;
+            term g(p,q);
+        }";
+    let safe = source.replace("g(p,q)", "g(p,p)");
+    parse_and_check("alias.bv", &safe).expect("only first writes");
+    for replacement in ["let f = both;", "let f = first; f = both;"] {
+        let error = type_error(&safe.replace("let f = first;", replacement));
+        assert!(error.contains("multiple mutable pointers"), "{error}");
+    }
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert_eq!(effects.param_writes("probe"), [0].into());
+    let changed = source.replace("let f = first;", "let f = first; f = both;");
+    let effects = analyze_resource_effects(&parse_items(&changed), &HashSet::new());
+    assert_eq!(effects.param_writes("probe"), [0, 1].into());
+}
+
+#[test]
+fn resource_reads_follow_lexical_hir_bindings() {
+    let source = "
+        let shared: Int = 1;
+        defn local(shared: Int) -> Int { term shared; }
+        defn initial() -> Int { let shared = shared; term shared; }
+        defn forward() -> Int { let f = initial; term f(); }";
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert!(effects.of("local").reads.is_empty());
+    assert!(effects.of("initial").reads.contains("shared"));
+    assert!(effects.of("forward").reads.contains("shared"));
+}
+
+#[test]
+fn copied_function_value_executes_on_both_native_routes() {
+    let source = r#"
+        defn first(p: Ptr<Int>, q: Ptr<Int>) -> Int { p[0] = 7; term 2; }
+        defn probe(p: Ptr<Int>) -> Int {
+            let f = first;
+            let g = f;
+            term g(p,p);
+        }
+        let data: Int[2] = [0,0];
+        node run [beginprogram][true] {
+            let result = probe(&data[0]);
+            println!("{}", result + data[0]);
+        }"#;
+    for mode in ["0", "1"] {
+        assert_eq!(build_native_output(source, "alias", Some(mode)).trim(), "9");
+    }
+}
+
+#[test]
+fn function_alias_never_captures_a_shadowing_parameter_or_duplicate() {
+    let source = "
+        defn pick(p: Ptr<Int>, q: Ptr<Int>) -> Int { p[0] = 1; term 1; }
+        defn apply(pick: (Ptr<Int>, Ptr<Int>) -> Int, p: Ptr<Int>) -> Int {
+            let f = pick;
+            term f(p,p);
+        }";
+    let error = type_error(source);
+    assert!(error.contains("multiple mutable pointers"), "{error}");
+    let duplicate = "
+        defn pick() -> Int { term 1; }
+        defn pick() -> Int { term 2; }
+        defn apply() -> Int { let f = pick; term f(); }";
+    let effects = analyze_resource_effects(&parse_items(duplicate), &HashSet::new());
+    assert!(effects.of("apply").observable);
+    assert!(!effects.of("apply").regions_complete);
+}
+
+#[test]
+fn pointer_reads_keep_both_roots_after_conditional_reassignment() {
+    let source = "
+        defn load(a: Ptr<Int>, b: Ptr<Int>, flag: Bool) -> Int {
+            let p = a;
+            when flag { p = b; }
+            term p[0];
+        }
+        defn relay(flag: Bool, y: Ptr<Int>, x: Ptr<Int>) -> Int {
+            term load(x, y, flag);
+        }";
+    let effects = analyze_resource_effects(&parse_items(source), &HashSet::new());
+    assert_eq!(effects.of("load").param_reads, [0, 1].into());
+    assert_eq!(effects.of("relay").param_reads, [1, 2].into());
+}
