@@ -1,5 +1,6 @@
 mod fold;
 mod interface;
+mod reuse;
 use super::{Shape, math::Function};
 use crate::ast::BinaryOpKind;
 pub(super) use interface::Profile;
@@ -281,6 +282,7 @@ impl Plan {
         let mut interface = Interface::derive(self, &live, profile, result.id)?;
         if profile == Profile::WebGl2 && !self.reference {
             interface.selected = self.specialise(&mut live, result.id);
+            interface.aliases = self.reuse(&live, &interface.uses);
         }
         Ok((live, clip, interface))
     }
@@ -312,6 +314,15 @@ impl Plan {
         };
         for id in live {
             let s = &self.steps[id];
+            if let Some(prior) = interface.aliases.get(&id) {
+                report.push_str(&format!(
+                    "%{id} reuse %{prior} (dominating {} in {}) -> {}\n",
+                    s.kind,
+                    interface.uses[id].label(),
+                    s.value.shape
+                ));
+                continue;
+            }
             if let Some(&taken) = interface.selected.get(&id) {
                 let selected = s.arm(taken);
                 report.push_str(&format!(

@@ -531,6 +531,33 @@ the actual emitted lines. Unknown choices keep both regions. The browser
 test compares both versions against an independent image at two offsets.
 Fewer emitted branches alone establish no GPU speedup.
 
+### Reusing a prior result
+
+After folding, the WebGL2 planner visits live expressions in emission
+order. It can reuse a binary operation or pure math call when the same
+operation, result shape, shader stages and ordered operands are already
+available. Float32 literals compare by stored bits. Other computed operands
+use definition IDs, following earlier reuse decisions. No operands are
+reordered. Raster transfers and joins retain distinct identities.
+
+Each arm sees the earlier definitions in its enclosing scopes. Leaving an
+arm removes its private definitions from consideration, including after a
+folded choice. Reuse emits a typed copy at the original step so source
+maps and the draw interface retain their IDs. The pass never hoists work.
+
+```sh
+target/release/brievc explain graphics tests/fixtures/graphics/reuse.abv --entry shade --vertex clip,coordinate --target webgl2 --graphics-opt on
+```
+
+In this [example](../../tests/fixtures/graphics/reuse.abv), both arms
+can read the earlier `scaled(x)`. Each still computes its own `x * 0.5`.
+The report identifies the reused definition and stage. With
+`--graphics-opt off`, the fragment shader contains eight multiplications.
+With reuse enabled it contains four. The browser harness checks both
+images at two offsets against each other and an independent formula.
+These counts describe generated GLSL. Actual driver execution time
+requires a separate measurement.
+
 ## Structured decisions
 
 Inspect the branching draw with

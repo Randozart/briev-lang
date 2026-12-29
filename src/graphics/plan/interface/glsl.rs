@@ -188,18 +188,9 @@ impl Regions<'_> {
         interface: &Interface<'_>,
         vertex: &mut Shader,
         fragment: &mut Shader,
-        mut range: std::ops::Range<usize>,
+        range: std::ops::Range<usize>,
     ) -> Result<(), String> {
-        let mut siblings = Vec::new();
-        while let Some(id) = range.next_back() {
-            if let Kind::Choice { start, .. } = self.plan.steps[id].kind {
-                range.end = start;
-            }
-            if self.live.contains(&id) {
-                siblings.push(id);
-            }
-        }
-        for id in siblings.into_iter().rev() {
+        for id in self.plan.siblings(self.live, range) {
             let step = &self.plan.steps[id];
             let pad = &self.indent;
             if let Some(&taken) = interface.selected.get(&id) {
@@ -213,6 +204,10 @@ impl Regions<'_> {
                 continue;
             }
             let mut line = |text| interface.declare(id, text, vertex, fragment);
+            if let Some(prior) = interface.aliases.get(&id) {
+                line(format!("{pad}{} v{id} = v{prior};", ty(step.value.shape)?));
+                continue;
+            }
             match step.kind {
                 Kind::Input(_) | Kind::Raster(_) => (),
                 Kind::Choice { start, split, .. } => {

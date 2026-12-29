@@ -1,5 +1,5 @@
 use crate::ast::BinaryOpKind;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Function {
     Normalize,
     Dot,
@@ -26,7 +26,7 @@ impl Function {
 }
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Shape {
     Bool,
     Float,

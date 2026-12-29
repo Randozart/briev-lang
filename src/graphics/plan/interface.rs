@@ -64,7 +64,7 @@ impl Transfer {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Uses {
     vertex: bool,
     fragment: bool,
@@ -150,6 +150,7 @@ struct Link<'a> {
 #[derive(Default)]
 pub(super) struct Interface<'a> {
     pub(super) uses: Vec<Uses>,
+    pub(super) aliases: std::collections::BTreeMap<usize, usize>,
     pub(super) selected: std::collections::BTreeMap<usize, bool>,
     attributes: Vec<Attribute>,
     uniforms: Vec<(usize, Uses)>,

@@ -181,8 +181,8 @@ function exercise({ bundles, edges, data, mode }) {
         transfer: sample([0,1,0], [17,0,0, 17,0,0, 0,15,0]),
     };
     // Upload exact Float32 bits, including -0, without a JSON round trip.
-    function frame(bundle, bits, offset) {
-        data.coordinate = [-16, 16, 0].map(x => 2 * (x + offset));
+    function frame(bundle, bits, offset, scale = 2) {
+        data.coordinate = [-16, 16, 0].map(x => scale * (x + offset));
         data.probe = new Float32Array(new Uint32Array([bits]).buffer)[0];
         render(bundle, true);
         const image = new Float32Array(16 * 16 * 4);
@@ -199,11 +199,18 @@ function exercise({ bundles, edges, data, mode }) {
     for (const offset of [0, 1]) {
         const reference = frame(edges.full, 0, offset);
         const folded = frame(edges.folded, 0, offset);
+        const original = frame(edges.original, 0, offset, 1 / 16);
+        const reused = frame(edges.reused, 0, offset, 1 / 16);
         for (const [i, actual] of folded.entries()) {
             const row = Math.floor(i / 16);
             const col = i % 16;
             const x = 2 * (2 * col - 15 + offset);
             const covered = Math.abs(col - 7.5) < 8 - (row + 0.5) / 2;
+            const u = x / 32;
+            const value = covered ? u * u / 4 + Math.abs(u) / 2 : 0;
+            if (reused[i] !== original[i] || Math.abs(reused[i] - value) > 2e-6) {
+                throw Error(JSON.stringify({i, offset, reused: reused[i], original: original[i], value}));
+            }
             const expected = covered ? (x > 0 ? x + 0.25 : x / 2) : 0;
             if (actual !== reference[i] || Math.abs(actual - expected) > 2e-6) throw Error(JSON.stringify({i, offset, actual, reference: reference[i], expected}));
         }
@@ -223,13 +230,18 @@ function edgePrograms() {
     const args = '--entry shade --vertex clip,coordinate --draw probe';
     const fold = readFileSync('tests/fixtures/graphics/fold.abv', 'utf8');
     const bindings = '--entry shade --vertex clip,coordinate';
+    const reuse = readFileSync('tests/fixtures/graphics/reuse.abv', 'utf8');
+    const original = compile('original', bindings + ' --graphics-opt off', reuse);
+    const reused = compile('reused', bindings + ' --graphics-opt on', reuse);
+    assert.equal(original.fragment.split(' * ').length - 1, 8);
+    assert.equal(reused.fragment.split(' * ').length - 1, 4);
     const full = compile('full', bindings + ' --graphics-opt off', fold);
     const folded = compile('folded', bindings + ' --graphics-opt on', fold);
     assert.ok(full.fragment.includes(' * ') && !folded.fragment.includes(' * '));
     assert.equal(folded.fragment.match(/if \(/g)?.length, 1);
     console.log('Fold branches', full.fragment.match(/if \(/g).length, '->', 1);
     return {
-        full, folded,
+        full, folded, original, reused,
         probes: [...bands.keys()],
         reference: compile('edges', args + ' --graphics-opt off', source),
         candidate: compile('candidate', args + ' --graphics-opt on', source),
@@ -318,6 +330,7 @@ try {
     assert.equal(pixels.shared[0], 207);
     if (mode !== 'draw') {
         checkEdges(frames, mutant);
+        console.log('Expression reuse passed, 512 red samples, 8 -> 4 multiplications');
         console.log(renderer, values);
         await checkHosts(browser);
         const expectedLight = {

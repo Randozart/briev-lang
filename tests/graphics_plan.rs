@@ -1017,3 +1017,74 @@ fn known_vertex_choice_and_nested_shared_inputs_survive_specialisation() {
     let [v, _, _] = build(out.path(), &unknown, FOLD_ARGS).unwrap();
     assert_eq!(v.matches("if (").count(), 1);
 }
+
+const REUSE: &str = include_str!("fixtures/graphics/reuse.abv");
+
+#[test]
+fn parent_results_dominate_both_arms_but_siblings_stay_independent() {
+    let out = tempfile::tempdir().unwrap();
+    let [_, reference, _] = build(
+        out.path(),
+        REUSE,
+        &format!("{FOLD_ARGS} --graphics-opt off"),
+    )
+    .unwrap();
+    let [_, shader, _] = build(out.path(), REUSE, FOLD_ARGS).unwrap();
+    assert_eq!(reference.matches(" * ").count(), 8);
+    assert_eq!(shader.matches(" * ").count(), 4, "{shader}");
+    let (parent, arms) = shader.split_once("if (").unwrap();
+    let (yes, no) = arms.split_once("} else {").unwrap();
+    assert_eq!(parent.matches(" * ").count(), 2);
+    assert_eq!(yes.matches(" * ").count(), 1);
+    assert_eq!(no.matches(" * ").count(), 1);
+    let args = format!("{FOLD_ARGS} --target webgl2");
+    let report = inspect(REUSE, &args).unwrap();
+    assert_eq!(report.matches(" reuse %").count(), 4, "{report}");
+    assert!(
+        !inspect(REUSE, &format!("{args} --graphics-opt off"))
+            .unwrap()
+            .contains(" reuse %")
+    );
+    assert_eq!(shader, build(out.path(), REUSE, FOLD_ARGS).unwrap()[1]);
+}
+
+#[test]
+fn no_reuse_after_join_or_from_discarded_arms() {
+    let out = tempfile::tempdir().unwrap();
+    let source = REUSE
+        .replace("let common = scaled(x);", "")
+        .replace("common + delta", "scaled(x) + delta");
+    let [_, f, _] = build(out.path(), &source, FOLD_ARGS).unwrap();
+    assert_eq!(f.matches(" * ").count(), 8, "{f}");
+    let folded = source.replace("match x > 0.0", "match false");
+    let [_, f, _] = build(out.path(), &folded, FOLD_ARGS).unwrap();
+    assert_eq!(f.matches(" * ").count(), 5, "{f}");
+}
+
+#[test]
+fn reuse_requires_exact_operands_and_preserves_distinct_transfers() {
+    let prefix = REUSE.split("    let common").next().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    for (expr, count) in [
+        ("(x * 1.0) + (x * 1.0)", 1),
+        ("(x * 1.0) + (1.0 * x)", 2),
+        ("(x * 1.0) + (x * 1.0000001192092896)", 2),
+        ("(x * x) + (x * raster(clip, coordinate))", 2),
+    ] {
+        let source = format!("{prefix} term {expr}; }};");
+        let [_, f, _] = build(out.path(), &source, FOLD_ARGS).unwrap();
+        assert_eq!(f.matches(" * ").count(), count, "{f}");
+    }
+}
+
+#[test]
+fn identical_uniform_calls_in_different_stages_need_separate_definitions() {
+    let source = CHOICES.split("    let x =").next().unwrap().to_owned()
+        + "    let a = dot(weights, weights);
+             let b = dot(weights, weights);
+             let c = dot(weights, weights);
+             term raster(clip, axis * a) * (b + c); };";
+    let [v, f, _] = build(tempfile::tempdir().unwrap().path(), &source, CHOICE_ARGS).unwrap();
+    assert_eq!(v.matches("dot(").count(), 1, "{v}");
+    assert_eq!(f.matches("dot(").count(), 1, "{f}");
+}

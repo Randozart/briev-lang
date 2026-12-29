@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Vector } from "std/types/tensor.bv";
+import { raster } from "std/graphics.bv";
+
+defn scaled(x: Float) -> Float {
+    term (x * x) * 0.125;
+};
+
+defn shade(clip: Vector<Float32, 4>, coordinate: Float) {
+    let x = raster(clip, coordinate);
+    let common = scaled(x);
+    let delta = match x > 0.0 {
+        true => scaled(x) + (x * 0.5),
+        false => scaled(x) - (x * 0.5),
+    };
+    term common + delta;
+};
