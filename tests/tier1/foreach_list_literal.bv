@@ -1,0 +1,11 @@
+// spec: 11.4
+// #337: a literal iterable must retain its inferred collection type through
+// lowering. Exercise both pointer and scalar elements, and a zero-trip loop.
+let done: Bool = false;
+node main [done == false][done == true] {
+    foreach event in ["A", "B"] { println!(event); };
+    foreach ignored in [] { println!("unexpected"); };
+    foreach value in [2, 4, 6] { println!((value + 1) as String); };
+    done = true;
+    term;
+};

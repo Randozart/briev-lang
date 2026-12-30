@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
-//! Preserve inferred collection types at generic call boundaries.
+//! Preserve collection types at call and foreach boundaries.
 
 use super::*;
 
@@ -15,6 +15,19 @@ use super::*;
 // directly through lowering. The block stays at the argument's evaluation site;
 // it neither hoists effects nor evaluates a literal twice.
 pub(super) fn elaborate(expr: &mut Expr, ctx: &mut TypecheckContext, errors: &mut Vec<TypeError>) {
+    // Method checking requires the argument's inferred type to equal the
+    // substituted parameter type. Keep that same type without repeating
+    // member dispatch, receiver offset or generic substitution here.
+    if let Expr::MethodCall(_, _, args, _) = expr {
+        for arg in args.iter_mut().filter(|a| matches!(a, Expr::List(_))) {
+            let result =
+                infer_type_only(arg, ctx).and_then(|ty| preserve_inferred_list(arg, &ty, ctx));
+            if let Err(error) = result {
+                errors.push(error);
+            }
+        }
+        return;
+    }
     let Expr::Call(name, args, _) = expr else {
         return;
     };
@@ -41,6 +54,34 @@ pub(super) fn elaborate(expr: &mut Expr, ctx: &mut TypecheckContext, errors: &mu
         let ty = substitute_type(&param, &subst);
         preserve_literal_type(arg, ty, ctx);
     }
+}
+
+// List inference takes the first element's type. Check the remaining
+// elements before creating a typed receiver: they share one storage ABI.
+pub(super) fn preserve_inferred_list(
+    list: &mut Expr,
+    ty: &Type,
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    let (Expr::List(elems), Type::Applied(_, args)) = (&*list, ty) else {
+        return Ok(());
+    };
+    if let Some(element) = args.first() {
+        for expr in elems.iter().skip(1) {
+            let found = infer_type_only(expr, ctx)?;
+            if !types_compatible(element, &found, ctx)
+                && !try_coerce_via_parse(expr, &found, element, ctx)
+            {
+                return Err(TypeError::TypeMismatch {
+                    expected: element.to_string(),
+                    found: found.to_string(),
+                    context: "inferred list element".into(),
+                });
+            }
+        }
+    }
+    preserve_literal_type(list, ty.clone(), ctx);
+    Ok(())
 }
 
 fn preserve_literal_type(arg: &mut Expr, ty: Type, ctx: &TypecheckContext) {
