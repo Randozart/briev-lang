@@ -181,3 +181,25 @@ fn dynamic_child_publication_keeps_only_the_child_record() {
         "{body}"
     );
 }
+
+#[test]
+fn publishing_an_offset_address_keeps_the_adoption_record() {
+    for value in ["(p as Int) + 1", "PtrAdd#(p, 1) as Int"] {
+        let ir = compile_ir(&format!(
+            "let sink: Int = 0;
+            defn work() -> Void {{
+                let p: Ptr = Malloc#(16);
+                sink = {value};
+                Free#(p);
+                term;
+            }};
+            node start [beginprogram][true] {{ work(); endprogram sink; }};"
+        ));
+        let body = function_body(&ir, "work");
+        assert_eq!(
+            body.matches("call ptr @__briev_region_malloc(").count(),
+            1,
+            "{value}: {body}"
+        );
+    }
+}

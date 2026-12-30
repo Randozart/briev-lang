@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[F2, H4 and T11](plans/2026-12-30-094442-frontend-session-and-proof-controls.md).**
+An opt-in resolver reuses raw imported Briev parses and repeats lookup.
+Lifetime proofs now follow possible offset addresses and raw indexed
+children. The [native policy API](architecture/policy-annotations.md#native-library-subset--30-december-2026)
+can strengthen call and explicit check verification for a whole check.
+No CLI default changes or automatic proof reuse.
+
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers
 declaration and header policies, including policies defined in Briev
@@ -235,11 +242,11 @@ The [worked language examples](architecture/semantic-transparency.md) distinguis
 | T8 | Staged | Resource upper bounds | Cover nested calls and concurrent lifetimes. Unknown usage cannot certify a limit |
 | T9 | Staged | `$when`, `$foreach` and `$hold` | Changed membership and specialization invalidate affected checks and maintained laws |
 | T10 | Staged | Explanations and structured output | Text and JSON report the actual proof, refusal and selected implementation |
-| T11 | Staged | [Typed policy registry](../spec/SPEC.md#229-policy-registry-staged) and project defaults | Rename a policy without rebuilding the compiler. Reject unknown settings, invalid ranges, conflicting combinations and hidden transformation requests. |
+| T11 | Partial | [Typed policy registry](../spec/SPEC.md#229-policy-registry-staged) and project defaults | Rename a policy without rebuilding the compiler. Reject unknown settings, invalid ranges, conflicting combinations and hidden transformation requests. |
 | T12 | Staged | [Policy syntax](../spec/SPEC.md#45-policy-annotation-syntax-staged) on all declaration kinds | Round-trip `#name(args)` and `#!name` through parser, formatter, vocabulary, highlighting, tutorial and LSP. Reject dangling and inapplicable annotations. |
 | T13 | Staged | [Source-defined policies](../spec/SPEC.md#source-defined-policies-staged) and compile-time composition | Source and DBV equivalents normalize alike. Test visibility, defaults, binding hygiene, work limits, mixed cycles and requests for unavailable facts. |
 | T14 | Staged | [Root, module and declaration inheritance](../spec/SPEC.md#77-policy-inheritance-staged) | Reversed diamonds, re-exports, aliases and provider instances yield the same decisions or conflicts. Overrides cannot weaken requirements. |
-| T15 | Staged | [Checked consumers](../spec/SPEC.md#26-policy-annotations-staged) for preferences, reports, additional proofs and interfaces | Show distinct legal tradeoffs, reject unknown required bounds and unauthorized providers, verify ABI wrappers and preserve private layout freedom and policy-free behavior. |
+| T15 | Partial | [Checked consumers](../spec/SPEC.md#26-policy-annotations-staged) for preferences, reports, additional proofs and interfaces | Show distinct legal tradeoffs, reject unknown required bounds and unauthorized providers, verify ABI wrappers and preserve private layout freedom and policy-free behavior. |
 | T16 | Staged | [Policy evidence and reuse](../spec/SPEC.md#236-explanations-and-verified-reuse-staged) | Text and JSON explain origins, conflicts and outcomes. Compare edits to definitions, defaults, arguments, imports, targets and providers against cold HIR, diagnostics, native output and artifacts. |
 
 ## V. Environments and task lifetime
@@ -265,7 +272,7 @@ Keep compiler development latency separate from the time Briev users wait for th
 | ID | Status | Experiment | Required control |
 |---|---|---|---|
 | F1 | Partial | Profile larger import graphs | Pin compiler revision, graph size, phase counts, memory and cold/warm state |
-| F2 | Open | Cache parsed modules | Source, dialect and parser changes invalidate results |
+| F2 | Partial | Cache parsed modules | Source, dialect and parser changes invalidate results |
 | F3 | Open | Reuse resolution | Adding a missing higher-priority candidate changes the resolution |
 | F4 | Partial | [Callable annotation reuse](architecture/incremental-compilation.md#session-boundary--30-december-2026) in a library session | Qualify real edit cycles, target changes, diagnostics and native output before enabling by default |
 | F5 | Partial | [Callable summaries](architecture/incremental-compilation.md#persistent-proof-boundary--27-december-2026) are reused within one lifetime solve. Disk flags cannot prove claims. | Independently check persisted evidence, reprove changed guarantees and distinguish unchanged interfaces from inlined bodies |

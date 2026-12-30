@@ -595,7 +595,7 @@ pub enum ContractGatePolicy {
 
 static CONTRACT_GATE_POLICY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-// 2026-10-20: a thread-local override for TESTS. The global policy is
+// 2026-10-20: a thread-local override for tests and scoped checks. The global policy is
 // process-wide; tests that exercise the deny stage run in parallel with the
 // conformance sweep, and a leak would fail unrelated sources (observed with
 // `.smoke/eq_demo.bv`). The thread-local keeps a test's window to its own
@@ -616,6 +616,20 @@ pub fn contract_gate_policy() -> ContractGatePolicy {
         2 => ContractGatePolicy::Deny,
         _ => ContractGatePolicy::Allow,
     }
+}
+
+/// 2026-12-30: a project can strengthen this synchronous check only.
+/// Restore even a nested caller's exact override, including on unwind.
+pub(crate) fn with_strict_contract_gate<T>(check: impl FnOnce() -> T) -> T {
+    struct Restore(Option<ContractGatePolicy>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            install_thread_local_contract_gate_policy(self.0);
+        }
+    }
+    let _restore =
+        Restore(CONTRACT_GATE_POLICY_TL.with(|slot| slot.replace(Some(ContractGatePolicy::Deny))));
+    check()
 }
 
 /// Set (or clear) the calling thread's policy override — the test seam for

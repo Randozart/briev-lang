@@ -1,3 +1,12 @@
+## 2026-12-30 — Derived addresses lost lifetime evidence
+
+Publishing `(p as Int) + 1` before freeing `p` still emitted plain
+`malloc` in a function. The explicit-free optimization requires the
+allocation to stay private. [HIR](src/hir/allocation_lifetime.rs) now
+carries possible origins through arithmetic and pointer offsets. The
+[native regression](tests/allocation_lifetime.rs) inspects the actual
+allocation call. This establishes a proof defect, not an observed leak.
+
 ## 2026-12-30 — Malformed imports could silently lose declarations after a warning
 
 A parse failure in a preferred module returned a successful resolution

@@ -104,7 +104,7 @@ fn imported_revisions_match_independent_resolution_and_lowering() {
     };
     let universe = TypeUniverse::new();
     let mut session = TypingSession::new(&universe);
-    let mut resolver = ImportResolver::new();
+    let mut resolver = ImportResolver::new().with_parse_cache();
     let mut check = |hits| {
         let warm = resolve(&mut resolver);
         let mut fresh = ImportResolver::new();
@@ -220,4 +220,59 @@ fn concurrent_sessions_do_not_share_revision_state() {
         run();
         other.join().unwrap();
     });
+}
+
+#[test]
+fn parse_cache_reuses_nested_imports_and_tracks_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let main = root.join("main.bv");
+    fs::write(&main, "").unwrap();
+
+    let mid = root.join("mid.bv");
+    let leaf = root.join("leaf.bv");
+    let mid_src = "import \"leaf\"; defn mid_val() -> Int { term leaf_val(); };";
+    let leaf_one = "defn leaf_val() -> Int { term 1; };";
+    let leaf_two = "defn leaf_val() -> Int { term 2; };";
+    assert_eq!(leaf_one.len(), leaf_two.len());
+    fs::write(&leaf, leaf_one).unwrap();
+    fs::write(&mid, mid_src).unwrap();
+
+    let resolve = |resolver: &mut ImportResolver| {
+        let items = vec![TopLevel::Import(Import::literal("mid", vec![]))];
+        resolver.resolve_imports(items, &main)
+    };
+
+    let mut resolver = ImportResolver::new().with_parse_cache();
+
+    let check = |resolver: &mut ImportResolver, hits, success| {
+        let mut fresh = ImportResolver::new();
+        let warm = resolve(resolver);
+        let cold = resolve(&mut fresh);
+        assert_eq!(resolver.resolved_paths, fresh.resolved_paths);
+        assert_eq!(resolver.missing_candidates, fresh.missing_candidates);
+        assert_eq!(resolver.item_origins, fresh.item_origins);
+        assert_eq!(resolver.reused_modules(), hits);
+        assert_eq!(fresh.reused_modules(), 0);
+        if success {
+            let warm = hir::lower_checked_typed(&warm.unwrap(), &TypeUniverse::new()).unwrap();
+            let cold = hir::lower_checked_typed(&cold.unwrap(), &TypeUniverse::new()).unwrap();
+            assert_eq!(warm.callables.len(), 2);
+            assert_eq!(warm, cold);
+        } else {
+            assert_eq!(warm.unwrap_err(), cold.unwrap_err());
+        }
+    };
+    check(&mut resolver, 0, true);
+    check(&mut resolver, 2, true);
+    fs::write(&leaf, leaf_two).unwrap();
+    check(&mut resolver, 1, true);
+    resolver.resolve_imports(vec![], &main).unwrap();
+    check(&mut resolver, 0, true);
+    fs::write(&leaf, "defn leaf_val( -> Int {").unwrap();
+    check(&mut resolver, 1, false);
+    check(&mut resolver, 0, false);
+    fs::write(&leaf, leaf_one).unwrap();
+    check(&mut resolver, 0, true);
+    check(&mut resolver, 2, true);
 }

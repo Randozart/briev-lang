@@ -6994,6 +6994,10 @@ A provider supplied directly by the compiler, such as a platform linkage capabil
 
 ### 22.9 Policy registry (staged)
 
+Implementation note · The [native library subset](../docs/architecture/policy-annotations.md#native-library-subset--30-december-2026)
+supports explicit DBV input and a whole-check contract gate. Source
+annotations, source definitions and CLI selection remain staged.
+
 The external registry uses structured Data Briev, conventionally
 `config/policies.dbv`. A generated DBVL index must preserve the same
 validated data. The registry defines policy names and combinations.

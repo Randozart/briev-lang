@@ -8,6 +8,22 @@ Native fixture reuse skips only successful native compilation. A separate
 type annotations across checked revisions within one immutable type
 universe. It never restores programs, diagnostics, proofs or test verdicts.
 
+## Imported module parses · 30 December 2026
+
+`ImportResolver::new().with_parse_cache()` retains the last successful
+root's raw imported `.bv` parses, including path-selected formatting.
+`reused_modules()` counts actual hits during the last attempt. Resolution
+failure clears the next revision's inputs. A hit requires the same path
+and exact source string. The lexer and parser run with fixed settings in
+this process. A future mutable parser input must enter this identity or
+disable reuse. Each generation admits up to 128 modules and 4 MiB of
+source. Tree memory is additional and adjacent generations can coexist.
+
+Every revision rereads the registry and files, checks higher-priority
+candidates, reapplies preludes on private copies, and recomputes origins
+and aliases. Other extensions bypass this cache. The default resolver
+keeps no parses across roots. The CLI has no resident session.
+
 ## Session boundary · 30 December 2026
 
 Callers run resolution, frontend transformations and type checking before

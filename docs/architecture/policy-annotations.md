@@ -31,9 +31,31 @@ instruction, storage class or calling sequence.
 
 The [SPEC](../../spec/SPEC.md#26-policy-annotations-staged) owns the
 language contract. Examples here illustrate proposed vocabulary. The
-current compiler does not implement these annotations, their registry
-or the policy explanation view. The approved design includes **both
+native library supports the narrow registry below. Annotations, automatic
+registry discovery and the explanation view remain staged. The approved design includes **both
 project-defined DBV policies and policies written in Briev itself**.
+
+## Native library subset · 30 December 2026
+
+[PolicyRegistry](../../src/policy.rs) accepts this complete input through
+`parse`. Call `check_program` with resolved items, a universe and a list
+of selected names. This applies requirements across that entire synchronous
+type check. Remove the Default group for explicit selection only.
+
+```dbv
+as Policy { reviewBuild: declaration; accumulate; };
+as Setting { > reviewBuild; verification; contract_gate; deny; };
+as Default { > reviewBuild; };
+```
+
+`contract_gate` rejects unproven or refuted call preconditions and explicit
+`check` statements handled by the existing checker. It makes no claim
+about other obligations. Selections and defaults combine by union. No
+selection can relax the caller's gate. Names are case-sensitive. Unknown
+references, duplicate declarations, missing settings, imports, custom
+schemas and unsupported settings fail. The [tests](../../tests/policy_registry.rs)
+exercise renaming and scope restoration. The broader examples below
+remain design examples.
 
 ## 1. What a policy can decide
 
