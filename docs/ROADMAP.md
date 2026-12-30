@@ -7,11 +7,11 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
-**[BAD 2.0 delivery plan](plans/2026-12-30-100347-bad-v2-implementation.md) · planned.**
-Start BAD-000 with a strict compiler and consumer baseline at fa4e5d1c1.
-Stage BAD-001 observable semantics before changing optimization or syntax.
-The current compiler still uses `targ`. The proposed grammar requires an
-explicit parenthesized owner or a `target` block for every exception.
+**[BAD 2.0 delivery plan](plans/2026-12-30-100347-bad-v2-implementation.md) · baseline recorded.**
+BAD-000 at fa4e5d1c1 covers three CPU targets. The park example fails on
+retired syntax. BAD-001 observability and BAD-005 exception ownership are
+staged in SPEC §20.1. First close silent label-tail loss, then coordinate
+the grammar migration across definitions, examples and consumers.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

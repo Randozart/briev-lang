@@ -6396,6 +6396,95 @@ publish syntax, effect, example, pitfalls, mappings, cost evidence and
 diagnostics in the reference. Derive Learn Briev, field manual and
 AssemBLOCK explanations from the same contracts.
 
+#### BAD 2.0 observable behavior and specialization (staged)
+
+This contract governs the [progressive specialization rollout](../docs/plans/2026-12-30-100347-bad-v2-implementation.md).
+It does not enable new syntax or change today's strict default. The current
+Target blocks subsection below describes the pre-cutover language.
+
+**BAD-001.** Compare executions for the same selected target, ABI, entry
+state, runtime assumptions and permitted inputs. Compare the selected source
+implementation with its lowering. A target-specific width or explicit row
+may intentionally differ from another target. The ledger must identify the
+selection. It cannot certify cross-target equivalence from selection alone.
+
+An optimized implementation must preserve the following observations.
+
+* Returned values, declared outputs, ABI-preserved state and all values
+  read on reachable successors, including overlapping register views and
+  inputs to raw code. Capture logical inputs before replacing a destination.
+* Externally visible memory, I/O and required ordering. Preserve the count,
+  width and required order of volatile or device accesses. Respect atomic
+  synchronization, scope and allowed outcomes. An unused result cannot
+  justify deleting such an access.
+* Required calls and their external effects, termination or divergence,
+  exit status and the first specified fault with all preceding observable
+  effects. Never speculate a potentially faulting load onto an untaken path
+  without proving it safe.
+* Live condition codes and explicit machine state under the selected
+  operation contract. A branch comparing its own operands has no implicit
+  dependency on earlier flags. A consumer of flags requires a defined
+  producer on every incoming path. A call that may clobber flags breaks
+  that guarantee. Require a new comparison or proven preservation.
+
+A symbolic value can be propagated, coalesced or eliminated if no required
+observation changes. Numbered registers identify documented locations.
+A pin constrains placement across its live range. Neither declares a value
+to be an exit result. An entry profile must identify its exposed final
+state before dead writes can be removed. Preserve unknown live state
+conservatively. A live pinned value must survive a call unless explicitly
+replaced by an output. If preservation is impossible under the declared
+stack and clobber constraints, reject the program.
+
+Strict inspection follows the selected recipe. Optimized source stepping
+may report folded or eliminated operations. A debug view cannot promise a
+machine instruction for every source line. A forced instruction must survive
+at its promised stage or fail qualification. Timing, instruction count and
+incidental scratch contents are outside ordinary result equivalence except
+where exposed by an explicit contract or machine operation.
+
+| Discriminating case | Required result |
+|---|---|
+| Move six, then add six with only the final value exposed | Twelve. One move is legal in optimized mode. |
+| Same result but a required flag consumer follows | Preserve the consumed flag or refuse the rewrite. |
+| Define a dead temporary while a pinned two is live | A later read of the pinned value still yields two. |
+| A required call traps before a different trap in its caller | Observe the callee's trap first. |
+| Two paths join before a flag read and one path clobbers flags | Reject the undefined flag use, even through an empty label. |
+| Pin 42, call an observer, repin and add ten | Return 52 or reject an impossible preservation requirement. |
+
+**BAD-005 ownership rule.** In the staged grammar there are exactly two
+ways to specialize portable code by architecture.
+
+1. An inline exception belongs to the parenthesized parameter list of
+   its operation or binding, as in `MOV(32, x86_64:64) cargo, 6` or
+   `pin cargo(R3, aarch64:x19)`. The override ends at the closing
+   parenthesis. It cannot contain a replacement instruction sequence.
+2. A replacement instruction or sequence belongs to an explicit `target`
+   block. Use `target { … }` or `target … end target`. Only inside that
+   block may a selector introduce a row with a colon. This includes
+   definitions whose entire body is target-dependent.
+
+```text
+target {
+    add r0, r0, r1
+    x86_64: leaq (r0,r1), r0
+}
+```
+
+Here the leading portable instruction supplies the fallback. Only the sum
+is required. Select the matching row or fallback, exactly once. Reject
+duplicate selectors, ambiguity, missing coverage and mismatched closers.
+
+Both `x86_64 => instr` and `x86_64: instr` outside a block are errors,
+including directly after an instruction, at the beginning of a definition
+and across blank lines or comments. Point at the stray selector and suggest
+a parenthesized parameter or an explicit block. Never attach a row backwards.
+Reserve selector headers in this position so they cannot silently become
+labels. Preserve ordinary labels such as `retry:`, operand colons, literals,
+comments and opaque native text. A raw block is an explicit native escape,
+not another way to attach an exception. Retire `targ`, `trg` and arrow
+rows at cutover. Other Briev dialects retain their own arrow grammar.
+
 #### Target blocks
 
 A target block selects instructions at compile time inside a label or a

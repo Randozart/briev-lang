@@ -119,3 +119,45 @@ Code packages follow the repository quick, complementary conformance, build,
 Praetor and applicable target gates. Keep proofs, device runs and full
 pre-push obligations scoped to affected contracts. Update the roadmap and
 append evidence with each leg. No rollout is implied by a staged SPEC.
+
+## BAD-000 kickoff evidence · 30 December 2026
+
+Compiler source fa4e5d1c1, locked debug build, existing warnings. No open
+GitHub issues or PRs returned at kickoff. DeepSeek V4.1 Flash supplied
+independent test ideas on live pins, first faults and grammar ambiguity.
+The integrator corrected the arrow spelling and rejected assumptions about
+flag preservation across calls. No worker output was executed.
+
+| Consumer revision | Tracked input | Cutover work |
+|---|---|---|
+| Briev fa4e5d1c1 | 8 examples, 12 benchmark files, 8 library/profile files | Migrate portable-sum and park, engine branch definitions, boot comments, five .bv embedding candidates, raw golden source, parser/verifier fixtures, grammar tests and Learn chapter 18. |
+| Briev-Site bb5289d | No tracked .bad files. gallery.mjs references 13 Briev paths. | Check index.rbv, generated source views and preview output against those exact inputs. |
+| AssemBLOCK 1789631 | 19 files including 15 legacy goldens, 3 native probes and one lesson | Update src/emit.bv, import.bv, compare.bv, instructions.bv and associated round trips before regeneration. |
+| Ars Mutandi 1377954 | Seven .ars sources | Readability comparison only. Preserve game-specific host properties. |
+
+Two strict emissions per example and benchmark per target gave identical
+successful assembly bytes and stable success/rejection status. Files copied
+to private scratch without changing the checkout. This measures emission
+only. A cross-profile boot image emitting text does not qualify it to boot.
+
+| Target | Emitted / 20 | Rejected inputs | Raw/symbolic pairs assembled by parity.sh |
+|---|---|---|---|
+| x86_64 | 18 | park, boot_plus_rv64 | 6 |
+| aarch64 | 15 | park, boot_plus_rv64, boot_plus_x86, both uart_banner inputs | 5 |
+| riscv64 | 16 | park, boot_plus_x86, both uart_banner inputs | 5 |
+
+The park failure on line 41 is stale syntax. The remaining rejections
+involve target-specific control registers or port I/O. Sixteen pairs
+assembled. For example, call_chain raw/symbolic size readings were 80/80,
+48/40 and 44/36 bytes respectively. No timing inference. Ten integration
+tests passed across the four named suites. A C harness exercised sum and
+unpack_sample for the Cartesian product of 0, 1, 6, 12, 32767, 32768,
+65535 and the all-ones 64-bit value. Compare unsigned wrapping sum and
+sign extension of the low halfword followed by masking. Adapt x86 SysV
+RDI/RSI into RAX/RCX before entering the emitted bodies. All 128 checks
+per target passed on native x86-64 and qemu-aarch64/qemu-riscv64.
+Boot hardware, timing, PTX and full consumer builds remain unverified.
+
+Reproduced silent instruction loss for ordinary and selector-shaped label
+tails. Prioritize a parser guard before CORE-03. BAD-001 and BAD-005
+ownership are staged in the SPEC. No optimizer or new grammar shipped.

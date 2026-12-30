@@ -191,6 +191,14 @@ readers one keyword to search for in code, the Academy and the manual.
 and do not introduce `trg`. Migrate the long form to `end target`. Use the
 same spelling in diagnostics, generated code, documentation and AssemBLOCK.
 
+**Ownership decision, 30 December 2026.** An inline exception must sit in
+the parentheses of the operation or binding it modifies. A replacement
+instruction or sequence must sit inside `target`, including in a definition.
+Reject both orphan `x86_64 => instr` and orphan `x86_64: instr`. A row never
+attaches itself to an earlier instruction. See [SPEC §20.1](../../spec/SPEC.md)
+for the staged rule and [delivery plan](../plans/2026-12-30-100347-bad-v2-implementation.md)
+for migration.
+
 Use `:` consistently in inline exceptions and target rows. Keep the existing
 bare fallback at the top. Support grouped selectors, single lines and blocks.
 
@@ -224,7 +232,7 @@ flags. Define symbolic operand substitution, clobbers and live outputs before
 accepting them. Distinguish portable rows with target constraints from native
 assembly. A future syntax change should migrate both `targ` and `=>`
 in examples, libraries, generators and editor support
-together. Decide how the parser distinguishes a target row from a local label.
+together. Reserve selector headers while preserving ordinary local labels.
 
 ### Selecting an implementation
 
