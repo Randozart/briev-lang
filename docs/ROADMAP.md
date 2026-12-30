@@ -22,9 +22,13 @@ The [HIR replay profile](plans/2026-12-30-165137-hir-replay-cost.md)
 measures comparison, transfer and invalidation across body sizes.
 On shared changes, equal raw callables now reuse storage while every
 annotation is recomputed. [Annotation and typed verification](plans/2026-12-30-174017-borrowed-hir-bindings.md)
-now borrow program bindings and copy only locals when entering a nested
-scope. Reassess replay on real edits against the faster fresh path before
-changing defaults. Measure local-heavy nested scopes separately.
+now borrow program bindings and [enclosing locals](plans/2026-12-30-182317-hir-local-scopes.md).
+Fresh checked HIR took 57% less time on a synthetic 16-level workload
+with 64 locals. Shallow scopes with repeated outer reads can still cost
+more. On four repository body edits, replay reused over 99% of callable
+annotations but changed median frontend time by less than 0.5% either way.
+Keep it opt-in. Profile preparation, normalization and type checking on
+the same edits before expanding replay.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level

@@ -23,10 +23,11 @@ pub use session::TypingSession;
 type Bindings = HashMap<String, Type>;
 
 /// 2026-12-30: annotation and verification borrow their immutable program
-/// bindings. Cloning a nested scope copies only the local declarations.
+/// bindings. Nested scopes borrow enclosing declarations until scope exit.
+/// Revisit parent lookup if deep outer reads dominate local copying.
 /// Retire this lookup when identifiers carry resolved lexical binding IDs.
-#[derive(Clone)]
 pub(super) struct Env<'g> {
+    parent: Option<&'g Env<'g>>,
     globals: &'g Bindings,
     locals: HashMap<String, Option<Type>>,
 }
@@ -35,18 +36,47 @@ impl<'g> Env<'g> {
     pub(super) fn new(globals: &'g Bindings) -> Self {
         Self {
             globals,
+            parent: None,
             locals: HashMap::new(),
         }
     }
 
-    pub(super) fn get(&self, name: &str) -> Option<&Type> {
-        match self.locals.get(name) {
-            Some(local) => local.as_ref(),
-            None => self.globals.get(name),
+    pub(super) fn child(&self) -> Env<'_> {
+        Env {
+            globals: self.globals,
+            parent: if self.locals.is_empty() {
+                self.parent
+            } else {
+                Some(self)
+            },
+            locals: HashMap::new(),
         }
     }
 
-    /// An unknown local still shadows a global of the same name.
+    /// 2026-12-30: compare a lone key directly to avoid rehashing an outer
+    /// read at each single-binding scope. Retire with lexical binding IDs.
+    fn local(&self, name: &str) -> Option<&Option<Type>> {
+        if self.locals.len() == 1 {
+            let (key, ty) = self.locals.iter().next()?;
+            return (key == name).then_some(ty);
+        }
+        self.locals.get(name)
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<&Type> {
+        let mut scope = self;
+        loop {
+            if let Some(local) = scope.local(name) {
+                return local.as_ref();
+            }
+            let Some(parent) = scope.parent else {
+                return self.globals.get(name);
+            };
+            scope = parent;
+        }
+    }
+
+    /// An unknown local still shadows every enclosing binding of the same name.
     pub(super) fn bind(&mut self, name: &str, ty: Option<&Type>) {
         self.locals.insert(name.to_owned(), ty.cloned());
     }
@@ -274,10 +304,10 @@ fn annotate_stmts(stmts: &mut [HirStmt], env: &mut Env<'_>, returns: &Returns, f
     }
 }
 
-/// Annotate a nested scope with a copy of the enclosing locals (shadowing
+/// Annotate a nested scope while borrowing enclosing locals (shadowing
 /// stays local to the block).
 fn annotate_scoped(stmts: &mut [HirStmt], env: &Env<'_>, returns: &Returns, facts: &TypeFacts) {
-    let mut scoped = env.clone();
+    let mut scoped = env.child();
     annotate_stmts(stmts, &mut scoped, returns, facts);
 }
 
@@ -322,7 +352,7 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env<'_>, returns: &Returns, facts
         HirStmtKind::Block(body)
         | HirStmtKind::SyncBlock(body)
         | HirStmtKind::Defer(body)
-        | HirStmtKind::Mutex(body) => annotate_stmts(body, &mut env.clone(), returns, facts),
+        | HirStmtKind::Mutex(body) => annotate_scoped(body, env, returns, facts),
         HirStmtKind::Foreach {
             item, list, body, ..
         } => {
@@ -344,8 +374,8 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env<'_>, returns: &Returns, facts
 
 /// 2026-12-21: range lowering always binds the Int element. Other
 /// iterables need their At/Current result before we can type the binding.
-pub(super) fn foreach_env<'g>(env: &Env<'g>, item: &str, list: &HirExpr) -> Env<'g> {
-    let mut scoped = env.clone();
+pub(super) fn foreach_env<'g>(env: &'g Env<'_>, item: &str, list: &HirExpr) -> Env<'g> {
+    let mut scoped = env.child();
     let ty = matches!(list.kind, HirExprKind::Range { .. }).then(Type::int);
     scoped.bind(item, ty.as_ref());
     scoped
@@ -524,7 +554,7 @@ fn annotate_container(
             branch_result(kind).cloned()
         }
         HirExprKind::Lambda { params, body } => {
-            let mut scoped = env.clone();
+            let mut scoped = env.child();
             for param in params {
                 scoped.bind(param, None);
             }
@@ -593,12 +623,12 @@ pub(super) fn bind_let(
 }
 
 pub(super) fn arm_env<'g>(
-    env: &Env<'g>,
+    env: &'g Env<'_>,
     patterns: &[HirPattern],
     ty: Option<&Type>,
     facts: &TypeFacts,
 ) -> Env<'g> {
-    let mut scoped = env.clone();
+    let mut scoped = env.child();
     for (name, ty) in alternatives(patterns, ty, facts) {
         scoped.bind(&name, ty.as_ref());
     }
@@ -1129,8 +1159,8 @@ mod tests {
              defn read(flag: Bool) -> Int {
                  when flag {
                      let value: Bool = value == 0;
-                     when value { let value = 2; Print#(value); };
-                     Print#(value);
+                     when value { let value = 2; when flag { Print#(value); }; };
+                     when flag { when value { Print#(value); }; };
                  };
                  term value;
              };",
@@ -1148,6 +1178,7 @@ mod tests {
                 Some(Type::bool_()),
                 None,
                 Some(Type::bool_()),
+                Some(Type::bool_()),
                 Some(Type::int())
             ]
         );
@@ -1155,6 +1186,23 @@ mod tests {
         let graph = CastingGraph::new();
         let verify = |p: &HirProgram| super::super::verify::verify_typed(p, &universe, &graph);
         verify(&program).unwrap();
+        let mut corrupted = program.clone();
+        let HirStmtKind::Guarded(_, outer) = &mut corrupted.callables[0].body.statements[0].kind
+        else {
+            panic!("expected outer binding scope");
+        };
+        let HirStmtKind::Guarded(_, sibling) = &mut outer[2].kind else {
+            panic!("expected sibling scope");
+        };
+        let HirStmtKind::Guarded(condition, _) = &mut sibling[0].kind else {
+            panic!("expected inherited condition");
+        };
+        condition.ty = Some(Type::int());
+        assert!(
+            verify(&corrupted)
+                .unwrap_err()
+                .contains("identifier 'value'")
+        );
         let HirStmtKind::Term(Some(last)) = &mut program.callables[0]
             .body
             .statements

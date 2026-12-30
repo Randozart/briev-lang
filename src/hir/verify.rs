@@ -317,7 +317,7 @@ pub fn verify_typed(
         if let Some(expr) = &init.value {
             verify_expr_types(expr, &base, universe, graph, &facts)?;
         }
-        let mut env = base.clone();
+        let mut env = base.child();
         verify_stmt_types(&init.body, &mut env, universe, graph, &facts)?;
     }
     for callable in &program.callables {
@@ -369,13 +369,13 @@ fn verify_one_stmt_types(
         }
         HirStmtKind::Guarded(cond, body) => {
             verify_expr_types(cond, env, universe, graph, facts)?;
-            verify_stmt_types(body, &mut env.clone(), universe, graph, facts)
+            verify_stmt_types(body, &mut env.child(), universe, graph, facts)
         }
         HirStmtKind::Block(body)
         | HirStmtKind::SyncBlock(body)
         | HirStmtKind::Defer(body)
         | HirStmtKind::Mutex(body) => {
-            verify_stmt_types(body, &mut env.clone(), universe, graph, facts)
+            verify_stmt_types(body, &mut env.child(), universe, graph, facts)
         }
         HirStmtKind::Foreach {
             item, list, body, ..
@@ -574,7 +574,7 @@ fn verify_container_types(
             }
         }
         HirExprKind::Lambda { params, body, .. } => {
-            let mut scoped = env.clone();
+            let mut scoped = env.child();
             for param in params {
                 scoped.bind(param, None);
             }
@@ -615,7 +615,7 @@ fn verify_container_types(
             Ok(())
         }
         HirExprKind::Block(body) => {
-            verify_stmt_types(body, &mut env.clone(), universe, graph, facts)
+            verify_stmt_types(body, &mut env.child(), universe, graph, facts)
         }
         _ => Ok(()),
     }

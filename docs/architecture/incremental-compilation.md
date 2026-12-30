@@ -80,10 +80,14 @@ apply to fresh annotation, session misses and typed verification. Each pass
 collects its own immutable table of globals and constants. A scope borrows
 that table and owns its local declarations. Members seed implicit fields
 where permitted, then parameters. Contracts see those bindings before
-body declarations. A nested scope copies only the local map. An initializer
+body declarations. [Nested scopes](../plans/2026-12-30-182317-hir-local-scopes.md)
+borrow their nearest nonempty parent. Each starts with an empty map. An initializer
 reads the enclosing binding before its own declaration takes effect.
 
-Lookup consults the program table only when the name is absent locally.
+Lookup walks outward iteratively and consults the program table only after
+all local scopes miss. Entering a scope costs constant time. Reading an
+outer binding can probe each intervening nonempty scope once. A scope
+with one declaration compares its key directly to avoid repeated hashing.
 A local entry with an unknown type masks the outer binding. This includes
 lambda parameters, unknown iteration elements and inconsistent pattern
 alternatives. Leaving the scope restores the previous lookup. Initializer
