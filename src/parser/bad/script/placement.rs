@@ -10,10 +10,42 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Placement {
     pub(super) live: BTreeMap<String, String>,
     automatic: BTreeSet<String>,
-    pub(super) reserved: BTreeSet<String>,
+    ranges: super::PinRanges,
+    scopes: Vec<Scope>,
+}
+
+struct Scope {
+    name: String,
+    previous: Option<String>,
+    automatic: bool,
+    line: usize,
 }
 
 impl Placement {
+    pub(super) fn finish(&mut self) -> Result<super::PinRanges, String> {
+        if let Some(scope) = self.scopes.last() {
+            return Err(format!(
+                "unclosed pin for {} on line {}. Close it before endprogram",
+                scope.name, scope.line
+            ));
+        }
+        Ok(std::mem::take(&mut self.ranges))
+    }
+
+    // A transfer reads the old register and writes the new one at the same
+    // position. Neither is free for an overlapping virtual at that point.
+    fn end(&mut self, name: &str, position: u32) -> bool {
+        let Some(reg) = self.live.remove(name) else {
+            return false;
+        };
+        self.ranges
+            .get_mut(&reg)
+            .and_then(|v| v.last_mut())
+            .expect("open pin")
+            .1 = position;
+        true
+    }
+
     pub(super) fn owner(&self, reg: &str) -> Option<&str> {
         self.live
             .iter()
@@ -25,7 +57,13 @@ impl Placement {
 fn location(text: &str, family: &str, regs: &BadRegisters, native: bool) -> Result<String, String> {
     let text = text.trim();
     let reg = if native && !text.starts_with('R') {
-        let Some((canonical, None)) = regs.resolve_alias(text, family) else {
+        // The global alias table protects portable r8..r15 spellings.
+        // Inside a native exception the target owns those spellings.
+        let canonical = (0..=25).map(|i| format!("r{i}")).find(|reg| {
+            regs.resolve(reg, family)
+                .is_some_and(|tok| tok.trim_start_matches('%') == text)
+        });
+        let Some(canonical) = canonical else {
             return Err(format!(
                 "invalid {family} register {text}. Select a mapped full-width integer register"
             ));
@@ -37,10 +75,10 @@ fn location(text: &str, family: &str, regs: &BadRegisters, native: bool) -> Resu
     let valid = reg
         .strip_prefix('r')
         .and_then(|n| n.parse::<u8>().ok())
-        .is_some_and(|n| n <= 15 && reg == format!("r{n}"));
+        .is_some_and(|n| n <= 25 && reg == format!("r{n}"));
     if !valid || !regs.exists(&reg, family) {
         return Err(format!(
-            "unavailable pin {text} on {family}. Choose a mapped R0 through R15"
+            "unavailable pin {text} on {family}. Choose a mapped R0 through R25"
         ));
     }
     if [regs.scratch_int(family), regs.scratch_int2(family)].contains(&Some(reg.as_str())) {
@@ -110,11 +148,38 @@ impl Script {
             self.release(args, span);
             return Ok(());
         }
-        let (name, target) = select(args, family, regs)?;
+        let scoped = args.strip_suffix('{');
+        let (name, target) = select(scoped.unwrap_or(args).trim_end(), family, regs)?;
         let name = self.name(name)?;
         if self.numbered == Some(true) {
             return Err("pin a symbolic name, such as pin cargo = R0".into());
         }
+        if scoped.is_some() {
+            self.placement.scopes.push(Scope {
+                previous: self.placement.live.get(&name).cloned(),
+                automatic: self.placement.automatic.contains(&name),
+                name: name.clone(),
+                line: span.line,
+            });
+        }
+        self.bind(name, target, span)
+    }
+
+    pub(super) fn close_scope(&mut self, span: Span) -> Result<(), String> {
+        let scope = self
+            .placement
+            .scopes
+            .pop()
+            .ok_or("unmatched } in script. Open a scoped pin first")?;
+        if scope.previous.is_none() && !scope.automatic {
+            self.placement.automatic.remove(&scope.name);
+            self.release(&scope.name, span);
+            return Ok(());
+        }
+        self.bind(scope.name, scope.previous, span)
+    }
+
+    fn bind(&mut self, name: String, target: Option<String>, span: Span) -> Result<(), String> {
         let Some(reg) = target else {
             self.release(&name, span);
             self.placement.automatic.insert(name);
@@ -128,14 +193,20 @@ impl Script {
             ));
         }
         self.placement.automatic.remove(&name);
-        self.placement.reserved.insert(reg.clone());
+        let position = self.body.len() as u32;
+        self.placement.end(&name, position);
+        self.placement
+            .ranges
+            .entry(reg.clone())
+            .or_default()
+            .push((position, u32::MAX));
         self.placement.live.insert(name.clone(), reg.clone());
         self.transfer(name, reg, span);
         Ok(())
     }
 
     fn release(&mut self, name: &str, span: Span) {
-        if self.placement.live.remove(name).is_some() && self.defined.contains_key(name) {
+        if self.placement.end(name, self.body.len() as u32) && self.defined.contains_key(name) {
             let tmp = self.fresh();
             self.transfer(name.into(), tmp, span);
         }

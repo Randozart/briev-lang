@@ -158,6 +158,9 @@ impl<'a> Functions<'a> {
             return Err("script already ended. Move instructions before endprogram".into());
         }
         let (word, args) = split_ws(text);
+        if text == "}" {
+            return script.close_scope(span);
+        }
         if word == "endprogram" {
             if !self.active.is_empty() {
                 return Err("use RET value inside a definition".into());

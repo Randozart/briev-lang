@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// The closing brace restores the previous location with the updated value.
+pin cargo = R1
+MOV cargo, 40
+pin cargo(R5, aarch64:x19, riscv64:s2) {
+    ADD cargo, 2
+}
+endprogram R1

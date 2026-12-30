@@ -64,11 +64,17 @@ get a separate name environment.
 ordinary allocation. `pin cargo(auto, x86_64:rsi)` selects RSI on x86-64
 and ordinary allocation on the other families. A direct read of a pinned
 portable register sees its owner's value. A reservation alone cannot
-initialize a value. Script entry reserves every named physical destination
-against automatic allocation for the whole entry, even after release.
-Explicit pins can reuse released locations. This conservative policy can
-increase spills. Pins inside helpers, scoped pins, and register classes
-outside the mapped scalar integer set remain future work.
+initialize a value. Use `pin cargo = R5 {` and a closing `}` on its own
+line to return the updated value to its former placement. Nested scopes
+restore the innermost placement first. If another name still owns the
+destination, restoration fails. Close every scope before ending the program.
+
+Automatic values may use a register between pins if their complete live
+interval fits. Both ends of a transfer count as occupied. ABI exclusions
+still apply across the entry. Spill scratch registers avoid every pinned
+location, so heavy pressure can still exhaust scratch space. Script entry
+allocation includes R16–R25 on AArch64 and RV64. Ordinary BLD allocation
+keeps its existing R0–R15 window. Helper pins and branch joins remain open.
 
 ### Private integer functions
 
@@ -629,11 +635,11 @@ declarations {
 ## Registers
 
 `config/bad-registers.dbvl` maps the built-in portable set —
-`r0`-`r15`, `sp`, `pc` — to assembler tokens per target with proof
+`r0`-`r25`, `sp`, `pc` — to assembler tokens per target with proof
 properties (`caller` / `callee` / `ro`):
 
 - A target absent from a row = the register does not exist there
-  (`r14`/`r15` have no x86_64 field: 16 GPRs). Referencing it is a loud
+  (`r14` through `r25` have no x86_64 field: 16 GPRs). Referencing it is a loud
   error, never a silent remap.
 - Properties feed the contract proofs, never codegen branches.
 - `alias result = r0` is source sugar resolved before mapping.

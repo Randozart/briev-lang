@@ -1,6 +1,6 @@
 // ── .bad portable register file — per-target physical mapping ─────────
 // 2026-09-21 (bad-dialect plan): the .bad dialect's built-in portable
-// registers (r0-r15, sp, pc). One row per PORTABLE register; fields are
+// registers (r0-r25, sp, pc). One row per PORTABLE register; fields are
 // per-target: "target:assembler-token:property".
 //
 // - Property tokens: `caller` (caller-saved), `callee` (callee-saved),
@@ -35,6 +35,17 @@ r12: "thumb:r12:caller"; "x86_64:%r14:callee"; "aarch64:x12:caller"; "riscv64:t4
 r13: "x86_64:%r15:callee"; "aarch64:x13:caller"; "riscv64:t5:caller"; "ptx:%rd13:";
 r14: "aarch64:x14:caller"; "riscv64:t6:caller"; "ptx:%rd14:";
 r15: "aarch64:x15:caller"; "riscv64:s1:callee"; "ptx:%rd15:";
+// Extended CPU integer bank. Keep platform, frame and link registers out.
+r16: "aarch64:x19:callee"; "riscv64:s2:callee";
+r17: "aarch64:x20:callee"; "riscv64:s3:callee";
+r18: "aarch64:x21:callee"; "riscv64:s4:callee";
+r19: "aarch64:x22:callee"; "riscv64:s5:callee";
+r20: "aarch64:x23:callee"; "riscv64:s6:callee";
+r21: "aarch64:x24:callee"; "riscv64:s7:callee";
+r22: "aarch64:x25:callee"; "riscv64:s8:callee";
+r23: "aarch64:x26:callee"; "riscv64:s9:callee";
+r24: "aarch64:x27:callee"; "riscv64:s10:callee";
+r25: "aarch64:x28:callee"; "riscv64:s11:callee";
 sp: "thumb:sp"; "x86_64:%rsp"; "aarch64:sp"; "riscv64:sp";
 pc: "thumb:pc:ro"; "x86_64:%rip:ro"; "aarch64:pc:ro"; "riscv64:pc:ro";
 
@@ -112,6 +123,16 @@ r11.w: "aarch64:w11:caller";
 r12.w32: "thumb:r12:caller"; "x86_64:%r14d:callee"; "aarch64:x12:callee"; "riscv64:at4:callee";
 r12.w: "aarch64:w12:caller";
 r13.w32: "x86_64:%r15d:callee"; "aarch64:x13:callee"; "riscv64:at5:callee";
+r16.w: "aarch64:w19:callee";
+r17.w: "aarch64:w20:callee";
+r18.w: "aarch64:w21:callee";
+r19.w: "aarch64:w22:callee";
+r20.w: "aarch64:w23:callee";
+r21.w: "aarch64:w24:callee";
+r22.w: "aarch64:w25:callee";
+r23.w: "aarch64:w26:callee";
+r24.w: "aarch64:w27:callee";
+r25.w: "aarch64:w28:callee";
 r13.w: "aarch64:w13:caller";
 
 f0: "x86_64:%xmm0:caller"; "aarch64:d0:caller"; "riscv64:fa0:caller"; "ptx:%f0:";

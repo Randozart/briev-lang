@@ -176,3 +176,23 @@ The caller saves 42, captures ten, then restores 42. The next pin moves
 42 to the selected register. Adding ten gives 52. Releasing the pin lets
 the compiler choose where to keep 52. Try replacing the second pin with
 `pin cargo = R5`. Compare the assembly and the exit status on each CPU.
+
+### Borrow a register
+
+In [scoped-cargo.bad](../examples/bad/scoped-cargo.bad), what will the
+program return when it reads R1 after the closing brace?
+
+```bad
+pin cargo = R1
+MOV cargo, 40
+pin cargo(R5, aarch64:x19, riscv64:s2) {
+    ADD cargo, 2
+}
+endprogram R1
+```
+
+The inner pin moves 40 out of R1. The addition happens in R5 on x86-64,
+x19 on AArch64 or s2 on RV64. While cargo lives there, the compiler can
+use R1 for another value. The brace puts cargo back into R1 with its
+**current** value, 42. Try moving the addition past the brace and compare
+which register the addition writes.

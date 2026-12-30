@@ -1110,7 +1110,7 @@ fn render_registers(out: &mut String, ledger: &PortabilityLedger) {
     let _ = writeln!(out, "## Portable register bindings\n");
     let _ = writeln!(
         out,
-        "Portable names `r0`–`r15`, `sp`, `pc` and `f0`–`f15` map through \
+        "Portable names `r0`–`r25`, `sp`, `pc` and `f0`–`f15` map through \
          `config/bad-registers.dbvl`. Width views (`.w8`, `.w16`, `.w32` and bare `.w`) are \
          template references; source-level target spellings resolve through the alias table. \
          Properties are `caller` (caller-saved), `callee` (callee-saved) and `ro` (read-only). \
@@ -1169,6 +1169,8 @@ fn render_addressing(out: &mut String, _ledger: &PortabilityLedger) {
         out,
         "The assembly+ allocator uses the portable register window only:\n\n\
          - Integer pool: portable `r0`–`r15` rows that exist on the target.\n\
+         - Linux scalar script entry also admits mapped r16–r25. Pinned locations are excluded \
+         for the entire transfer interval and never used as reload scratches.\n\
          - Float pool: portable `f0`–`f15` rows that exist on the target.\n\
          - `r0` and `f0` are excluded as return registers; parameters reserved by the recipe \
          and registers named in an operation's `clobbers` are excluded.\n\

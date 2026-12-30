@@ -464,9 +464,43 @@ fn run_script(target: &str, dir: &std::path::Path, name: &str, source: &str, exp
 fn run_scripts(target: &str) {
     let dir = tempfile::tempdir().unwrap();
     check_pressure(target, dir.path());
+    if !target.starts_with("x86_64") {
+        run_script(
+            target,
+            dir.path(),
+            "extra_bank",
+            "MOV R25,42\nADD R16,R25,10\nendprogram R16",
+            52,
+        );
+    }
     for (name, source, expected) in [
         ("direct", EXPLICIT, 18),
         ("mixed", MIXED, 42),
+        (
+            "scoped_cargo",
+            include_str!("../examples/bad/scoped-cargo.bad"),
+            42,
+        ),
+        (
+            "nested_pin",
+            "pin x = R1\nMOV x,250\npin x = R2 {\npin x = R0 {\nADD.8 x,10\n}\nADD x,R2\n}\nendprogram R1",
+            8,
+        ),
+        (
+            "automatic_scope",
+            "MOV x,42\npin x = R1 {\nADD x,5\n}\npin y = R1\nMOV y,4\nSUB x,y\nendprogram x",
+            43,
+        ),
+        (
+            "scope_call",
+            "defn bump(x) {\nADD x,1\nRET x\n}\npin n = R1\nMOV n,6\npin n = R0 {\nMOV v,CALL bump(n)\nADD n,v\n}\nendprogram R1",
+            13,
+        ),
+        (
+            "future_pin",
+            "MOV a,42\npin b = R1\nMOV b,6\nADD a,b\nendprogram a",
+            48,
+        ),
         (
             "pinned_call",
             "defn diff(x,y) {\nSUB x,y\nRET x\n}\npin a = R0\npin b = R1\nMOV a,7\nMOV b,30\nMOV delta,CALL diff(b,a)\nADD delta,a\nADD delta,b\nendprogram delta",
@@ -662,6 +696,14 @@ fn pin_rejections_cover_uninitialized_conflicting_and_unavailable_locations() {
         "pin a = R0\npin b(R2, x86_64:rax)",
         "pin a = R0\nMOV R0, 3",
         "pin a = R15",
+        "pin a = R26",
+        "pin a = R1 {\nMOV a, 1",
+        "MOV a, 1\n}",
+        "pin a = R1 {\nMOV a, 1\nendprogram a",
+        "pin a = R1\npin a = R2 {\npin b = R1\n}",
+        "pin a(R1, aarch64:x18)",
+        "pin a(R1, riscv64:s0)",
+        "pin a = R0\npin b(R6, x86_64:rax)",
         "pin a = R8",
         "pin a = sp",
         "pin a(R1, x86_64:eax)",
@@ -685,4 +727,30 @@ fn target_pins_select_real_registers() {
         let entry = asm.split_once("__bad_script_exit:").unwrap().0;
         assert!(entry.matches(token).count() >= 2, "{entry}");
     }
+}
+
+#[test]
+fn released_locations_return_to_the_allocator() {
+    let source = "pin n = R1\nMOV n,5\nunpin n\nMOV free,42\nADD free,n\nendprogram free";
+    let asm = bad::generate(source, "x86_64").unwrap();
+    assert!(asm.contains("movq $42, %rcx"), "{asm}");
+    let alias = "pin n(R2, x86_64:r8)\nMOV n, 5\nendprogram R6";
+    assert!(bad::generate(alias, "x86_64").unwrap().contains("%r8"));
+}
+
+#[test]
+fn extended_bank_holds_call_crossing_values() {
+    let source =
+        "defn inc(x) {\nADD x,1\nRET x\n}\nMOV n,42\nMOV v,CALL inc(1)\nADD n,v\nendprogram n";
+    for (family, callee) in [("aarch64", "x19"), ("riscv64", "s1")] {
+        let asm = bad::generate(source, family).unwrap();
+        assert!(asm.contains(callee), "{asm}");
+    }
+    let asm = bad::generate(source, "x86_64").unwrap();
+    let (before, after) = asm.split_once("call __bad_fn_inc").unwrap();
+    assert!(
+        before.contains("pushq") && before.contains("subq $8, %rsp"),
+        "{asm}"
+    );
+    assert!(after.contains("addq $8, %rsp"), "{asm}");
 }

@@ -21,8 +21,9 @@ callable frames remain open.
 blocks and colon rows in strict assembly. Scalar Linux scripts accept inline
 width lists. [CORE-04, first slice](plans/2026-12-30-161531-playground-and-bad-placement.md)
 adds script entry pins, native exceptions, repinning, release and call
-preservation. Scoped placement, interval reuse, joins and additional
-register classes remain open. Integrate the matching AssemBLOCK and Briev-Site revisions together.
+preservation. [Scoped placement](plans/2026-12-30-165233-bad-placement-lifetimes.md)
+restores updated values, reuses released locations and adds R16–R25 on
+AArch64 and RV64. Branch joins, helper pins and other classes remain open. Integrate the matching AssemBLOCK and Briev-Site revisions together.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

@@ -11,6 +11,7 @@ use crate::backend::bad::registry::BadRegisters;
 use crate::errors::Span;
 use functions::Functions;
 use placement::Placement;
+pub(crate) type PinRanges = std::collections::BTreeMap<String, Vec<(u32, u32)>>;
 use std::collections::HashMap;
 
 pub(crate) fn standalone(
@@ -18,7 +19,7 @@ pub(crate) fn standalone(
     target: &str,
     abi: &[String],
     regs: &BadRegisters,
-) -> Result<Option<BadProgram>, String> {
+) -> Result<Option<(BadProgram, PinRanges)>, String> {
     let parser = Parser::new(source);
     let family = target.split('-').next().unwrap_or_default();
     let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi, family, regs)? else {
@@ -52,7 +53,8 @@ pub(crate) fn standalone(
         return Err("unclosed beginprogram: add endprogram on its own line".into());
     }
     let span = Span::new(0, source.len(), parser.lines[0].2, 0);
-    Ok(Some(functions.finish(script, span)?))
+    let ranges = script.placement.finish()?;
+    Ok(Some((functions.finish(script, span)?, ranges)))
 }
 
 fn starts_script(line: &str) -> bool {
@@ -156,7 +158,7 @@ impl Script {
     fn name(&mut self, text: &str) -> Result<String, String> {
         if !is_ident(text) || text.contains('.') || !text.is_ascii() {
             return Err(format!(
-                "invalid script name `{text}`: use an identifier or R0 through R15"
+                "invalid script name `{text}`: use an identifier or R0 through R25"
             ));
         }
         let lower = text.to_ascii_lowercase();
@@ -177,8 +179,8 @@ impl Script {
         }
         if let Some(i) = index {
             let n = i.parse::<u8>().unwrap_or(u8::MAX);
-            if n > 15 || i != n.to_string() {
-                return Err(format!("unknown register `{text}`: use R0 through R15"));
+            if n > 25 || i != n.to_string() {
+                return Err(format!("unknown register `{text}`: use R0 through R25"));
             }
             return Ok(lower);
         }
@@ -296,7 +298,6 @@ impl Script {
             reserved_regs.extend(self.defined.into_keys());
             reserved_regs.sort();
         }
-        reserved_regs.extend(self.placement.reserved);
         let exit = instr(
             "syscall",
             vec![BadOperand::Name("exit".into()), r0.clone(), r0.clone(), r0],

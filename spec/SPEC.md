@@ -6176,7 +6176,7 @@ core ISA — integer arithmetic/logic/shifts, the signed and unsigned
 compare-and-branch families, sub-width and offset memory ops, stack
 pairs, and a double-precision FP register class with its own branch
 family — is lowered per target through `config/bad-isa.dbvl`; portable
-registers `r0`-`r15`, `sp`, `pc`, `f0`-`f15` map through
+registers `r0`-`r25` (where mapped), `sp`, `pc`, `f0`-`f15` map through
 `config/bad-registers.dbvl` with caller/callee/ro proof properties and
 width tokens (`.w8`/`.w16`/`.w32`). A branch `defn` selects a row by target family and inlines it at each call.
 
@@ -6542,16 +6542,26 @@ a portable register or `auto` for ordinary allocation. Each family
 may appear once. Check all named exceptions against their own register
 tables, including inactive ones. Inside an exception, uppercase `R`
 denotes a portable location and lowercase names denote full-width native
-aliases. The selected location must map to an available integer R0–R15.
+aliases. For example, `x86_64:r8` selects native r8 (portable R6), while
+`x86_64:R8` selects portable R8. Select a mapped integer R0–R25.
+R16–R25 map to x19–x28 on AArch64 and s2–s11 on RV64. They are
+unavailable on x86-64.
 The two immediate expansion registers are reserved. A second pin changes
 the placement. `unpin cargo` releases the active rule, including an auto
 fallback. A direct numbered read is allowed while its symbolic owner is
 initialized and pinned. Writes go through the owner. Native spellings
 in ordinary operands continue to denote symbolic names.
 
-Entry pins survive INLINE and CALL. Private definitions, scoped pins and
-control-flow joins do not yet accept placement statements. The following
-rules also specify the intended behavior of those later extensions.
+Entry pins survive INLINE and CALL. Append `{` to either pin form to
+limit the change to a scope. A standalone `}` restores the previous rule
+for that name, carrying its current value. Scopes nest in reverse closing
+order. A previously unpinned name returns to ordinary allocation. Reject a
+conflicting restoration, unmatched brace or program exit inside a scope.
+Both locations are occupied during a transfer. The allocator may reuse a
+released register for a value whose entire lifetime avoids its reservations.
+
+Private definitions and control-flow joins do not yet accept placement
+statements. The following rules also describe intended extensions.
 
 A first complete destination write can introduce a symbolic name. A pin may
 reserve a location before initialization. Neither a reservation nor reading

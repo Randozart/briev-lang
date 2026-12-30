@@ -66,7 +66,7 @@ CPU assemblers and linkers encode and relax the emitted machine assembly; they a
 
 ## Portable register bindings
 
-Portable names `r0`–`r15`, `sp`, `pc` and `f0`–`f15` map through `config/bad-registers.dbvl`. Width views (`.w8`, `.w16`, `.w32` and bare `.w`) are template references; source-level target spellings resolve through the alias table. Properties are `caller` (caller-saved), `callee` (callee-saved) and `ro` (read-only). A dash means the register does not exist on that target; referencing it there is a compile error, never a silent remap.
+Portable names `r0`–`r25`, `sp`, `pc` and `f0`–`f15` map through `config/bad-registers.dbvl`. Width views (`.w8`, `.w16`, `.w32` and bare `.w`) are template references; source-level target spellings resolve through the alias table. Properties are `caller` (caller-saved), `callee` (callee-saved) and `ro` (read-only). A dash means the register does not exist on that target; referencing it there is a compile error, never a silent remap.
 
 | Register | `x86_64` | `aarch64` | `riscv64` | `thumb` | `ptx` |
 |---|---|---|---|---|---|
@@ -142,6 +142,26 @@ Portable names `r0`–`r15`, `sp`, `pc` and `f0`–`f15` map through `config/bad
 | `r13.w` | — | `w13` (caller) | — | — | — |
 | `r14` | — | `x14` (caller) | `t6` (caller) | — | `%rd14` |
 | `r15` | — | `x15` (caller) | `s1` (callee) | — | `%rd15` |
+| `r16` | — | `x19` (callee) | `s2` (callee) | — | — |
+| `r16.w` | — | `w19` (callee) | — | — | — |
+| `r17` | — | `x20` (callee) | `s3` (callee) | — | — |
+| `r17.w` | — | `w20` (callee) | — | — | — |
+| `r18` | — | `x21` (callee) | `s4` (callee) | — | — |
+| `r18.w` | — | `w21` (callee) | — | — | — |
+| `r19` | — | `x22` (callee) | `s5` (callee) | — | — |
+| `r19.w` | — | `w22` (callee) | — | — | — |
+| `r20` | — | `x23` (callee) | `s6` (callee) | — | — |
+| `r20.w` | — | `w23` (callee) | — | — | — |
+| `r21` | — | `x24` (callee) | `s7` (callee) | — | — |
+| `r21.w` | — | `w24` (callee) | — | — | — |
+| `r22` | — | `x25` (callee) | `s8` (callee) | — | — |
+| `r22.w` | — | `w25` (callee) | — | — | — |
+| `r23` | — | `x26` (callee) | `s9` (callee) | — | — |
+| `r23.w` | — | `w26` (callee) | — | — | — |
+| `r24` | — | `x27` (callee) | `s10` (callee) | — | — |
+| `r24.w` | — | `w27` (callee) | — | — | — |
+| `r25` | — | `x28` (callee) | `s11` (callee) | — | — |
+| `r25.w` | — | `w28` (callee) | — | — | — |
 | `sp` | `%rsp` | `sp` | `sp` | `sp` | — |
 | `pc` | `%rip` (ro) | `pc` (ro) | `pc` (ro) | `pc` (ro) | — |
 | `f0` | `%xmm0` (caller) | `d0` (caller) | `fa0` (caller) | — | `%f0` |
@@ -172,6 +192,7 @@ The portable core does not synthesise x86-style base + index * scale addressing.
 The assembly+ allocator uses the portable register window only:
 
 - Integer pool: portable `r0`–`r15` rows that exist on the target.
+- Linux scalar script entry also admits mapped r16–r25. Pinned locations are excluded for the entire transfer interval and never used as reload scratches.
 - Float pool: portable `f0`–`f15` rows that exist on the target.
 - `r0` and `f0` are excluded as return registers; parameters reserved by the recipe and registers named in an operation's `clobbers` are excluded.
 - Configured integer materialization registers are excluded from homes and spill scratches.

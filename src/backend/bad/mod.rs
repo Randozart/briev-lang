@@ -43,8 +43,10 @@ fn standalone(
 ) -> Result<BadProgram, String> {
     let family = target.split('-').next().unwrap_or(target);
     let abi = regs.abi_args(family);
-    if let Some(script) = crate::parser::bad::script::standalone(source, target, &abi, regs)? {
-        let allocated = crate::backend::bld::alloc::allocate(script, isa, regs, family)?;
+    if let Some((script, pins)) = crate::parser::bad::script::standalone(source, target, &abi, regs)?
+    {
+        let allocated =
+            crate::backend::bld::alloc::allocate_script(script, isa, regs, family, Some(&pins))?;
         check_script_leaves(&allocated)?;
         return Ok(allocated);
     }
