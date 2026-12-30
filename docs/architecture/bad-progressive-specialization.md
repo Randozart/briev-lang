@@ -507,7 +507,7 @@ file offset. Test the final image bytes, including any linker padding.
 | Concurrent execution | Specify atomicity, ordering, scope and barriers independently of volatile access. Require explicit permission before introducing locks or helper calls. |
 | Inspectability | Report final bytes, offsets, padding, relocations and generated startup work alongside instruction and register decisions. Let AssemBLOCK reveal these on demand. |
 
-### Next discussion — hints, required effects and hardware access
+## Low-level optimization and hardware access
 
 The [ISA configuration](../../config/bad-isa.dbvl) already has `fence` and
 `tlbflush` recipes. Ordering memory accesses, invalidating address translations,
@@ -534,6 +534,319 @@ for prefetch and instruction-cache synchronization, and Linux's
 [DMA mapping guide](https://docs.kernel.org/core-api/dma-api-howto.html)
 for ownership transitions and shared-line hazards. These describe specific
 interfaces. Other runtimes and bare-metal boards need their own evidence.
+
+### Cache locality and maintenance
+
+Consider summing prices in a million 16-byte records. The prices occupy
+4 MB in a 16 MB array. A cold scan of interleaved records can touch every
+cache line even though the arithmetic consumes only a quarter of the bytes.
+Measuring the memory traffic is often more informative than counting adds.
+
+For intuition, a simple dependent operation might take one cycle, an L1 hit
+4–5 cycles, L2 10–20, shared L3 30–80 and DRAM 100–400 or more on a desktop
+CPU. These are illustrative orders of magnitude. Cache topology, contention,
+overlapping loads and the specific processor determine the actual cost.
+Never use these estimates to certify a deadline.
+
+```asm
+PREFETCH [inventory + 256]
+PREFETCH.L1 [inventory + 256]
+PREFETCH.L2 [inventory + 512]
+PREFETCH.write [destination]
+```
+
+These are alternative hints. Specify address units, read or write intent,
+desired locality and reuse. Candidate lowerings include x86 PREFETCHT0/T1/NTA,
+AArch64 PRFM, RISC-V Zicbop PREFETCH.R/W and PTX prefetch where applicable.
+Report approximations and omissions. No hint guarantees residency. Measure
+several distances against the hardware prefetcher alone. Excessive prefetch
+can displace useful data or consume bandwidth.
+
+| Proposed operation | Required distinction |
+|---|---|
+| `CACHE.clean [buffer], size` | Propagate dirty data to the required visibility point. |
+| `CACHE.invalidate [buffer], size` | Discard cached copies only under a valid ownership protocol. |
+| `CACHE.flush [buffer], size` | Request clean followed by invalidation with defined scope and completion. |
+| `CACHE.sync_code [program], size` | Make written instructions visible to the specified executing cores. Account for instruction synchronization and platform calls. |
+| Non-temporal store | Express low expected reuse for streams. Separately satisfy visibility and ordering before publishing the result. |
+
+Ranges count bytes. Define zero length, address overflow, line rounding and
+partial first and last lines. If a device overwrites half a line while the
+CPU dirties the other half, careless invalidation can discard CPU writes.
+Require ownership, isolation or a platform-specific safe alternative. Report
+privilege and runtime dependencies. Writing back to a cache hierarchy alone
+does not establish durable storage.
+
+### Layout, vector access and false sharing
+
+```asm
+struct Item {
+    id.32
+    price.32
+    quantity.32
+    category.32
+}
+```
+
+Choose one representation for the same logical access `LOAD price, inventory[index].price`.
+
+| Declaration inside `data` | Physical organization | Workload to test |
+|---|---|---|
+| `inventory: Item[1000000]` | Array of structures, one complete record after another | Update every field of a few items |
+| `inventory.soa: Item[1000000]` | Structure of arrays, contiguous prices | Sum one column |
+| `inventory.aosoa(16): Item[1000000]` | Groups of sixteen, contiguous fields within each group | Vector batches touching several fields |
+
+Expose the offset calculation, group padding and tail handling. Automatic
+layout selection requires proof that observable addresses, aliases, foreign
+interfaces and serialized bytes remain valid. A split record may lack a
+single address. Reject an incompatible address request or require an explicit
+copy with defined write-back semantics.
+
+```asm
+data {
+    isolated counter_a.64 = 0
+    isolated counter_b.64 = 0
+}
+```
+
+Independent writers can still exchange ownership of one line. Compare packed
+counters, `counter_a.64 align(cacheline) = 0` and isolated storage. Alignment
+constrains the start. Isolation also reserves the necessary trailing space.
+Specify the supported line-size range and check placement after linking.
+If the deployment profile cannot establish isolation, report that limitation.
+Isolation does not make updates atomic.
+
+### Branches, scheduling and loops
+
+```asm
+CMP health, 0
+JE.unlikely dead
+CALL update_player()
+```
+
+Use `JE.unlikely` or `JNE.likely` to guide fall-through selection, branch
+inversion, hot/cold section placement and instruction locality. Profile real
+inputs. The annotation cannot command a predictor. For a maximum, compare
+`CMP a, b` followed by `SELECT.gt result, a, b` with `MAX result, a, b`.
+Potential implementations include x86 conditional moves, Arm CSEL, RISC-V
+conditional-zero sequences, PTX selp and Wasm select. Preserve signedness,
+ties, live flags and conditional effects. Speculatively loading an invalid
+address on the formerly untaken path would change behaviour.
+
+```asm
+schedule auto {
+    MUL R0, R1
+    ADD R0, R2
+    MUL R3, R4
+    ADD R3, R5
+}
+```
+
+The scheduler could issue both independent multiplies first if flags, traps
+and operand dependencies permit it. Out-of-order cores may already hide this
+latency. Compare in-order cores and GPU workloads too. `schedule fixed { … }`
+preserves authored order in emitted code. It supplies neither a hardware
+barrier nor a cycle guarantee. Use exact selection when instruction identity
+also matters.
+
+Recognize ordinary loops before requiring annotations. Report trip counts,
+dependencies, reductions, alias assumptions, vector widths and remainder
+handling. Explore inversion, unrolling, fusion, splitting, loop-invariant
+code motion, strength reduction, software pipelining, blocking and tiling.
+Treat `unroll 4 { … }` as a request to transform a runtime loop, distinct
+from compile-time `repeat`. Test lengths 0, 1, 3, 4 and 5, early exits and
+overlapping buffers. Report when register pressure or code growth defeats
+the intended gain.
+
+### SIMD and scalable execution
+
+```asm
+LOAD.4x32 a, [source_a]
+LOAD.4x32 b, [source_b]
+ADD.4x32 result, a, b
+STORE.4x32 [destination], result
+```
+
+Four lanes of 32 bits define the result. A backend can split or scalarize
+when legal. Candidate widths include 128 bits for SSE, NEON and Wasm SIMD,
+256 for AVX and 512 for AVX-512, subject to the particular operation and
+enabled extensions. Arm SVE and RISC-V V allow scalable execution. For
+`ADD.vector.32`, require a logical extent or enclosing loop. Process the
+remaining elements with masks, a reduced active length or a scalar tail.
+Hardware width must never silently change the number of elements updated.
+
+Cover splat and broadcast, gather/scatter, shuffle and permutation, horizontal
+reductions, widening, narrowing, saturation, masks, predicates and fused
+multiply-add. Define inactive-lane values, whether masked addresses can fault,
+and ordering for repeated scatter destinations. Test nonmultiples of the
+vector width with a protected boundary after the last valid element.
+
+### Atomic operations and memory ordering
+
+```asm
+ATOMIC.ADD.relaxed counter, 1
+STORE.release flag, 1
+```
+
+A separate load, add and store can lose an update. Relaxed atomic addition
+protects the counter update. To publish a payload, write it before the release
+store. A reader uses `LOAD.acquire ready, flag` and consumes the payload only
+after observing the corresponding publication. Define the buffer reuse
+protocol separately. Volatile access alone supplies neither guarantee.
+
+Specify the default order for `ATOMIC.ADD`, explicit `FENCE.seq_cst`, CAS
+success and failure orders, exchange, fetch-add/subtract and atomic AND/OR/XOR.
+Distinguish operations returning the old value from update-only forms.
+Lower according to the target memory model, including x86-64, Arm and RISC-V.
+On GPUs identify the participants, such as a workgroup, device or system.
+State alignment, width, progress and lock-free requirements. Report retries,
+fences and helpers. Never introduce a hidden lock into a lock-free contract.
+
+### Floating-point control
+
+Give `ADD.f32`, `MUL.f64` and `FMA.f32` defined precision and rounding.
+Fusing separate operations can change results by rounding once. Preserve
+rounding modes, subnormals, signed zero, NaN behaviour and observable
+exception flags unless the author relaxes a specific guarantee.
+
+```asm
+approx {
+    DIV.f32 result, a, b
+}
+```
+
+For approximate reciprocals or division, specify an input domain, an error
+measure and bound, plus treatment of exceptional inputs. Decide which
+approximations are legal without an explicit bound. A speed objective alone
+cannot authorize relaxed numerical behaviour. Validate cancellation, zeros,
+infinities, NaNs, subnormals and values near the bound.
+
+### Measurement and specialist environments
+
+```asm
+MOV start, cycles()
+CALL expensive_operation()
+MOV elapsed, cycles()
+SUB elapsed, start
+```
+
+A profiling library should identify the counter, units, permissions, scope
+and read overhead. A reference tick may differ from a core cycle. Account
+for wraparound, migration, serialization and compiler motion across sampling
+boundaries. Expose elapsed time, retired instructions, branch misses, cache
+misses, bandwidth, pipeline stalls and GPU occupancy where available. Mark
+unsupported events unavailable. Record multiplexing and sampling limitations.
+
+Compare equivalent outputs on the same target, toolchain and input distribution.
+Record warm versus cold runs, repetitions and spread. Inspect the final
+instructions alongside counters. A lower miss count can coexist with a slower
+program. No benchmark was run for these sketches.
+
+| Specialist environment | Programmer controls to preserve |
+|---|---|
+| Virtual memory and kernels | Page tables, translation invalidation scope, address spaces, privilege transitions, system calls and context switching |
+| Firmware and embedded devices | Reset vectors, memory initialization, image placement, interrupts, DMA, peripheral access and watchdogs |
+| Real-time and power management | Bounded loops, predictable paths, timing analysis, sleep, wait-for-interrupt and wake conditions |
+| GPU programming | Warp or subgroup execution, masks, shared memory, barriers and occupancy |
+| Numerical computing | Matrix operations, reductions, precision and reproducibility |
+| Runtime development | Dynamic code generation, relocation, executable memory policy and instruction synchronization |
+| Debugging | Symbols, breakpoints, source maps, unwind information and optimized variable locations |
+| Memory allocation | Arenas, stack allocation, alignment, page sizes and explicit allocation policies |
+
+## Optimization objectives and enforceable budgets
+
+**Design direction agreed 30 December 2026.** A hint may be ignored. A
+required effect must hold. An exact instruction must survive the promised
+emission stage. An objective ranks legal implementations. A budget excludes
+any implementation whose compliance the toolchain cannot establish.
+
+```asm
+optimize speed {
+    CALL render_frame()
+}
+
+optimize size {
+    CALL initialize_bootloader()
+}
+
+optimize latency {
+    CALL handle_interrupt()
+}
+```
+
+Speed can prioritize steady-state throughput, size the emitted footprint,
+and latency the critical path of one invocation. Report the cost model,
+target and assumptions. A latency objective cannot certify a real-time
+deadline. Define scope at the call boundary. An already compiled external
+callee cannot be reoptimized by annotating its call. Report whether a goal
+affects only the call site, a specialized body or the whole reachable image.
+Keep explicit CALL boundaries intact. Define nesting and tie-breaking before
+permitting competing objectives on the same code.
+
+### Worked example — a boot sector
+
+```asm
+constraints {
+    stack <= 128
+    spills == 0
+    allocation == 0
+}
+```
+
+Assume these declarations cover the boot entry and all reachable callees.
+The image profile separately reserves two signature bytes in a 512-byte
+sector. A possible report for one target follows. All figures are hypothetical.
+
+```text
+Boot entry and reachable code                  verified limits
+Payload before signature padding               438 / 510 bytes
+Peak stack growth                              48 / 128 bytes
+Compiler spill sites                            0 / 0
+Dynamic heap allocations                        0 / 0
+Final image                                     512 bytes
+```
+
+The example leaves 72 padding bytes before the two-byte signature. Even
+a program with zero spills may need stack for calls and preserved registers.
+Define each measurement independently.
+
+| Limit | Evidence needed |
+|---|---|
+| Image or code bytes | Inspect the final linked layout. Distinguish executable text from the complete payload including data, internal padding, startup, helpers and linker stubs. Check the signature separately. |
+| Stack bytes | Bound peak simultaneous growth on every reachable path, including return addresses, saved registers, alignment and outgoing arguments. State interrupt nesting, recursion bounds and where measurement starts. |
+| Spills | Define whether the metric counts static spill sites, slots, bytes or dynamic traffic. The example uses static compiler spill sites. Preserve allocation evidence through downstream passes and distinguish explicit stack storage. |
+| Allocation | For this example forbid reachable dynamic heap allocation, including library and runtime helpers. Treat arenas and dynamic stack growth separately. Establish indirect-call coverage. |
+
+Report each requirement per target as **satisfied**, **exceeded** or
+**unverified**. For a required budget, only satisfied passes. Include the
+responsible call path or artifact location and a practical next step.
+
+* A 511-byte payload exceeds 510 by one byte. Identify the section that
+  crosses the boundary and suggest inspecting padding or a size-oriented build.
+* An external interrupt handler without a stack summary leaves the bound
+  unverified. Request a verified summary or analyze its body. A sampled peak
+  of 48 bytes cannot establish an upper bound.
+* A downstream allocator with no spill evidence leaves a zero-spill requirement
+  unverified even if the earlier portable pass used no spill slots.
+
+Tie the result to the exact target, ABI, feature set, runtime, linker script,
+tool versions and artifact. Recheck after changes to any relevant input.
+Report which checks ran statically, which inspected output and which only
+measured a workload. Never relax a hard requirement to improve a score.
+
+### AssemBLOCK Academy and workbench
+
+Start with a working solution. Add one measurable challenge at a time.
+Compare layouts for the inventory scan, tune a loop without spilling, then
+fit a boot sector into 510 payload bytes while preserving its signature.
+Keep a correctness test beside each budget. Include a variant where the
+same source passes on one architecture and exceeds the stack limit on another.
+
+In the workbench, show the selected objective, limits, remaining headroom
+and evidence on demand. Link a spill to its source value or stack growth
+to a call path. Let the learner remove a pin and compare the result. Keep
+measurement-based challenges separate from verified limits and avoid grading
+a learner on a hardware counter their device cannot expose.
 
 ## Decisions for the next discussion
 
