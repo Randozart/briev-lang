@@ -126,6 +126,9 @@ names and locations, since generated identifiers can change between builds.
 
 ## Draw from Briev
 
+The [G7 proposal](typed-graphics-host.md) describes typed shader imports
+and explicit grouped submissions. The API below is available today.
+
 Import the functions you use from [std/web/webgl.bv](../../lib/std/web/webgl.bv).
 The [browser module](../../lib/glue/web/webgl.js) ships through ordinary
 `frgn` imports. The game supplies the canvas, geometry and draw decisions.
