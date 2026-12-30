@@ -107,7 +107,7 @@ destination, restoration fails. Close every scope before ending the program.
 Automatic values may use a register between pins if their complete live
 interval fits. Both ends of a transfer count as occupied. ABI exclusions
 still apply across the entry. Spill scratch registers avoid every pinned
-location, so heavy pressure can still exhaust scratch space. Script entry
+location, so heavy pressure can still exhaust scratch space. Script entry and private function
 allocation includes R16–R25 on AArch64 and RV64. Ordinary BLD allocation
 keeps its existing R0–R15 window.
 
@@ -126,7 +126,10 @@ A call can be a MOV source, the final status, or a statement with a discarded
 result. Arguments are single values. Bind a nested result to a temporary.
 
 The adapter checks every definition, including unused bodies, with a fresh
-name table per invocation. It expands ordinary calls and INLINE in place.
+name table per invocation. It currently expands ordinary calls and INLINE in place.
+An ordinary call leaves the choice open to future optimizers. Explicit
+INLINE and CALL commit to a boundary at that site. No automatic cost
+comparison is implemented yet.
 A unit allows 64 active expansions and 65,536 units of expansion work.
 Each expansion costs one plus the parameter count and the total trimmed
 instruction bytes before RET, including validation and emitted leaves.
@@ -135,18 +138,27 @@ instruction bytes before RET, including validation and emitted leaves.
 inside a private helper. Parameters and locals have their own placement
 rules. An inline invocation saves the caller's initialized pins, captures
 the return value and restores the caller before writing the result.
-A real leaf saves the callee-saved registers pinned by its body and any
+A machine function saves the callee-saved registers pinned by its body and any
 inlined helpers, then restores them in reverse order. For now the allocator
 excludes helper pin locations from automatic use throughout the enclosing
-entry or leaf. This can increase spills. Close helper scopes before RET.
-Labels and jumps remain confined to the entry.
+entry or machine function. This can increase spills. Close helper scopes before RET.
 
-CALL emits a private machine function. Only the script entry can issue it.
+In [nested-cargo.bad](../../examples/bad/nested-cargo.bad), invoice loops
+over the weights and calls charge. Each expansion gets fresh local labels.
+Branches stay inside their own definition or entry. A definition has one
+final RET. Recursion is rejected across all invocation forms. Repeated
+analysis of nested helper expansions has a separate 1,048,576-unit work
+limit, including passes that revisit a loop.
+
+CALL emits a private machine function. A nested CALL preserves the incoming
+return address in an aligned stack slot on AArch64 and RV64. On x86-64
+the return address is already on the stack. The compiler pads the frame
+when needed to align the stack to 16 bytes before another CALL.
 The allocator reserves the argument registers from the target registry
 before staging any inputs. Values live across CALL need preserved homes.
-The callee can inline helpers. It returns through R0 and must fit without
+The callee can inline helpers or call them. It returns through R0 and must fit without
 spill slots because reload temporaries currently lack a callee-save guarantee.
-The compiler rejects a spilled real leaf. Use INLINE or reduce live values.
+The compiler rejects spills in machine functions. Use INLINE or reduce live values.
 The script entry can use its Linux stack. The existing typed assembly
 `call defn` syntax in authored modules is separate.
 

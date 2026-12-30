@@ -27,13 +27,13 @@ struct Join {
     unresolved: BTreeSet<String>,
 }
 
-fn label(name: &str) -> Result<String, String> {
+fn label(name: &str, namespace: &str) -> Result<String, String> {
     if !is_ident(name) || !name.is_ascii() || name.contains('.') {
         return Err(format!(
             "invalid label {name}. Use a simple name on its own line"
         ));
     }
-    Ok(format!("script_{name}"))
+    Ok(format!("{namespace}script_{name}"))
 }
 
 pub(super) fn arity(op: &str) -> Option<usize> {
@@ -52,6 +52,10 @@ impl Flow {
             labels,
             ..Self::default()
         }
+    }
+
+    pub(super) fn falls_through(&self) -> bool {
+        !self.jumped
     }
 
     pub(super) fn finish(mut self) -> Result<Headers, String> {
@@ -93,7 +97,7 @@ impl Flow {
             return Err(format!("{word} expects {n} values followed by a label"));
         }
         let name = fields[n];
-        let target = label(name)?;
+        let target = label(name, &s.namespace)?;
         let mut operands = fields[..n]
             .iter()
             .map(|arg| s.read(arg, 64))
@@ -161,7 +165,7 @@ impl Flow {
         span: Span,
         following: &[(usize, &str, usize)],
     ) -> Result<(), String> {
-        let local = label(name)?;
+        let local = label(name, &s.namespace)?;
         if !self.seen.insert(name.into()) {
             return Err(format!("duplicate label {name}. Rename one label"));
         }

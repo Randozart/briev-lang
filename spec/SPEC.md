@@ -6560,10 +6560,10 @@ conflicting restoration, unmatched brace or program exit inside a scope.
 Both locations are occupied during a transfer. The allocator may reuse a
 released register for a value whose entire lifetime avoids its reservations.
 
-**Control flow in Linux script entries.** A simple ASCII label
+**Control flow in Linux scripts and private definitions.** A simple ASCII label
 such as `price:` occupies its own line. Use `beginprogram` for a leading
 label. A branch occupies its own line and names a local label in the same
-entry. `JMP price` has no fallthrough. `JZ x, price` and `JNZ x, price`
+entry or definition. `JMP price` has no fallthrough. `JZ x, price` and `JNZ x, price`
 test zero. Binary branches take two integer values and a destination,
 as in `JLE cargo, 20, price`. Compare the full 64-bit values for equality
 (`JEQ`, `JNE`), signed order (`JLT`, `JLE`, `JGT`, `JGE`) or unsigned order
@@ -6573,8 +6573,10 @@ At a join a value is defined only if every predecessor defines it.
 Keep a common placement. Resolve a live disagreement with a leading group
 of unscoped pins or releases as specified below. `unpin` here accepts a
 mix of pinned and free arrivals. A complete overwrite may discard a dead
-incoming value. Duplicate or missing labels, unreachable instructions
-after JMP and branches in private definitions are rejected in this slice.
+incoming value. Reject duplicate or missing labels and unreachable
+instructions after JMP. Each private expansion has its own labels. A
+jump cannot cross an invocation boundary. A definition must have a path
+to its single final RET.
 
 Put a scoped pin opener on its own line. A jump may target a label in
 the same scope or any enclosing scope. Apply each exited scope's saved
@@ -6751,7 +6753,7 @@ endprogram cargo
   locals, including nested scoped pins. Close every scope before RET.
   A pin without braces belongs to this invocation. Read arguments before
   entering the helper and capture its result before restoring caller
-  bindings. Only then write the destination. A real leaf preserves
+  bindings. Only then write the destination. A machine function preserves
   explicitly pinned callee-saved registers, including those used by its
   inline helpers. These rules also apply when caller and helper use the
   same physical register or the result overwrites an input.
@@ -6759,20 +6761,27 @@ endprogram cargo
   invocation discards the result. Arguments and RET operands are literals
   or defined names. Use a temporary for nested expressions. Script calls
   use symbolic names. Existing numbered-register scripts stay available.
-* Ordinary invocations expand inline in this subset. INLINE requires
-  expansion. Neither introduces a call or return-address save. Register
-  pressure can still require spills. Reject expansion beyond 64 active
+* An unqualified invocation permits the compiler to choose a legal
+  boundary per target and call site. The current policy always expands
+  it inline. No cost comparison or optimality guarantee exists yet.
+  The planned portability ledger must distinguish estimates from profile
+  evidence and explain rejected alternatives. INLINE requires
+  expansion at that site. A nested explicit CALL retains its own boundary.
+  Register pressure can still require spills. Reject expansion beyond 64 active
   bodies or the compiler's expansion budget. Never silently introduce a
   machine call to resolve a cycle or resource limit.
-* CALL requires a real machine call even if the result is unused. Only
-  the script entry can issue one in this subset. Use the target integer
+* CALL requires a real machine call even if the result is unused. Both
+  entries and private functions may call other definitions. The combined
+  graph of explicit and implicit invocations must be acyclic, including
+  unused definitions. Use the target integer
   ABI argument registers in order and R0 for the result. Preserve live
   caller values across the boundary. Reject excess arguments and unsupported
-  frames. A private body may itself inline helpers. A CALL at a site such
+  frames, including spills in machine functions. At nested calls preserve
+  the incoming return address and target stack alignment. A CALL at a site such
   as `MOV cargo, CALL triple(6)` has the same arithmetic result as above.
 * Staged extensions include qualified namespace lookup, explicit export
-  for foreign linkage, fresh local labels per expansion and callable
-  non-leaf definitions. Reject ambiguous imports and duplicate exports.
+  for foreign linkage and spill-safe callable frames.
+  Reject ambiguous imports and duplicate exports.
   Recursive edges require an actual permitted boundary, a preserved link
   and a stack-capable profile. An enforced stack-free profile must refuse
   any remaining stack use after allocation. Ordinary calls may eventually

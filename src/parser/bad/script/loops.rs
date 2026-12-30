@@ -77,7 +77,7 @@ pub(super) fn guard(
     if op == "jmp" {
         return None;
     }
-    let name = format!("exit_{}", s.body.len());
+    let name = format!("{}exit_{}", s.namespace, s.body.len());
     operands.push(BadOperand::Name(format!(".{name}")));
     s.body.push(instr(inverse(op), operands, span));
     Some(BadBodyItem::Local(BadLocal { name, span }))

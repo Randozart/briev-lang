@@ -15,7 +15,7 @@ compares full-width results and Linux exit codes with the reference model.
 [CORE-02, first slice](plans/2026-12-30-125652-bad-linux-script.md) runs flat and paired
 integer scripts on x86-64, AArch64 and RV64. [BAD-006 and CORE-02](plans/2026-12-30-140155-bad-script-functions.md)
 add private integer definitions, default inline expansion, INLINE and explicit
-CALL to a leaf. Namespaces, exports, non-leaf machine calls and spill-safe
+CALL to a leaf. Namespaces, exports and spill-safe
 callable frames remain open.
 [CORE-03](plans/2026-12-30-154236-bad-target-cutover.md) requires explicit target
 blocks and colon rows in strict assembly. Scalar Linux scripts accept inline
@@ -29,7 +29,19 @@ reconciliation. [CORE-04d](plans/2026-12-30-180636-bad-script-loops.md)
 adds script loops, conditional back edges and loop header placement groups.
 [CORE-04e](plans/2026-12-30-182437-bad-scope-boundaries.md)
 adds scoped exits in entries and local pins in inline and callable helpers.
-Helper control flow, non-leaf machine calls and additional register classes remain open. Integrate the matching AssemBLOCK and Briev-Site revisions together.
+[Private control flow](plans/2026-12-30-185253-bad-private-control.md)
+adds local labels per expansion, loops and acyclic nested machine calls.
+Spill-safe callable frames and additional register classes remain open. Integrate the matching AssemBLOCK and Briev-Site revisions together.
+
+**Unqualified calls and OPT-01.** [Call policy and private control flow](plans/2026-12-30-185253-bad-private-control.md)
+updates the original BAD-006 inline default. Bare calls permit a per-target,
+per-site decision. They still expand inline today. First compare legal whole
+call and inline candidates using code size, call frequency and site count,
+constant arguments, register pressure, spills and instruction cache costs.
+Respect stack budgets and explicit CALL or INLINE. Explain alternatives,
+rejections, estimates and the selected boundary in the portability ledger.
+Distinguish profile data from estimates. Later evaluate specialization,
+partial inlining and tail calls under the same observability constraints.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

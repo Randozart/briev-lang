@@ -14,6 +14,7 @@
 // To undo: delete src/backend/bad/ + the two config files, revert
 // `BackendKind::Bad`, the targets.dbvl row, and the parser/AST modules.
 
+mod call_frames;
 pub mod comptime;
 pub mod contracts;
 pub mod lint;
@@ -39,35 +40,18 @@ fn standalone(
     source: &str,
     target: &str,
     isa: &registry::BadIsa,
-    regs: &registry::BadRegisters,
+    regs: &mut registry::BadRegisters,
 ) -> Result<BadProgram, String> {
     let family = target.split('-').next().unwrap_or(target);
     let abi = regs.abi_args(family);
     if let Some((script, pins)) = crate::parser::bad::script::standalone(source, target, &abi, regs)?
     {
-        let allocated =
+        let mut allocated =
             crate::backend::bld::alloc::allocate_script(script, isa, regs, family, Some(&pins))?;
-        check_script_leaves(&allocated)?;
+        call_frames::finish(&mut allocated, regs, family)?;
         return Ok(allocated);
     }
     parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))
-}
-
-/// A spilled leaf could use a callee-saved scratch without preserving it.
-/// Keep such bodies inline until the allocator saves its reload scratches.
-fn check_script_leaves(program: &BadProgram) -> Result<(), String> {
-    use crate::ast::bad::{BadBodyItem, BadTopLevel};
-    for item in &program.items {
-        let BadTopLevel::Label(label) = item else { continue };
-        let Some(name) = label.name.strip_prefix("__bad_fn_") else { continue };
-        let spilled = label.body.iter().any(|op| {
-            matches!(op, BadBodyItem::Instr(i) if matches!(i.mnemonic.as_str(), "storeoff" | "loadoff"))
-        });
-        if spilled {
-            return Err(format!("CALL to {name} needs a spill frame. Reduce live values or use INLINE"));
-        }
-    }
-    Ok(())
 }
 
 /// Lower a .bad source to target assembly text.
@@ -102,8 +86,8 @@ pub fn generate_with_notices(
     base_dir: Option<&std::path::Path>,
     friendly: bool,
 ) -> Result<(String, Vec<notices::Notice>), String> {
-    let (isa, regs) = registries();
-    let program = standalone(source, target_triple, &isa, &regs)?;
+    let (isa, mut regs) = registries();
+    let program = standalone(source, target_triple, &isa, &mut regs)?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)
@@ -162,8 +146,8 @@ pub fn generate_configured(
         scratch,
         reserve,
     } = options;
-    let (isa, regs) = registries();
-    let program = standalone(source, target_triple, &isa, &regs)?;
+    let (isa, mut regs) = registries();
+    let program = standalone(source, target_triple, &isa, &mut regs)?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)

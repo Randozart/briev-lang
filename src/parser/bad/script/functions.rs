@@ -25,7 +25,8 @@ pub(super) struct Functions<'a> {
     called: BTreeSet<String>,
     active: Vec<String>,
     pub(super) budget: usize,
-    reserved: usize,
+    work: usize,
+    graph: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn signature(text: &str) -> Result<(&str, Vec<&str>), String> {
@@ -83,7 +84,8 @@ impl<'a> Functions<'a> {
             called: BTreeSet::new(),
             active: Vec::new(),
             budget: 65536,
-            reserved: 0,
+            work: 1048576,
+            graph: BTreeMap::new(),
         };
         // A zero-argument head is also legal in strict assembly. Determine
         // ownership from the first top-level statement before checking RET.
@@ -144,6 +146,35 @@ impl<'a> Functions<'a> {
         for name in self.defs.keys().copied().collect::<Vec<_>>() {
             let args = vec![BadOperand::Int(0); self.defs[name].params.len()];
             self.expand(&mut Script::default(), name, args)?;
+        }
+        self.called.clear();
+        self.check_cycles()
+    }
+
+    // Remove roots until only cycles and their dependents remain. Machine
+    // calls participate even though their bodies are emitted separately.
+    fn check_cycles(&self) -> Result<(), String> {
+        let mut counts: BTreeMap<_, usize> = self.defs.keys().map(|&name| (name, 0)).collect();
+        for child in self.graph.values().flatten() {
+            *counts.get_mut(child.as_str()).unwrap() += 1;
+        }
+        let mut roots: Vec<_> = counts
+            .iter()
+            .filter_map(|(&k, &n)| (n == 0).then_some(k))
+            .collect();
+        while let Some(parent) = roots.pop() {
+            let children = self.graph.get(parent).into_iter().flatten();
+            roots.extend(children.filter_map(|name| {
+                let n = counts.get_mut(name.as_str()).unwrap();
+                *n -= 1;
+                (*n == 0).then_some(name.as_str())
+            }));
+        }
+        if counts.values().any(|&n| n > 0) {
+            return Err(
+                "recursive private call graph. Remove the cycle, including CALL and INLINE edges"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -224,6 +255,12 @@ impl<'a> Functions<'a> {
             .defs
             .get(name)
             .ok_or_else(|| format!("unknown function {name}. Add a private defn"))?;
+        if let Some(parent) = self.active.last() {
+            self.graph
+                .entry(parent.clone())
+                .or_default()
+                .insert(name.into());
+        }
         if params.len() != def.params.len() {
             return Err(format!(
                 "{name} expects {} arguments, got {}",
@@ -261,44 +298,40 @@ impl<'a> Functions<'a> {
         }
         let def = &self.defs[name];
         let (body, result, span) = (def.body, def.result, def.span);
+        // Do not refund actual work when a surrounding loop needs another
+        // placement pass. Nested replays otherwise multiply without bound.
+        let cost = 1 + args.len() + body.iter().map(|l| l.1.len()).sum::<usize>();
+        self.work = self
+            .work
+            .checked_sub(cost)
+            .ok_or("inline analysis too large. Simplify the nested loops")?;
         self.budget = self
             .budget
-            .checked_sub(1 + args.len() + body.iter().map(|l| l.1.len()).sum::<usize>())
+            .checked_sub(cost)
             .ok_or("inline expansion too large. Reduce repeated calls")?;
         self.active.push(name.into());
-        let outer = std::mem::take(&mut script.defined);
-        let conflicts = std::mem::take(&mut script.conflicts);
-        let placement = std::mem::take(&mut script.placement);
-        let late = std::mem::take(&mut script.late);
-        let resolving = std::mem::replace(&mut script.resolving, false);
-        let header = std::mem::replace(&mut script.loop_header, false);
-        script.numbered = Some(false);
+        let mut seed = Script {
+            namespace: format!("{}_", script.fresh()),
+            next_id: script.next_id,
+            numbered: Some(false),
+            ..Script::default()
+        };
         for (&param, arg) in def.params.iter().zip(args) {
-            if script.defined.contains_key(param) {
+            if seed.defined.contains_key(param) {
                 return Err(format!("duplicate parameter {param} in {name}. Rename it"));
             }
-            script.write(param, ("mov", 64), vec![arg], span)?;
+            seed.write(param, ("mov", 64), vec![arg], span)?;
         }
-        for &(offset, text, line) in body {
-            self.line(
-                script,
-                text,
-                Span::new(offset, offset + text.len(), line, 0),
-            )
-            .map_err(|e| format!("in {name} line {line}: {e}"))?;
-        }
-        let value = script
+        let mut inner =
+            super::lower_region(body, self, seed).map_err(|e| format!("in {name}: {e}"))?;
+        let value = inner
             .read(result, 64)
             .map_err(|e| format!("RET in {name}: {e}"))?;
-        // A pinned RET may alias an outer pin. Copy it before the caller
-        // recovers its physical bindings, including in nested expansions.
-        let value = capture_result(script, value, span)?;
-        script.late = late;
-        script.resolving = resolving;
-        script.loop_header = header;
-        script.defined = outer;
-        script.conflicts = conflicts;
-        script.placement = placement;
+        let value = capture_result(&mut inner, value, span)?;
+        script.next_id = inner.next_id;
+        script.helper_pins.extend(inner.helper_pins);
+        script.outgoing = script.outgoing.max(inner.outgoing);
+        script.body.extend(inner.body);
         self.active.pop();
         Ok(value)
     }
@@ -310,11 +343,6 @@ impl<'a> Functions<'a> {
         args: Vec<BadOperand>,
         span: Span,
     ) -> Result<BadOperand, String> {
-        if !self.active.is_empty() {
-            return Err(
-                "CALL requires script entry. Inline the helper inside this definition".into(),
-            );
-        }
         if args.len() > self.abi.len() {
             return Err(format!(
                 "CALL supports {} register arguments here. Reduce arity or use INLINE",
@@ -323,7 +351,7 @@ impl<'a> Functions<'a> {
         }
         // Snapshot before ABI staging, including permutations of argument registers.
         let (args, saved) = script.suspend(args, span);
-        self.reserved = self.reserved.max(args.len());
+        script.outgoing = script.outgoing.max(args.len());
         self.called.insert(name.into());
         for (reg, arg) in self.abi.iter().zip(args) {
             script
@@ -345,8 +373,8 @@ impl<'a> Functions<'a> {
         Ok(result)
     }
 
-    fn preserve_leaf_pins(&self, leaf: &mut Script, span: Span) {
-        let saved: Vec<_> = leaf
+    fn preserve_function_pins(&self, function: &mut Script, span: Span) {
+        let saved: Vec<_> = function
             .helper_pins
             .iter()
             .filter(|r| matches!(self.regs.property(r, self.family), Some(RegProp::Callee)))
@@ -354,31 +382,38 @@ impl<'a> Functions<'a> {
             .map(BadOperand::Name)
             .collect();
         let pushes = saved.iter().map(|r| instr("push", vec![r.clone()], span));
-        leaf.body.splice(..0, pushes);
-        leaf.body
+        function.body.splice(..0, pushes);
+        function
+            .body
             .extend(saved.into_iter().rev().map(|r| instr("pop", vec![r], span)));
     }
 
     pub(super) fn finish(mut self, script: Script, span: Span) -> Result<BadProgram, String> {
-        let mut program = script.finish(span, self.abi[..self.reserved].to_vec());
-        for name in std::mem::take(&mut self.called) {
+        let reserved = self.abi[..script.outgoing].to_vec();
+        let mut program = script.finish(span, reserved);
+        let mut emitted = BTreeSet::new();
+        while let Some(name) = self.called.pop_first() {
+            if !emitted.insert(name.clone()) {
+                continue;
+            }
             let mut regs = self.abi[..self.defs[name.as_str()].params.len()].to_vec();
             let args = regs.iter().cloned().map(BadOperand::Name).collect();
-            let mut leaf = Script::default();
-            let result = self.expand(&mut leaf, &name, args)?;
-            leaf.body.push(instr(
+            let mut function = Script::default();
+            let result = self.expand(&mut function, &name, args)?;
+            function.body.push(instr(
                 "mov",
                 vec![BadOperand::Name("r0".into()), result],
                 span,
             ));
-            regs.extend(leaf.helper_pins.iter().cloned());
-            self.preserve_leaf_pins(&mut leaf, span);
-            leaf.body.push(instr("ret", vec![], span));
+            regs.extend(self.abi[..function.outgoing].iter().cloned());
+            regs.extend(function.helper_pins.iter().cloned());
+            self.preserve_function_pins(&mut function, span);
+            function.body.push(instr("ret", vec![], span));
             program.items.push(BadTopLevel::Label(BadLabel {
                 name: format!("__bad_fn_{name}"),
                 local: false,
                 contracts: Vec::new(),
-                body: leaf.body,
+                body: function.body,
                 reserved_regs: regs,
                 symbolic: true,
                 span,

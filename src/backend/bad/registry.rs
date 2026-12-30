@@ -696,6 +696,19 @@ impl BadRegisters {
         v
     }
 
+    // Installed only after parsing and allocating a standalone script.
+    // The link register must never enter the portable allocation pool.
+    pub(super) fn script_link(&mut self, family: &str, token: &str) {
+        self.regs.insert(
+            "r_link".into(),
+            vec![BadRegEntry {
+                target: family.into(),
+                token: token.into(),
+                prop: RegProp::None,
+            }],
+        );
+    }
+
     /// The assembler token for portable register `reg` on `family`.
     pub fn resolve(&self, reg: &str, family: &str) -> Option<&str> {
         self.regs

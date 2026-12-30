@@ -289,3 +289,40 @@ ready. Leaving the scope puts the updated 42 back into the caller's R1.
 Change 14 to 10. The sum is now 30, so the CPU executes the extra ADD
 and reaches the closing brace with 31. Replace CALL with INLINE and
 compare both results again.
+
+### A helper that calls another helper
+
+In [nested-cargo.bad](../examples/bad/nested-cargo.bad), invoice visits
+six crates. Predict how many times the CPU enters charge and where it
+resumes after each RET.
+
+```bad
+defn charge(weight) {
+    MUL weight, 2
+    RET weight
+}
+defn invoice(count) {
+    MOV total, 0
+next:
+    JZ count, paid
+    MOV amount, CALL charge(count)
+    ADD total, amount
+    SUB count, 1
+    JMP next
+paid:
+    RET total
+}
+MOV bill, CALL invoice(6)
+endprogram bill
+```
+
+The first charge returns 12. Execution resumes at ADD inside invoice.
+The remaining charges are 10, 8, 6, 4 and 2. At zero, JZ skips to paid
+and the second RET returns the total of 42 to the entry. Try invoice(0)
+to see the path that makes no calls to charge.
+
+Replace `CALL invoice(6)` with `INLINE invoice(6)`. The loop now sits
+in the entry. The explicit CALL to charge still runs six times. Try
+`invoice(6)` without either keyword. Today it expands inline too, but
+that spelling lets a future compiler choose separately at each site.
+Use an explicit keyword when the boundary itself matters.

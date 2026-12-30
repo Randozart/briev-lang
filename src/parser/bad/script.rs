@@ -46,8 +46,7 @@ pub(crate) fn standalone(
     let paired = lines[0].1 == "beginprogram";
     functions.validate()?;
     let entry = &lines[usize::from(paired)..];
-    let mut headers = loops::discover(entry);
-    let mut script = lower_entry(entry, &mut functions, &mut headers)?;
+    let mut script = lower_region(entry, &mut functions, Script::default())?;
     if paired && script.status.is_none() {
         return Err("unclosed beginprogram: add endprogram on its own line".into());
     }
@@ -58,22 +57,27 @@ pub(crate) fn standalone(
 
 // Replay only when a back edge adds placement facts. The first entry
 // always supplies the definition set, even if an iteration writes more.
-fn lower_entry(
+fn lower_region(
     lines: &[(usize, &str, usize)],
     functions: &mut Functions<'_>,
-    headers: &mut loops::Headers,
+    seed: Script,
 ) -> Result<Script, String> {
+    let mut headers = loops::discover(lines);
     let labels = scopes::labels(lines)?;
     let budget = functions.budget;
     for _ in 0..16 {
         functions.budget = budget;
         let mut flow = flow::Flow::new(headers.clone(), labels.clone());
-        let script = lower_pass(lines, functions, &mut flow)?;
+        let script = lower_pass(lines, functions, &mut flow, seed.clone())?;
+        let returns = flow.falls_through();
         let next = flow.finish()?;
-        if next == *headers {
+        if !seed.namespace.is_empty() && !returns {
+            return Err("unreachable RET. Add a path to the end of the definition".into());
+        }
+        if next == headers {
             return Ok(script);
         }
-        *headers = next;
+        headers = next;
     }
     Err("loop placement analysis exceeded 16 passes. Simplify the nested joins or pin values at their headers".into())
 }
@@ -82,8 +86,8 @@ fn lower_pass(
     lines: &[(usize, &str, usize)],
     functions: &mut Functions<'_>,
     flow: &mut flow::Flow,
+    mut script: Script,
 ) -> Result<Script, String> {
-    let mut script = Script::default();
     for (i, &(offset, text, line)) in lines.iter().enumerate() {
         let span = Span::new(offset, offset + text.len(), line, 0);
         let mut run = || -> Result<(), String> {
@@ -109,7 +113,7 @@ fn starts_script(line: &str) -> bool {
     ) || matches!(word, "beginprogram" | "endprogram" | "pin" | "unpin")
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Script {
     body: Vec<BadBodyItem>,
     defined: HashMap<String, String>,
@@ -121,6 +125,8 @@ struct Script {
     helper_pins: BTreeSet<String>,
     numbered_used: BTreeSet<String>,
     next_id: usize,
+    namespace: String,
+    outgoing: usize,
     numbered: Option<bool>,
     status: Option<(BadOperand, Span)>,
 }

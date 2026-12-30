@@ -111,6 +111,7 @@ const positive = [
   ["bad", "JLE cargo, 20, price\n", "keyword.other.mnemonic.bad", "bad: compare and branch"],
   ["bad", "JNZ remaining, load\n", "keyword.other.mnemonic.bad", "bad: conditional loop"],
   ["bad", "    pin units = R1 {\n", "keyword.control.bad", "bad: scoped helper pin"],
+  ["bad", "    MOV amount, CALL charge(count)\n", "keyword.control.call.bad", "bad: nested machine call"],
   ["bad", "R25\n", "variable.other.register.bad", "bad: highest portable integer register"],
   ["bad", "pin cargo(R1, x86_64:rdi)\n", "keyword.control.bad", "bad: pin"],
   ["bad", "unpin cargo\n", "keyword.control.bad", "bad: release"],

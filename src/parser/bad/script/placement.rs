@@ -6,7 +6,7 @@
 use super::{BadOperand, BadRegisters, Script, Span, instr, split_ws};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Placement {
     pub(super) live: BTreeMap<String, String>,
     automatic: BTreeSet<String>,
@@ -14,6 +14,7 @@ pub(super) struct Placement {
     scopes: Vec<Scope>,
 }
 
+#[derive(Clone)]
 struct Scope {
     name: String,
     previous: Option<String>,

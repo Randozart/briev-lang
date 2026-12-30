@@ -467,6 +467,7 @@ fn run_scripts(target: &str) {
     check_branches(target, dir.path());
     check_loops(target, dir.path());
     check_scope_boundaries(target, dir.path());
+    check_private_control(target, dir.path());
     if !target.starts_with("x86_64") {
         run_script(
             target,
@@ -638,7 +639,12 @@ fn script_calls_reject_invalid_bindings_and_cycles() {
         "defn f(x) {\nRET x\n}\nMOV a, f(1) trailing",
         "defn f(x) {\nRET x\n}\nMOV r0, f(1)",
         "defn f(x) {\nRET x\n}\nMOV a, CALL f(missing)",
-        "defn f(x) {\nCALL g(x)\nRET x\n}\ndefn g(a) {\nRET a\n}\nendprogram f(1)",
+        "defn f(x) {\nCALL g(x)\nRET x\n}\ndefn g(a) {\nCALL f(a)\nRET a\n}\nendprogram f(1)",
+        "defn f(x) {\nCALL g(x)\nRET x\n}\ndefn g(a) {\nINLINE f(a)\nRET a\n}\nendprogram 0",
+        "defn f(x) {\nJNZ x,out\nRET x\n}\nMOV x,1\nout:\nendprogram f(x)",
+        "defn f(x) {\ninside:\nRET x\n}\nMOV x,1\nJMP inside\nendprogram f(x)",
+        "defn f(x) {\nJZ x,out\nMOV y,4\nout:\nRET y\n}\nendprogram f(1)",
+        "defn f(x) {\nagain:\nJMP again\nRET x\n}\nendprogram f(1)",
         "defn f(a,b,c,d,e,f,g) {\nRET a\n}\nendprogram CALL f(1,2,3,4,5,6,7)",
         "endprogram missing(2)",
     ] {
@@ -1016,4 +1022,59 @@ fn leaf_preserves_explicit_callee_registers() {
             .expect("save before overwriting a callee register");
         assert!(body.contains(restore), "{leaf}");
     }
+}
+
+const NESTED: &str = include_str!("../examples/bad/nested-cargo.bad");
+const CHAIN: &str = "defn inc(x) {\nADD x,1\nRET x\n}\ndefn mid(x) {\nMOV x,CALL inc(x)\nRET x\n}\ndefn outer(x) {\npin x = R1\nMOV y,CALL mid(x)\nADD x,y\nRET x\n}\nendprogram CALL outer(10)";
+
+fn check_private_control(target: &str, dir: &std::path::Path) {
+    run_script(target, dir, "nested_machine", NESTED, 42);
+    run_script(
+        target,
+        dir,
+        "nested_empty",
+        &NESTED.replace("invoice(6)", "invoice(0)"),
+        0,
+    );
+    run_script(target, dir, "chain", CHAIN, 21);
+    let multiple = NESTED.replace(
+        "MOV bill, CALL invoice(6)",
+        "MOV n,3\nnext:\nMOV bill, INLINE invoice(n)\nMOV more, invoice(2)\nADD bill, more",
+    );
+    run_script(target, dir, "two_sites", &multiple, 18);
+    let loops = "defn sum(n) {\nMOV total,0\nnext:\nADD total,n\nSUB n,1\nJNZ n,next\nRET total\n}\nMOV a,sum(4)\nMOV b,INLINE sum(5)\nADD a,b\nendprogram a";
+    run_script(target, dir, "two_back_edges", loops, 25);
+    let scoped = "defn adjust(x) {\npin x = R1\npin x = R2 {\nADD x,1\nJGE x,4,done\nADD x,2\n}\ndone:\nRET R1\n}\nMOV a,CALL adjust(4)\nMOV b,CALL adjust(1)\nADD a,b\nendprogram a";
+    run_script(target, dir, "helper_scopes", scoped, 9);
+}
+
+#[test]
+fn nested_calls_preserve_links() {
+    for (family, save, restore) in [
+        ("aarch64", "str x30", "ldr x30"),
+        ("riscv64", "sd ra", "ld ra"),
+    ] {
+        let asm = bad::generate(CHAIN, family).unwrap();
+        assert_eq!(asm.matches(save).count(), 2, "{asm}");
+        assert_eq!(asm.matches(restore).count(), 2, "{asm}");
+    }
+}
+
+#[test]
+fn nested_x86_calls_align_sp() {
+    let asm = bad::generate(CHAIN, "x86_64").unwrap();
+    let mut depth = 0;
+    for line in asm.lines() {
+        match line.split_whitespace().next().unwrap_or_default() {
+            "pushq" => depth += 8,
+            "popq" => depth -= 8,
+            "subq" if line.ends_with(", %rsp") => depth += 8,
+            "addq" if line.ends_with(", %rsp") => depth -= 8,
+            "call" => assert_eq!(depth % 16, 0, "{asm}"),
+            "ret" => assert_eq!(depth, 8, "{asm}"),
+            name if name.starts_with("__bad_fn_") && name.ends_with(':') => depth = 8,
+            _ => {}
+        }
+    }
+    assert_eq!(asm.matches("call __bad_fn_").count(), 3);
 }

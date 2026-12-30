@@ -193,13 +193,11 @@ fn allocate_label(
     if analysis.order.is_empty() {
         return Ok(l); // no virtuals — physical recipe, untouched
     }
-    let plan = Plan::build(
-        &analysis,
-        regs,
-        family,
-        &l,
-        pins.filter(|_| l.name == "_start"),
-    )?;
+    // Private script functions share the full CPU bank. Their pin
+    // locations are reserved locally and entry intervals do not apply.
+    let empty = PinRanges::new();
+    let local = pins.map(|ranges| if l.name == "_start" { ranges } else { &empty });
+    let plan = Plan::build(&analysis, regs, family, &l, local)?;
     let body = rewrite(&l.body, &plan, isa, l.span)?;
     Ok(BadLabel { body, ..l })
 }
@@ -417,7 +415,7 @@ impl Plan {
         guard_scratches(&intervals, &homes, &pools, label, family)?;
         // A Linux entry starts aligned. An odd x86 save count still
         // needs padding before CALL even when every virtual has a home.
-        let pad_entry = pins.is_some() && !a.calls.is_empty();
+        let pad_entry = pins.is_some() && label == "_start" && !a.calls.is_empty();
         let frame_size = match slots > 0 || pad_entry {
             false => 0,
             true => {
