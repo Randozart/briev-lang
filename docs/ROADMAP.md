@@ -307,10 +307,10 @@ The goal is to surpass C across the suite through general improvements. No bench
 | V5 | Partial · Rubedo `50d7cb3` passed six reference tests and matched 10,240 Escha QKV partials bit for bit | [Rubedo](plans/2026-12-21-185649-rubedo-inference-qualification.md) | Pinned models, multi-prompt logits, tensor initialization, CPU, mixed and device paths, memory, first-token latency, sustained throughput and soak |
 | V6 | Partial | Deterministic verification | Generated cases within contracts, replay, shrinking, bounded exploration, simulated time, scheduler integration and mutation controls |
 
-**V2 graphics follow-up · proposed.** [G7 typed graphics hosts](architecture/typed-graphics-host.md)
-covers ABV imports, checked submissions and the Hall of Stars. Start with
-a failed uniform upload and stationary retry. The [dated plan](plans/2026-12-30-091950-typed-graphics-host.md)
-records the scope. Application migration and physical phone timing remain open.
+**V2 graphics follow-up · in progress.** [G7 typed graphics hosts](architecture/typed-graphics-host.md)
+now has a staged SPEC contract and [explicit WebGL2 uniform groups](plans/2026-12-30-095510-checked-uniforms.md).
+G7.2 derives the host descriptor from the graphics plan. Direct ABV imports,
+application migration and physical phone timing remain open.
 
 ## Research behind the work
 

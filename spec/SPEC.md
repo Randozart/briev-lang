@@ -2935,6 +2935,42 @@ lowering or a capability error. Silent approximation is invalid.
 
 See the [graphics architecture and conformance cases](../docs/architecture/graphics-pipeline.md).
 
+#### 9.9.5 Typed host interfaces and checked submission (Staged)
+
+A typed host and its target artifacts shall describe the same resolved
+draw. Identity includes the entry, dependencies, input paths, element
+types, rates, matrix layout, topology, target capabilities and ABI version.
+Reject stale or mismatched bundles. Reconcile active inputs with device
+reflection at link time. A host field names a shader input independently
+of its device location.
+
+Every active input must have a successful binding on every path reaching
+a draw. A vertex or instance stream must cover the requested count at its
+rate. Reject statically established violations. Elide a check only when
+the proof covers all reaching paths and remains valid at use. Retain
+runtime checks for dynamic sizes, foreign handles, ownership, context
+health and device outcomes. Relinking, release and context loss invalidate
+dependent binding facts. Restoration requires fresh resources and bindings.
+
+An explicit uniform group belongs to one linked program. Before upload,
+validate the group and capture independent values at each stage. Invalid
+preparation cannot submit a prefix. A failed upload invalidates the entire
+group's bindings, including writes the device may have accepted. Retry
+the complete snapshot or discard and supply fresh bindings. Discard cannot
+restore invalidated bindings. A successful upload acknowledges every member
+together. It makes no claim about later clear, draw or presentation.
+
+A checked frame orders upload, optional clear and draw. Stop at the first
+failed phase and preserve its diagnostic. A caller relying on frame success
+must wait for that acknowledgement before retiring pending work. Device
+effects survive later failure and transaction rollback. Success reports
+checked submission only. It does not imply GPU completion.
+
+This section stages the typed contract without admitting new import or
+binding syntax. The [WebGL2 library](../docs/architecture/graphics-pipeline.md#checked-uniform-groups)
+offers explicit dynamic groups. Immediate operations retain their individual
+Boolean results and log semantics.
+
 ## 10. Contracts, invariants, and watchdogs
 
 ### 10.1 Contracts

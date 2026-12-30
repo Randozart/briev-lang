@@ -163,6 +163,32 @@ for a diagnostic, including shader or linker errors. The next operation
 clears the log. Handle checks enforce resource kinds and context ownership
 at runtime. Browser effects cannot be undone by transaction rollback.
 
+### Checked uniform groups
+
+Import `gl_stage`, `gl_commit` and `gl_discard` from `std/web/webgl.bv`.
+Bind geometry first. On one live program, stage each changing uniform
+once. Each stage copies its values immediately, so the same data handle
+can be refilled or released. See the [compiled fixture](../../tests/fixtures/webgl_group.rbv).
+
+* Check each stage. On failure read `gl_log()` before calling
+  `gl_discard(program)`. A rejected append poisons the pending group.
+  A pending group blocks immediate bind and draw on that program.
+* Call `gl_commit(program)` before clearing. It uploads in stage order
+  and checks the group once. On upload failure read the log and retry
+  the same commit, even if the camera has stopped moving. The snapshots
+  are sealed. Alternatively discard and rebind **all** affected inputs.
+  A queued device error may also fail a retry. Bound retries and recreate
+  resources if errors persist.
+* After success check clear and then draw separately. Short-circuit the
+  sequence on failure. Clear operates on a context and cannot infer which
+  program the caller intends to draw. No call rolls back device writes.
+  Release or context loss retires pending groups with their program.
+
+This protocol uses string paths and runtime checks. The
+[typed host design](typed-graphics-host.md) describes future compiler checks.
+
+### Browser verification
+
 To reproduce from the repository root with the browser prerequisites above,
 run the following commands. The [test](../../tests/webgl_host.mjs) builds
 the shaders and embeds them in a temporary copy of the
