@@ -1713,3 +1713,18 @@ The witness describes the update in the HIR body. A consumer still needs
 guard stability, non-wrapping induction, access bounds, and storage
 visibility evidence. Accelerator CPU fallback continues to use its checked
 single-item body inside the existing batch. See the [fallback plan](../plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md).
+
+## Preparing contract proofs · 30 December 2026
+
+[Constant substitution](../plans/2026-12-30-215451-proof-preparation.md)
+uses the same expression traversal for positional arguments and visible
+top-level constants. Each pass substitutes once per original occurrence.
+An argument that contains another parameter name retains its caller meaning.
+Constant expansion may revisit replacements on subsequent rounds, up to
+eight. Parameter names and local shadows hide top-level constants even
+inside a chain. A self-reference leaves the identifier unchanged.
+
+The checker folds a private copy of the goal and each current fact before
+adding inline call postconditions. A new request reads the current bindings
+and path facts again. No proof verdict is cached. The existing call-site
+contract gate and guard consumers retain their original obligations.

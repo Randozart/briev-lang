@@ -2457,8 +2457,8 @@ fn infer_call(name: &str, args: &[Expr], ctx: &mut TypecheckContext) -> Result<T
     // guard, or make the dynamic boundary explicit with Result/Option —
     // the ws_decode idiom). There is no runtime fallback: contracts are
     // pure static proofs.
-    if let Some(contract) = ctx.fn_contracts.get(name).cloned() {
-        let mut goal =
+    if let Some(contract) = ctx.fn_contracts.get(name) {
+        let goal =
             crate::proof_engine::callgate::substitute_params(&contract.pre, &contract.params, args);
         // Fold constants in the goal and facts together; see fold_constants.
         let verdict = prove_with_constants(&goal, ctx);
@@ -5566,21 +5566,16 @@ fn fold_constants(expr: &Expr, ctx: &TypecheckContext) -> Expr {
     if ctx.constant_defs.is_empty() {
         return expr.clone();
     }
-    let live: Vec<&String> = ctx
-        .constant_defs
-        .keys()
-        .filter(|n| !ctx.param_names.contains(*n) && !ctx.local_shadows.contains(*n))
-        .collect();
-    if live.is_empty() {
-        return expr.clone();
-    }
-    let names: Vec<String> = live.iter().map(|n| (*n).clone()).collect();
-    let values: Vec<Expr> = names.iter().map(|n| ctx.constant_defs[n].clone()).collect();
+    let visible = |name: &str| {
+        let value = ctx.constant_defs.get(name)?;
+        if ctx.param_names.contains(name) || ctx.local_shadows.contains(name) {
+            return None;
+        }
+        Some(value)
+    };
     let mut out = expr.clone();
     for _ in 0..8 {
-        let before = out.clone();
-        out = crate::proof_engine::callgate::substitute_params(&out, &names, &values);
-        if out == before {
+        if !crate::proof_engine::callgate::substitute_identifiers(&mut out, &visible) {
             break;
         }
     }
@@ -11644,6 +11639,64 @@ obj R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_constants_preserve_rounds_and_visibility() {
+        let universe = TypeUniverse::new();
+        let mut ctx = TypecheckContext::new(&universe);
+        let id = |n: usize| Expr::Identifier(format!("c{n}"));
+        for i in 0..9 {
+            ctx.constant_defs
+                .to_mut()
+                .insert(format!("c{i}"), id(i + 1));
+        }
+        ctx.constant_defs
+            .to_mut()
+            .insert("c9".into(), Expr::Decimal(42));
+        assert_eq!(fold_constants(&id(0), &ctx), id(8));
+        assert_eq!(fold_constants(&id(2), &ctx), Expr::Decimal(42));
+        ctx.param_names.insert("c5".into());
+        ctx.local_shadows.insert("c7".into());
+        let input = Expr::Tuple(vec![id(1), id(6), id(9)]);
+        assert_eq!(
+            fold_constants(&input, &ctx),
+            Expr::Tuple(vec![id(5), id(7), Expr::Decimal(42)])
+        );
+        ctx.param_names.clear();
+        ctx.local_shadows.clear();
+        ctx.constant_defs.to_mut().insert("c2".into(), id(0));
+        assert_eq!(fold_constants(&id(0), &ctx), id(2));
+        ctx.constant_defs.to_mut().insert("c2".into(), id(2));
+        assert_eq!(fold_constants(&id(0), &ctx), id(2));
+    }
+
+    #[test]
+    fn proof_constants_follow_current_facts_and_shadowing() {
+        use crate::proof_engine::callgate::Verdict;
+        let universe = TypeUniverse::new();
+        let mut ctx = TypecheckContext::new(&universe);
+        let bound = |rhs| {
+            Expr::BinaryOp(
+                BinaryOpKind::Ge,
+                Box::new(Expr::Identifier("x".into())),
+                Box::new(rhs),
+            )
+        };
+        let symbolic = bound(Expr::Identifier("limit".into()));
+        let literal = bound(Expr::Decimal(3));
+        ctx.constant_defs
+            .to_mut()
+            .insert("limit".into(), Expr::Decimal(3));
+        ctx.known_facts.push(symbolic.clone());
+        assert_eq!(prove_with_constants(&literal, &ctx), Verdict::Proven);
+        ctx.local_shadows.insert("limit".into());
+        assert_eq!(prove_with_constants(&literal, &ctx), Verdict::Unproven);
+        ctx.known_facts = vec![literal];
+        ctx.local_shadows.clear();
+        assert_eq!(prove_with_constants(&symbolic, &ctx), Verdict::Proven);
+        ctx.known_facts.clear();
+        assert_eq!(prove_with_constants(&symbolic, &ctx), Verdict::Unproven);
+    }
 
     #[test]
     fn integer_literal_domain_boundaries() {

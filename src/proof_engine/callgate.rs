@@ -1721,64 +1721,68 @@ pub fn prove_precondition(goal: &Expr, facts: &[Expr]) -> Verdict {
 /// Substitute callee parameter names with the actual argument expressions.
 /// An argument referencing its own name is left alone (prevents self-capture).
 pub fn substitute_params(goal: &Expr, params: &[String], args: &[Expr]) -> Expr {
-    fn go(e: &Expr, params: &[String], args: &[Expr]) -> Expr {
-        match e {
-            Expr::Identifier(n) => {
-                if let Some(i) = params.iter().position(|p| p == n) {
-                    if let Some(a) = args.get(i) {
-                        if !matches!(a, Expr::Identifier(an) if an == n) {
-                            return a.clone();
-                        }
-                    }
-                }
-                e.clone()
+    let mut result = goal.clone();
+    substitute_identifiers(&mut result, &|name| {
+        let index = params.iter().position(|p| p == name)?;
+        args.get(index)
+    });
+    result
+}
+
+/// 2026-12-30: one simultaneous substitution on a private proof expression.
+/// Resolve only encountered names. Never descend into a replacement within
+/// this pass. Retire this traversal when proofs refer to resolved bindings.
+pub(crate) fn substitute_identifiers<'a>(
+    expr: &mut Expr,
+    lookup: &impl Fn(&str) -> Option<&'a Expr>,
+) -> bool {
+    let mut changed = false;
+    let mut visit = |child: &mut Expr| {
+        changed |= substitute_identifiers(child, lookup);
+    };
+    match expr {
+        Expr::Identifier(name) => {
+            let Some(value) = lookup(name) else {
+                return false;
+            };
+            if matches!(value, Expr::Identifier(other) if other == name) {
+                return false;
             }
-            Expr::BinaryOp(k, l, r) => Expr::BinaryOp(
-                *k,
-                Box::new(go(l, params, args)),
-                Box::new(go(r, params, args)),
-            ),
-            Expr::UnaryOp(k, inner) => Expr::UnaryOp(*k, Box::new(go(inner, params, args))),
-            Expr::Field(base, f) => Expr::Field(Box::new(go(base, params, args)), f.clone()),
-            Expr::Call(name, c_args, id) => Expr::Call(
-                name.clone(),
-                c_args.iter().map(|a| go(a, params, args)).collect(),
-                *id,
-            ),
-            Expr::MethodCall(recv, name, c_args, id) => Expr::MethodCall(
-                Box::new(go(recv, params, args)),
-                name.clone(),
-                c_args.iter().map(|a| go(a, params, args)).collect(),
-                *id,
-            ),
-            Expr::Reflect(base, target, kind) => {
-                Expr::Reflect(Box::new(go(base, params, args)), target.clone(), *kind)
-            }
-            Expr::Index(base, idx) => Expr::Index(
-                Box::new(go(base, params, args)),
-                Box::new(go(idx, params, args)),
-            ),
-            Expr::Slice {
-                array,
-                start,
-                end,
-                stride,
-            } => Expr::Slice {
-                array: Box::new(go(array, params, args)),
-                start: start.as_ref().map(|x| Box::new(go(x, params, args))),
-                end: end.as_ref().map(|x| Box::new(go(x, params, args))),
-                stride: stride.as_ref().map(|x| Box::new(go(x, params, args))),
-            },
-            Expr::Cast(inner, ty) => Expr::Cast(Box::new(go(inner, params, args)), ty.clone()),
-            Expr::Deref(inner) => Expr::Deref(Box::new(go(inner, params, args))),
-            Expr::AddrOf(inner) => Expr::AddrOf(Box::new(go(inner, params, args))),
-            Expr::Consume(inner) => Expr::Consume(Box::new(go(inner, params, args))),
-            Expr::Tuple(items) => Expr::Tuple(items.iter().map(|x| go(x, params, args)).collect()),
-            Expr::List(items) => Expr::List(items.iter().map(|x| go(x, params, args)).collect()),
-            other => other.clone(),
+            *expr = value.clone();
+            return true;
         }
+        Expr::BinaryOp(_, left, right) | Expr::Index(left, right) => {
+            visit(left);
+            visit(right);
+        }
+        Expr::UnaryOp(_, inner)
+        | Expr::Field(inner, _)
+        | Expr::Reflect(inner, _, _)
+        | Expr::Cast(inner, _)
+        | Expr::Deref(inner)
+        | Expr::AddrOf(inner)
+        | Expr::Consume(inner) => visit(inner),
+        Expr::Call(_, args, _) | Expr::Tuple(args) | Expr::List(args) => {
+            args.iter_mut().for_each(visit);
+        }
+        Expr::MethodCall(receiver, _, args, _) => {
+            visit(receiver);
+            args.iter_mut().for_each(visit);
+        }
+        Expr::Slice {
+            array,
+            start,
+            end,
+            stride,
+        } => {
+            visit(array);
+            for bound in [start, end, stride].into_iter().flatten() {
+                visit(bound);
+            }
+        }
+        _ => {}
     }
-    go(goal, params, args)
+    changed
 }
 
 /// Rename every free occurrence of `from` to `to` (used for `term`).
@@ -2500,6 +2504,41 @@ mod tests {
         let facts = vec![e("off >= 0"), e("off + 2 <= buf.len")];
         let goal = e("off < buf.len && off >= 1");
         assert_eq!(prove_precondition(&goal, &facts), Verdict::Unproven);
+    }
+
+    #[test]
+    fn substitution_is_simultaneous_and_preserves_expression_metadata() {
+        use crate::ast::{ReflectKind, Type, UnaryOpKind};
+        fn nested(value: Expr) -> Expr {
+            let leaf = || Box::new(value.clone());
+            let slice = Expr::Slice {
+                array: leaf(),
+                start: Some(leaf()),
+                end: Some(leaf()),
+                stride: Some(leaf()),
+            };
+            Expr::Tuple(vec![
+                Expr::Call("x".into(), vec![slice, value.clone()], Some(4)),
+                Expr::MethodCall(leaf(), "x".into(), vec![value.clone()], Some(7)),
+                Expr::Index(leaf(), leaf()),
+                Expr::Reflect(leaf(), "x".into(), ReflectKind::Runtime),
+                Expr::List(vec![
+                    Expr::Cast(leaf(), Type::int()),
+                    Expr::UnaryOp(UnaryOpKind::Neg, leaf()),
+                    Expr::Field(leaf(), "x".into()),
+                    Expr::AddrOf(leaf()),
+                    Expr::Deref(leaf()),
+                    Expr::Consume(leaf()),
+                ]),
+            ])
+        }
+        let params = ["x".into(), "y".into()];
+        let args = [e("y"), e("x")];
+        let goal = nested(e("x"));
+        assert_eq!(substitute_params(&goal, &params, &args), nested(e("y")));
+        assert_eq!(substitute_params(&goal, &params, &[]), goal);
+        assert_eq!(substitute_params(&goal, &params, &[e("x")]), goal);
+        assert_eq!(substitute_params(&e("x + y"), &params, &args), e("y + x"));
     }
 
     #[test]

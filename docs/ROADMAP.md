@@ -32,8 +32,14 @@ puts 74–79% of pre-HIR frontend time in the checker. [Casting graphs](plans/20
 now share immutable seed tables while retaining graph-local registrations
 and the owned public API. The shorter paired repeat reduced warm frontend
 edit medians by 19.9–22.1%. The first run had inconsistent timings,
-including a first-compile slowdown that did not recur. Next remeasure
-state seeding and call proof preparation on this baseline.
+including a first-compile slowdown that did not recur.
+[Proof preparation](plans/2026-12-30-215451-proof-preparation.md)
+now looks up visible constants at their uses and updates a private
+expression copy. Preparing goals and facts fell from 3.76–6.44 ms
+to 0.80–0.87 ms. On the same four edits, median time through checked
+HIR fell a further 5.5–9.4%. Next separate the costs of state seeding
+(1.24–5.50 ms) and prover simplification within the proof interval
+(3.70–3.87 ms including reasoning).
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
