@@ -102,13 +102,13 @@ to use local installations. It links generated pairs, checks an incompatible
 pair fails and reads pixels after changing colour, geometry and instance data.
 
 By default the compiler writes to the working directory. Each source stem
-owns three files, for example `paint.vert.glsl`, `paint.frag.glsl` and
-`paint.bindings.json`. Use separate directories for different draws from
+owns four files, for example `paint.vert.glsl`, `paint.frag.glsl`,
+`paint.bindings.json` and `paint.host.json`. Use separate directories for different draws from
 the same stem. Compilation finishes before publication. Files are staged
 together and a failed replacement attempts to restore previous outputs.
-Concurrent readers can observe intermediate states during the three renames.
+Concurrent readers can observe intermediate states during the four renames.
 
-The version 1 JSON manifest describes a triangle draw. Bind by the supplied
+The version 1 `bindings.json` manifest describes a triangle draw. Bind by the supplied
 names and locations, since generated identifiers can change between builds.
 
 * Each attribute has a source path, GLSL name and type. For a tightly packed
@@ -122,7 +122,82 @@ names and locations, since generated identifiers can change between builds.
 * For a one-based GLSL line L at or after `sourceMap.firstLine`, index
   `sourceMap.vertex` or `sourceMap.fragment` at L minus that first line.
   A number points to the corresponding `%id` in the draw report. Null marks
-  scaffolding. Exact Briev source spans are unavailable.
+  scaffolding. This map covers emitted operations. Parameter positions are recorded separately.
+
+### Typed host descriptor
+
+The [descriptor emitter](../../src/graphics/plan/host.rs) derives version 1
+`host.json` from the same resolved draw. After building lighting above,
+verify it against the current source, options and compiler with
+
+```sh
+target/release/brievc build examples/gpu/graphics/lighting.abv --target webgl2 --entry shade --vertex position,normal --instance model --draw projection,light --out target/graphics --check-bundle
+```
+
+This recompiles in memory and compares all four files byte for byte.
+It reports the first missing or stale file and writes nothing. Rebuild
+without `--check-bundle` to replace the bundle. Keep the inputs and output
+directory stable during verification and use.
+
+* The header records the entry, target, profile, topology and binding ABI.
+  Each `fields` entry describes one flattened input in declaration order.
+  Its path, canonical type and rate come from the plan. The one-based
+  `parameter` line and character column identify the entry parameter,
+  shared by all leaves of a record.
+* In lighting, `model` at line 5, column 12 is an instance-rate
+  `Matrix<Float32,4,4>`. Its four columns each occupy 16 bytes, for
+  64 bytes per instance. The layout describes packed upload data.
+* `stages` records compiler demand. Unused leaves have `unused` and null
+  layout and binding. A live binding is a plan value ID scoped to this
+  build. Join on the field path to find the device declaration in
+  `bindings.json`. The driver can still remove inputs during linking.
+* `blake3` fingerprints both shader texts and the binding manifest.
+  `sourceGraph` includes the source bytes and recursively ordered import
+  names and digests, including bundled declarations. A comment-only helper
+  edit invalidates the descriptor even when the shaders are identical.
+  Relocating the tree with unchanged import spellings preserves the bytes.
+
+The [CLI tests](../../tests/graphics_plan.rs) cover source positions,
+rectangular matrices, stale dependencies and failed publication.
+
+## Import a draw into an RBV page
+
+The [complete page](../../tests/fixtures/webgl_import.rbv) selects an entry
+and renames it to keep its own `paint` transaction. The new name is on
+the left. The relative path starts at the importing page.
+
+```briev
+import { makePaint: paint } from "../../examples/gpu/graphics/paint.abv";
+```
+
+Open the canvas with `gl_open`, then call `makePaint(ctx)` once per program.
+The result is a WebGL program handle. On zero, read `gl_log()` immediately.
+Bind data and draw as below. The compiler provides the standard `gl_program`
+binding for the constructor. Keep that name free or import it directly
+from `std/web/webgl.bv`.
+
+```sh
+target/release/brievc check tests/fixtures/webgl_import.rbv --vertex clip,tint
+target/release/brievc build tests/fixtures/webgl_import.rbv --vertex clip,tint --out target/graphics
+```
+
+Open the resulting HTML and click Draw. The triangle covers the canvas
+in dark red. The default HTML contains the shaders, live bindings and
+typed descriptor. The descriptor travels in the manifest's `host` field.
+Its bindings digest refers to the standalone manifest before embedding.
+The [browser test](../../tests/webgl_host.mjs) copies only HTML into a new
+directory, disables networking and samples a pixel before and after a
+transitive helper edit.
+
+Supply each parameter once with `--vertex`, `--instance` or `--draw`.
+For multiple draws qualify **every** parameter by the local name, as in
+`--vertex makePaint.clip,makePaint.tint,shade.position,shade.normal
+--instance shade.model --draw shade.projection,shade.light`.
+Select each source entry once. Rebuild after editing the page, shader
+or helper. The compiler resolves these imports in memory from the RBV
+root. This initial interface covers single-page CLI builds and checks.
+Folio watch integration and compile-time checks on individual `gl_bind`
+calls remain future work.
 
 ## Draw from Briev
 
@@ -136,10 +211,10 @@ The [browser module](../../lib/glue/web/webgl.js) ships through ordinary
 1. Call `gl_open("scene")` with a canvas ID. Opening the same canvas again
    returns its existing context handle. The module assumes exclusive use
    of this WebGL2 context and sets the viewport to the full drawing buffer.
-2. Pass the contents of the three generated files as strings to
+2. Pass both shader texts and the binding manifest as strings to
    `gl_program(ctx, vertex, fragment, bindings)`. Each program owns a vertex
    array and its attribute buffers. The host checks active shader inputs
-   against the manifest. Rebuild all three artifacts together, since
+   against the manifest. Verify the bundle before packaging, since
    reflection cannot detect every stale path or change of divisor.
 3. Allocate zeroed staging storage with `gl_data(ctx, count)` for 1 to
    16,777,216 Float32 values per allocation. Fill it using
@@ -162,6 +237,32 @@ Other operations return Bool. Read `gl_log()` immediately after failure
 for a diagnostic, including shader or linker errors. The next operation
 clears the log. Handle checks enforce resource kinds and context ownership
 at runtime. Browser effects cannot be undone by transaction rollback.
+
+### Checked uniform groups
+
+Import `gl_stage`, `gl_commit` and `gl_discard` from `std/web/webgl.bv`.
+Bind geometry first. On one live program, stage each changing uniform
+once. Each stage copies its values immediately, so the same data handle
+can be refilled or released. See the [compiled fixture](../../tests/fixtures/webgl_group.rbv).
+
+* Check each stage. On failure read `gl_log()` before calling
+  `gl_discard(program)`. A rejected append poisons the pending group.
+  A pending group blocks immediate bind and draw on that program.
+* Call `gl_commit(program)` before clearing. It uploads in stage order
+  and checks the group once. On upload failure read the log and retry
+  the same commit, even if the camera has stopped moving. The snapshots
+  are sealed. Alternatively discard and rebind **all** affected inputs.
+  A queued device error may also fail a retry. Bound retries and recreate
+  resources if errors persist.
+* After success check clear and then draw separately. Short-circuit the
+  sequence on failure. Clear operates on a context and cannot infer which
+  program the caller intends to draw. No call rolls back device writes.
+  Release or context loss retires pending groups with their program.
+
+This protocol uses string paths and runtime checks. The
+[typed host design](typed-graphics-host.md) describes future compiler checks.
+
+### Browser verification
 
 To reproduce from the repository root with the browser prerequisites above,
 run the following commands. The [test](../../tests/webgl_host.mjs) builds

@@ -69,6 +69,18 @@ struct Origins {
 }
 
 impl Origins {
+    // 2026-12-30: arithmetic can publish an address without preserving
+    // its identity. Only a proven identity may discharge a free or null test.
+    fn derived<'a>(inputs: impl IntoIterator<Item = &'a Self>) -> Self {
+        Self {
+            possible: inputs
+                .into_iter()
+                .flat_map(|item| item.possible.iter().cloned())
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     fn exact(token: Val) -> Self {
         Self {
             possible: BTreeSet::from([token.clone()]),
@@ -1074,8 +1086,21 @@ impl<'a> Analyzer<'a> {
                 left,
                 right,
             } => self.eval_short_circuit(state, left, right, breaks),
-            K::Binary { left, right, .. } | K::Within(left, right) => {
-                self.eval_pair(state, left, right, breaks)
+            K::Binary { op, left, right } => {
+                use crate::ast::BinaryOpKind::*;
+                let derived = !matches!(op, Eq | Neq | Lt | Gt | Le | Ge);
+                self.eval_pair(state, (left, right), breaks, derived)
+            }
+            K::Within(left, right) => self.eval_pair(state, (left, right), breaks, false),
+            K::Unary {
+                op: crate::ast::UnaryOpKind::Neg | crate::ast::UnaryOpKind::BitNot,
+                inner,
+            } => {
+                let value = self.expr(state, inner, breaks);
+                ExprResult {
+                    tokens: Origins::derived([&value.tokens]),
+                    ..value
+                }
             }
             K::Unary { inner, .. }
             | K::Field {
@@ -1133,17 +1158,22 @@ impl<'a> Analyzer<'a> {
     fn eval_pair(
         &mut self,
         state: &mut State,
-        left: &HirExpr,
-        right: &HirExpr,
+        (left, right): (&HirExpr, &HirExpr),
         breaks: &mut Vec<State>,
+        derived: bool,
     ) -> ExprResult {
-        if !self.expr(state, left, breaks).continues {
+        let lhs = self.expr(state, left, breaks);
+        if !lhs.continues {
             return ExprResult::diverge();
         }
-        if !self.expr(state, right, breaks).continues {
-            return ExprResult::diverge();
+        let rhs = self.expr(state, right, breaks);
+        if !rhs.continues || !derived {
+            return ExprResult {
+                tokens: Origins::default(),
+                ..rhs
+            };
         }
-        ExprResult::continue_empty()
+        ExprResult::continues(Origins::derived([&lhs.tokens, &rhs.tokens]))
     }
 
     fn eval_index(
@@ -1578,17 +1608,21 @@ impl<'a> Analyzer<'a> {
         callee: &str,
         arg_tokens: &[Origins],
     ) -> ExprResult {
+        if matches!(callee, "PtrAdd#" | "PtrSub#" | "PtrDiff#") {
+            return ExprResult::continues(Origins::derived(arg_tokens));
+        }
         if matches!(
             callee,
-            "Store#"
-                | "Copy#"
-                | "Fill#"
-                | "Keep#"
-                | "SysCall#"
-                | "AtomicStore#"
-                | "AtomicXchg#"
-                | "AtomicCas#"
+            "Load#" | "VolatileLoad#" | "AtomicLoad#" | "AtomicLoadN#"
         ) {
+            let base = arg_tokens.first().cloned().unwrap_or_default();
+            return ExprResult::continues(load_index_tokens(state, base, None));
+        }
+        if matches!(
+            callee,
+            "Store#" | "VolatileStore#" | "Copy#" | "Fill#" | "Keep#" | "SysCall#"
+        ) || crate::intrinsic_signatures::atomic_ordering_start(callee).is_some()
+        {
             self.escape_token_sets(state, arg_tokens);
         }
         ExprResult::continue_empty()
@@ -2430,6 +2464,41 @@ mod tests {
     }
 
     #[test]
+    fn derived_addresses_can_escape_but_cannot_discharge_a_free() {
+        let src = "let sink: Int = 0;
+            defn work() -> Void {
+                let p: Ptr = Malloc#(16);
+                sink = 0;
+                Free#(p);
+                term;
+            };";
+        assert_eq!(plan(src).len(), 1);
+        for value in [
+            "1 + (p as Int)",
+            "-(p as Int)",
+            "PtrSub#(p, 1) as Int",
+            "PtrAdd#(p, 1) as Int",
+        ] {
+            let published = src.replace("sink = 0", &format!("sink = {value}"));
+            assert!(plan(&published).sites().is_empty(), "{value}");
+        }
+        for write in [
+            "AtomicStoreN#(0, p as Int, 8)",
+            "VolatileStore#(0, p as Int, 8)",
+            "AtomicXchg#(0, p as Int)",
+        ] {
+            assert!(
+                plan(&src.replace("sink = 0", write)).sites().is_empty(),
+                "{write}"
+            );
+        }
+        let comparison = src.replace("sink = 0", "sink = ((p as Int) != 0) as Int");
+        assert_eq!(plan(&comparison).len(), 1);
+        let offset = src.replace("Free#(p)", "Free#(PtrAdd#(p, 1))");
+        assert!(plan(&offset).sites().is_empty());
+    }
+
+    #[test]
     fn dynamic_publication_retains_possible_children() {
         let src = "let sink: Int = 0;
         defn run(i: Int) -> Void {
@@ -2444,6 +2513,19 @@ mod tests {
         };";
         let ids = sites(src);
         assert_eq!(ids.len(), 2);
+        for read in [
+            "Load#(PtrAdd#(owner as Ptr, i), 8)",
+            "VolatileLoad#(owner as Ptr, 8)",
+            "AtomicLoad#(owner as Ptr)",
+            "AtomicLoadN#(owner as Ptr, 8)",
+        ] {
+            let loaded = src.replace("owner[i]", read);
+            assert_eq!(
+                plan(&loaded),
+                AllocationLifetimePlan::from_sites([ids[0]]),
+                "{read}"
+            );
+        }
         assert_eq!(plan(&src.replace("owner[i]", "owner[1]")).len(), 2);
         assert_eq!(plan(src), AllocationLifetimePlan::from_sites([ids[0]]));
     }

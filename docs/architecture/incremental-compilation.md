@@ -8,6 +8,95 @@ Native fixture reuse skips only successful native compilation. A separate
 type annotations across checked revisions within one immutable type
 universe. It never restores programs, diagnostics, proofs or test verdicts.
 
+## Imported module parses · 30 December 2026
+
+[First-load ownership](../plans/2026-12-30-154128-module-publication-and-splicing.md)
+is independent of cross-revision parse reuse. On a code module miss the
+resolver borrows the complete module to build an owned selection for that
+import site. It then moves the complete declarations, origins and aliases
+into the per-root cache before returning the selection result, including
+an error. A second site can select a different name from the same file.
+Filtering reads module records and the supplied slices. If filtering ever
+recurses through the module cache, publish before that recursion instead.
+
+Each import replaces exactly one slot in both the declaration and origin
+vectors. Scanning resumes at the same index, so an empty result cannot
+skip a following import. Existing collision and alias checks still run.
+
+The [resolver experiment](../plans/2026-12-30-141637-resolver-declaration-cost.md)
+keeps declaration comparisons local to each resolution. An unrestricted
+path import already includes every selectable name. Selective imports
+and imports with exclusions still walk references to a fixed point.
+Both paths retain traits, rewrite references and propagate aliases.
+
+[Selective dependency closure](../plans/2026-12-30-161647-selective-import-closure.md)
+keeps one pending entry per named declaration. A type and its implementation
+can share a name and contribute different references. Each round first
+retains traits for the selected origins, then collects type, call and state
+references from every newly selected declaration, including those traits.
+Scan the remaining names to add dependencies for the next round.
+
+This works because selection only grows, reference rewriting happens later
+and every name present in the module was eligible for the earlier round.
+An earlier reference cannot acquire a new target during the walk. Cycles
+stop when a round adds no referenced name. Keep the final trait pass.
+Each site still makes its own selection and applies its own aliases.
+Deep chains can still require quadratic name comparisons, even though
+each selected body contributes its references once per site.
+
+Collision and duplicate keys borrow from the current declaration list.
+A merged public name has a single original per module. Conflicting
+aliases are diagnosed during the merge. Only matching keys from different
+origins need the existing exact debug comparison. The first occurrence
+remains the diagnostic witness. Duplicate removal follows collision
+checking and scans backwards for the last occurrence, preserving unkeyed
+items, survivor order and the matching origin for each survivor.
+No borrowed key escapes into a later revision.
+
+The [phase profile](../plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md) compares parse,
+clone and resolution times with 512 declarations. A registered policy
+changes parse inputs. The native policy path reads the registry and
+parses imported units afresh. Reuse will require policy identity and
+fresh module-edge records for that revision.
+
+`ImportResolver::new().with_parse_cache()` retains the last successful
+root's raw imported `.bv` parses, including path-selected formatting.
+`reused_modules()` counts actual hits during the last attempt. Resolution
+failure clears the next revision's inputs. A hit requires the same path
+and exact source string. The lexer and parser run with fixed settings in
+this process. A future mutable parser input must enter this identity or
+disable reuse. Each generation admits up to 128 modules and 4 MiB of
+source. Tree memory is additional and adjacent generations can coexist.
+
+Every revision rereads the registry and files, checks higher-priority
+candidates, reapplies preludes on private copies, and recomputes origins
+and aliases. Other extensions bypass this cache. The default resolver
+keeps no parses across roots. The CLI has no resident session.
+
+## Lexical typing environments · 30 December 2026
+
+[Borrowed program bindings](../plans/2026-12-30-174017-borrowed-hir-bindings.md)
+apply to fresh annotation, session misses and typed verification. Each pass
+collects its own immutable table of globals and constants. A scope borrows
+that table and owns its local declarations. Members seed implicit fields
+where permitted, then parameters. Contracts see those bindings before
+body declarations. [Nested scopes](../plans/2026-12-30-182317-hir-local-scopes.md)
+borrow their nearest nonempty parent. Each starts with an empty map. An initializer
+reads the enclosing binding before its own declaration takes effect.
+
+Lookup walks outward iteratively and consults the program table only after
+all local scopes miss. Entering a scope costs constant time. Reading an
+outer binding can probe each intervening nonempty scope once. A scope
+with one declaration compares its key directly to avoid repeated hashing.
+A local entry with an unknown type masks the outer binding. This includes
+lambda parameters, unknown iteration elements and inconsistent pattern
+alternatives. Leaving the scope restores the previous lookup. Initializer
+bodies each start with independent locals.
+
+The session still owns and compares the complete program binding table.
+No scope reference escapes a pass, and typed verification still runs on
+every replay. This changes neither cache eligibility nor source semantics.
+
 ## Session boundary · 30 December 2026
 
 Callers run resolution, frontend transformations and type checking before
@@ -19,8 +108,15 @@ requires exclusive access while lowering. It has no disk or shared writer.
 Each call builds fresh structural HIR and rejects unresolved frontend nodes.
 Compare the actual inputs read by annotation once per revision. These are
 global and constant binding types, callable results, fields, methods by arity
-and enum tuple payloads. A difference drops all previous annotations.
-Otherwise a callable must match the complete unannotated callable at the
+and enum tuple payloads. A difference invalidates all previous annotations.
+The [replay cost experiment](../plans/2026-12-30-165137-hir-replay-cost.md)
+separates annotation validity from storage reuse. If the raw callable
+still matches at its position, retype the fresh body and refill the saved
+type vector in place. This counts as a miss. A changed callable replaces
+its whole entry, and removed entries are dropped. A failed check still
+publishes nothing.
+
+For a replay hit, all shared inputs must agree and a callable must match the complete unannotated callable at the
 same position, including IDs, contract, body, spans and parameters. Even
 a shift of node IDs can cause a miss. This deliberately sacrifices some
 reuse after insertions. Every program root is annotated again.

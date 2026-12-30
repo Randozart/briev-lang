@@ -170,6 +170,7 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {name} build <file.abv> --target webgl2 --entry NAME [bindings] [--out DIR]"
     )
     .ok();
+    writeln!(out, "  {name} build|check <file.rbv> [--vertex a,b] [--instance c] [--draw d]  Bind imported draws").ok();
     writeln!(out, "  {name} explain graphics <file.abv> --entry NAME [--vertex a,b] [--instance c] [--draw d] [--target logical|webgl2]").ok();
     writeln!(
         out,
@@ -542,26 +543,13 @@ fn run_fmt(args: &[String]) -> Result<(), String> {
     let file = file.ok_or("usage: brievc fmt <file.bv> [--stdout|--check]")?;
     let source =
         std::fs::read_to_string(file).map_err(|e| format!("cannot read '{}': {}", file, e))?;
-    let tokens =
-        briev_compiler::lexer::tokenize(&source).map_err(|e| format!("lex failed: {}", e))?;
-    let mut parser = briev_compiler::parser::Parser::new(tokens, &source);
-    let items = parser
-        .parse_program()
-        .map_err(|e| format!("parse failed: {}", e))?;
-    let formatted = briev_compiler::formatter::format_program_with_comments(&items, &source)
-        .map_err(|e| format!("format failed: {}", e))?;
+    let formatted = briev_compiler::formatter::format_source(&source)
+        .map_err(|e| format!("format failed: {e}"))?;
 
     if check {
         // Round-trip: reformat the formatted output and require a fixed point.
-        let tokens2 = briev_compiler::lexer::tokenize(&formatted)
-            .map_err(|e| format!("re-lex failed: {}", e))?;
-        let mut parser2 = briev_compiler::parser::Parser::new(tokens2, &formatted);
-        let items2 = parser2
-            .parse_program()
-            .map_err(|e| format!("re-parse of formatted output failed: {}", e))?;
-        let reformatted =
-            briev_compiler::formatter::format_program_with_comments(&items2, &formatted)
-                .map_err(|e| format!("re-format failed: {}", e))?;
+        let reformatted = briev_compiler::formatter::format_source(&formatted)
+            .map_err(|e| format!("re-format failed: {e}"))?;
         if formatted != reformatted {
             return Err(format!(
                 "formatting is not idempotent for '{}'\n--- first pass:\n{}\n--- second pass:\n{}",
@@ -611,6 +599,39 @@ fn resolve_build_backend(
     Ok((backend, vulkan_only))
 }
 
+fn draw_rate(args: &[String], index: usize, rates: &mut Vec<String>) -> Result<bool, String> {
+    let flag = &args[index];
+    if !matches!(flag.as_str(), "--vertex" | "--instance" | "--draw") {
+        return Ok(false);
+    }
+    let value = args
+        .get(index + 1)
+        .filter(|v| !v.starts_with('-'))
+        .ok_or_else(|| format!("{flag} requires an input list"))?;
+    rates.extend([flag.clone(), value.clone()]);
+    Ok(true)
+}
+
+fn parse_draw_or_input(
+    args: &[String],
+    index: usize,
+    rates: &mut Vec<String>,
+    file: &mut Option<String>,
+) -> Result<usize, String> {
+    if draw_rate(args, index, rates)? {
+        return Ok(2);
+    }
+    let arg = &args[index];
+    if arg.starts_with('-') {
+        return Err(format!("unknown flag: {arg}"));
+    }
+    if file.is_some() {
+        return Err(format!("unexpected positional argument: '{arg}'"));
+    }
+    *file = Some(arg.clone());
+    Ok(1)
+}
+
 /// Parse `build` subcommand arguments into a `BuildOptions`.
 ///
 /// Accepts:
@@ -638,6 +659,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
     // 2026-10-06 (web bundling): --split emits separate web assets instead of
     // the default single self-contained HTML bundle.
     let mut split_flag = false;
+    let mut draw_rates = vec![];
     let mut stdlib_path: Option<String> = None;
     let mut disable_plugins = Vec::new();
     let mut enable_plugins = Vec::new();
@@ -1012,13 +1034,8 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
             }
             reactor_stall_ms = Some(ms);
             i += consumed;
-        } else if arg.starts_with('-') {
-            return Err(format!("unknown flag: {}", arg));
-        } else if file_path.is_some() {
-            return Err(format!("unexpected positional argument: '{}'", arg));
         } else {
-            file_path = Some(arg.clone());
-            i += 1;
+            i += parse_draw_or_input(args, i, &mut draw_rates, &mut file_path)?;
         }
     }
 
@@ -1095,6 +1112,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         ssr: false,
         dev: false,
         split: split_flag,
+        draw_rates,
         accel_cpu_fallback,
         accel_mode,
         deny_accel_cpu_fallback,
@@ -1583,6 +1601,7 @@ fn run_bounty(args: &[String]) -> Result<(), String> {
         ssr: false,
         dev: false,
         split: false,
+        draw_rates: vec![],
         accel_cpu_fallback: None,
         accel_mode: None,
         deny_accel_cpu_fallback: false,
@@ -2453,18 +2472,20 @@ fn run_check(args: &[String]) -> Result<(), String> {
         let opts = briev_compiler::pipeline::BuildOptions {
             file_path: file_path.clone(),
             validate_ir: true,
+            draw_rates: flags.draw_rates,
             stdlib_path: stdlib_path.clone(),
             ..Default::default()
         };
         return compile::compile_source(&file_path, &source, &opts);
     }
-    compile::check_source_with_options(&file_path, &source, stdlib_path)
+    compile::check_source_with_options(&file_path, &source, stdlib_path, flags.draw_rates)
 }
 
 /// The sub-command flags `check` understands: the optional validate flag,
 /// the optional stdlib path, and the file. Parsed once, additively, with the
 /// flag pair consumed in one hop (no nested scan).
 struct CheckFlags {
+    draw_rates: Vec<String>,
     /// The file argument (the first non-flag token).
     file_path: Option<String>,
     /// The `--stdlib-path` value, when supplied.
@@ -2475,12 +2496,24 @@ struct CheckFlags {
 
 fn parse_check_flags(args: &[String]) -> CheckFlags {
     let mut flags = CheckFlags {
+        draw_rates: vec![],
         file_path: None,
         stdlib_path: None,
         error: None,
     };
     let mut index = 0;
     while index < args.len() {
+        match draw_rate(args, index, &mut flags.draw_rates) {
+            Ok(true) => {
+                index += 2;
+                continue;
+            }
+            Err(error) => {
+                flags.error = Some(error);
+                return flags;
+            }
+            Ok(false) => {}
+        }
         match args[index].as_str() {
             "--stdlib-path" => {
                 // A flag with no value is a mistake, not a no-op: silently

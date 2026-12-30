@@ -475,6 +475,16 @@ and final emission revisions require independent validation. The debug
 comparison still rebuilds from source. Counts and limits are in the
 [measurement record](../plans/2026-12-29-102422-checked-advisory-owner.md).
 
+### Derived address evidence · 30 December 2026
+
+Arithmetic, bit operations, pointer offsets and differences carry possible
+allocation origins from their operands. Comparison results carry none.
+Raw and atomic loads may publish any indexed child of a possible base.
+None of these derived values identifies an exact allocation or proves a
+free. Both solver schedules must agree. The native control in
+[allocation lifetime](../../tests/allocation_lifetime.rs) requires a
+region record when an offset address reaches external state.
+
 ### Allocation lifetime certificates
 
 The allocation lifetime pass runs after release insertion and creation of

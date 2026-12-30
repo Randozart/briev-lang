@@ -440,6 +440,12 @@ impl<'a> Cache<'a> {
         // the build's cwd, independently of the resource-root copies.
         let cwd = std::env::current_dir()?;
         add_tree(&mut hash, &cwd.join("lib").join("boards"))?;
+        // A new local registry can strengthen a previously accepted fixture
+        // even when the installed compiler's resource root is elsewhere.
+        let policies = cwd.join("config/policies.dbv");
+        if policies.try_exists()? {
+            add_file(&mut hash, &policies)?;
+        }
         let macro_lock = cwd.join("macro-lock.toml");
         if macro_lock.try_exists()? {
             add_file(&mut hash, &macro_lock)?;

@@ -11,7 +11,7 @@ stays available. The [G7 plan](../plans/2026-12-30-091950-typed-graphics-host.md
 follows the [graphics hardening programme](../plans/2026-12-29-133617-graphics-hardening.md).
 [SPEC §9.9](../../spec/SPEC.md#99-graphics-evaluation-and-rasterisation-staged)
 remains authoritative. The host examples below are **design sketches**.
-Import resolution, method names and result types are open for review.
+The examples explore typed operations beyond the current constructor API.
 
 ## What the programmer sees
 
@@ -106,7 +106,17 @@ Only successfully initialised, still-valid bindings may be reused. A
 plain integer from foreign code cannot establish resource identity.
 Keep the checked dynamic path for strings and hand-supplied shaders.
 
-## First implementation contract to test
+## First implementation contract
+
+[G7.0 and G7.1](../plans/2026-12-30-095510-checked-uniforms.md) stage the contract
+in SPEC §9.9.5 and implement [dynamic WebGL2 groups](graphics-pipeline.md#checked-uniform-groups).
+The caller explicitly sequences upload, clear and draw and captures the log.
+[G7.2](../plans/2026-12-30-124609-graphics-host-descriptor.md) adds the
+[typed descriptor and bundle check](graphics-pipeline.md#typed-host-descriptor).
+[G7.3](../plans/2026-12-30-131819-rbv-graphics-import.md) implements
+[direct imports](graphics-pipeline.md#import-a-draw-into-an-rbv-page) as
+program constructors. Typed assignments and a combined submission result
+remain future work.
 
 Start with changing uniforms on an already linked program and resident
 geometry. Leave allocation, resize, attribute replacement, release, foreign
@@ -193,7 +203,7 @@ design references inspected on 30 December 2026.
 
 ## Implementation and acceptance
 
-Each stage is proposed. Keep the immediate API as the comparison and
+G7.4 onward is proposed. Keep the immediate API as the comparison and
 rollback path throughout.
 
 | Stage | Deliverable | Evidence required to advance |

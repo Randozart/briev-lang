@@ -2,6 +2,7 @@
 //! declarations so aliases preserve both primitive identity and shape metadata.
 use super::*;
 use crate::{lexer, parser::Parser, type_universe::TypeUniverse};
+use plan::host::{Position, digest};
 use std::{path::PathBuf, rc::Rc};
 
 pub(super) struct Helper {
@@ -46,6 +47,52 @@ impl Imports {
 }
 
 fn parse(source: &str) -> Result<Vec<TopLevel>, String> {
+    parse_items(source, None)
+}
+
+type Sites = BTreeMap<String, BTreeMap<String, Position>>;
+
+// Retain the source token for each parameter, including contextual names
+// and unused parameters with an implicit Int type.
+fn identifier(parser: &Parser<'_>, token: &lexer::Token) -> Option<String> {
+    match token {
+        lexer::Token::Identifier(name) => Some(name.clone()),
+        _ => parser.keyword_as_identifier(token),
+    }
+}
+
+fn parameter_sites(parser: &Parser<'_>, sites: &mut Sites) {
+    use lexer::Token::{Colon, Comma, Defn, LBrace, LParen, RParen};
+    let mut current = None;
+    for triple in parser.tokens.windows(3) {
+        match triple {
+            [(Defn, _), (name, _), _] if current.is_none() => current = identifier(parser, name),
+            [(LBrace, _), ..] => current = None,
+            [
+                (LParen | Comma, _),
+                (token, at),
+                (Colon | Comma | RParen, _),
+            ] => {
+                let Some(name) = &current else { continue };
+                let Some(field) = identifier(parser, token) else {
+                    continue;
+                };
+                let s = parser.make_span(at.clone());
+                let position = Position {
+                    line: s.line,
+                    column: s.column,
+                };
+                sites
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(field, position);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_items(source: &str, parameters: Option<&mut Sites>) -> Result<Vec<TopLevel>, String> {
     let mut parser = Parser::new(lexer::tokenize(source)?, source);
     let mut items = parser.parse_program().map_err(|e| e.to_string())?;
     // The general AST leaves defn spans empty. In the graphics module
@@ -55,16 +102,15 @@ fn parse(source: &str) -> Result<Vec<TopLevel>, String> {
         .tokens
         .windows(2)
         .filter_map(|pair| {
-            let [
-                (lexer::Token::Defn, span),
-                (lexer::Token::Identifier(name), _),
-            ] = pair
-            else {
+            let [(lexer::Token::Defn, span), (name, _)] = pair else {
                 return None;
             };
-            Some((name, span))
+            Some((identifier(&parser, name)?, span))
         })
         .collect();
+    if let Some(map) = parameters {
+        parameter_sites(&parser, map);
+    }
     for item in &mut items {
         if let TopLevel::Definition(d) = item
             && let Some(span) = sites.get(&d.name)
@@ -81,6 +127,9 @@ pub(super) struct Module {
     pub primitives: BTreeMap<String, String>,
     pub helpers: BTreeMap<String, Helper>,
     universe: TypeUniverse,
+    pub sites: Sites,
+    pub digest: String,
+    dependencies: BTreeMap<String, String>,
 }
 
 impl Module {
@@ -95,9 +144,12 @@ impl Module {
             primitives: BTreeMap::new(),
             helpers: BTreeMap::new(),
             universe: TypeUniverse::new(),
+            sites: Sites::new(),
+            digest: String::new(),
+            dependencies: BTreeMap::new(),
         };
         let mut names = std::collections::BTreeSet::new();
-        for item in parse(source)? {
+        for item in parse_items(source, Some(&mut module.sites))? {
             match item {
                 TopLevel::StaticStruct(s) => {
                     unique(&mut names, &s.name)?;
@@ -119,6 +171,9 @@ impl Module {
         for name in module.records.keys() {
             module.validate_record(name, 0, &mut 1024)?;
         }
+        // Hash the exact bytes parsed, with ordered literal edges, never machine paths.
+        module.digest =
+            digest(&serde_json::json!([digest(source), module.dependencies]).to_string());
         Ok(module)
     }
 
@@ -139,7 +194,10 @@ impl Module {
                     "expected a relative .bv helper import, got {relative}"
                 ));
             }
-            Some(imports.resolve(path, relative)?)
+            let resolved = imports.resolve(path, relative)?;
+            self.dependencies
+                .insert(relative.into(), resolved.1.digest.clone());
+            Some(resolved)
         } else {
             None
         };
@@ -170,6 +228,7 @@ impl Module {
             "std/types/tensor.bv" => include_str!("../../lib/std/types/tensor.bv"),
             _ => return Err(format!("unsupported graphics import {path}")),
         };
+        self.dependencies.insert(path.into(), digest(source));
         for item in parse(source)? {
             match item {
                 TopLevel::TypeDef(mut td) if td.name == export => {

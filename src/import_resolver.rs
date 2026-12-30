@@ -110,7 +110,47 @@ fn relative_code_path(path: &str) -> bool {
     path.starts_with("./") || path.starts_with("../")
 }
 
+// 2026-12-30: only raw, successfully parsed plain Briev can cross
+// revisions. Cap retained source and module count independently. These
+// are admission limits, not a bound on the heap size of a parsed tree.
+#[derive(Default)]
+struct ModuleParses {
+    previous: HashMap<PathBuf, (String, Vec<TopLevel>)>,
+    current: HashMap<PathBuf, (String, Vec<TopLevel>)>,
+    bytes: usize,
+    hits: usize,
+}
+
+impl ModuleParses {
+    fn lookup(&mut self, path: &Path, source: &str) -> Option<Vec<TopLevel>> {
+        let (old, items) = self.previous.remove(path)?;
+        if old != source {
+            return None;
+        }
+        let result = items.clone();
+        self.retain(path, old, items);
+        self.hits += 1;
+        Some(result)
+    }
+
+    fn retain(&mut self, path: &Path, source: String, items: Vec<TopLevel>) {
+        self.bytes += source.len();
+        self.current.insert(path.to_owned(), (source, items));
+    }
+
+    fn admits(&self, path: &Path, source: &str) -> bool {
+        path.extension().is_some_and(|ext| ext == "bv")
+            && self.current.len() < 128
+            && source.len() <= (4 << 20) - self.bytes
+    }
+}
+
 pub struct ImportResolver {
+    pub(crate) policies: Option<crate::policy::PolicyRegistry>,
+    policy_graph: crate::policy::Inheritance,
+    policy_ids: HashMap<ModuleKey, u32>,
+    policy_parent: Option<u32>,
+    parses: Option<Box<ModuleParses>>,
     canonical_modules: HashMap<PathBuf, ModuleKey>,
     loaded_modules:
         HashMap<ModuleKey, (Vec<TopLevel>, Vec<String>, Vec<Option<u32>>, PublicAliases)>,
@@ -148,7 +188,7 @@ pub struct ImportResolver {
     /// 2026-09-25 (interop Wave 1 C1): parallel to the FINAL items vector
     /// returned by `resolve_imports` — `None` = root-file or generated item,
     /// `Some(id)` = `modules[id]`. Kept in lockstep with every items
-    /// mutation (remove/splice/dedup/filter) inside `resolve_imports_inner`.
+    /// mutation (splice/dedup/filter) inside `resolve_imports_inner`.
     pub item_origins: Vec<Option<u32>>,
     /// 2026-09-25 (interop Wave 1 C3): per-module dialect prelude. Given a
     /// resolved module path, build the scoped PluginManager whose
@@ -200,7 +240,7 @@ fn retain_module_traits(
 }
 
 /// The name of a top-level item, if it carries one.
-fn item_name(item: &TopLevel) -> Option<&str> {
+pub(crate) fn item_name(item: &TopLevel) -> Option<&str> {
     match item {
         TopLevel::Definition(d) => Some(d.name.as_str()),
         TopLevel::Signature(s) => Some(s.name.as_str()),
@@ -444,7 +484,12 @@ impl ImportResolver {
             stdlib_path: None,
             board_name: None,
             in_progress: HashSet::new(),
-            registry: load_module_registry(),
+            registry: HashMap::new(),
+            parses: None,
+            policies: None,
+            policy_graph: Default::default(),
+            policy_ids: HashMap::new(),
+            policy_parent: None,
             resolved_paths: Vec::new(),
             input_files: Vec::new(),
             missing_candidates: Vec::new(),
@@ -624,6 +669,59 @@ impl ImportResolver {
         None
     }
 
+    fn parse_module(
+        &mut self,
+        specifier: &str,
+        resolved_path: &Path,
+        resolved_str: &str,
+        parse_source: String,
+    ) -> Result<Vec<TopLevel>, String> {
+        let mut cache = self
+            .parses
+            .as_mut()
+            .filter(|cache| cache.admits(resolved_path, &parse_source));
+        if let Some(hit) = cache
+            .as_mut()
+            .and_then(|c| c.lookup(resolved_path, &parse_source))
+        {
+            return Ok(hit);
+        }
+        // 2026-08-06 → 2026-09-25 (Wave 1 C2): imports now lex through the
+        // shared `lex_for_path` (formatted `.f` profiles layout-process,
+        // real token spans for error messages) — same entry as the root
+        // compile path, so an imported module parses EXACTLY like a root
+        // file of its dialect.
+        let tokens = crate::pipeline::lex_for_path(resolved_str, &parse_source)?;
+        let mut parser = crate::parser::Parser::new(tokens, &parse_source);
+        // 2026-12-30: the July parser compatibility fallback (warned
+        // since August) published an empty module after a failed edit.
+        // Only a successful parse can supply declarations to this revision.
+        let program = parser.parse_program().map_err(|error| {
+            format!(
+                "Cannot parse import '{}' at '{}'. Correct the imported source and retry.\n{error}",
+                specifier,
+                resolved_path.display()
+            )
+        })?;
+
+        if let Some(cache) = cache {
+            cache.retain(resolved_path, parse_source, program.clone());
+        }
+        Ok(program)
+    }
+
+    /// Reuse unchanged plain Briev parses from the last successful root.
+    /// Search, reads, preludes and resolution still run on every revision.
+    pub fn with_parse_cache(mut self) -> Self {
+        self.parses = Some(Box::default());
+        self
+    }
+
+    /// Number of imported modules that skipped parsing on this revision.
+    pub fn reused_modules(&self) -> usize {
+        self.parses.as_ref().map_or(0, |cache| cache.hits)
+    }
+
     /// Resolve every import in `items`, splicing resolved module items at
     /// the import sites. Public signature is unchanged since provenance
     /// landed (2026-09-25, Wave 1 C1): callers read the resolved origins
@@ -635,6 +733,14 @@ impl ImportResolver {
     ) -> Result<Vec<TopLevel>, String> {
         // The resolver records dependencies for one compilation. A new
         // root must repeat lookup even if an earlier resolution failed.
+        self.registry = load_module_registry();
+        self.policy_graph = Default::default();
+        self.policy_ids.clear();
+        self.policy_parent = None;
+        if let Some(cache) = &mut self.parses {
+            cache.hits = 0;
+            cache.bytes = 0;
+        }
         self.loaded_modules.clear();
         self.canonical_modules.clear();
         self.in_progress.clear();
@@ -647,8 +753,14 @@ impl ImportResolver {
         self.accelerated_module = None;
         self.root_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let root_origins = vec![None; items.len()];
-        let (mut items, origins, _aliases) =
-            self.resolve_imports_inner(items, root_origins, file_path)?;
+        let resolved = self.resolve_imports_inner(items, root_origins, file_path);
+        if let Some(cache) = &mut self.parses {
+            cache.previous = std::mem::take(&mut cache.current);
+            if resolved.is_err() {
+                cache.previous.clear();
+            }
+        }
+        let (mut items, origins, _aliases) = resolved?;
         // #288: carry provenance past later passes that reorder declarations.
         debug_assert_eq!(items.len(), origins.len());
         for (item, origin) in items.iter_mut().zip(&origins) {
@@ -656,13 +768,16 @@ impl ImportResolver {
                 render.source_path = Some(self.modules[*origin as usize].source_path.clone());
             }
         }
+        if self.policies.is_some() {
+            std::mem::take(&mut self.policy_graph).apply(&mut items, &origins);
+        }
         self.item_origins = origins;
         Ok(items)
     }
 
     /// The recursion core: identical to the old `resolve_imports`, except
     /// every mutation of `items` mirrors on `origins` at the SAME index
-    /// (remove⇔remove, splice⇔splice) so the two vectors never desync —
+    /// (splice⇔splice) so the two vectors never desync —
     /// an origins/items desync would misattribute C4 collisions.
     /// `origins` enters aligned with `items` (root call: all `None`;
     /// module call from `resolve_import`: all `Some(module id)`).
@@ -706,16 +821,18 @@ impl ImportResolver {
                     importer_reference_names(&items, &origins, importer_origin)
                 })
             };
+            self.policy_parent = importer_origin;
             let (resolved, resolved_origins, resolved_aliases) =
                 self.resolve_import(&import, file_path, importer_refs)?;
             if resolved_origins.contains(&importer_origin) {
                 references = None;
             }
             self.merge_public_aliases(&mut aliases, resolved_aliases)?;
-            items.remove(index);
-            origins.remove(index);
-            items.splice(index..index, resolved);
-            origins.splice(index..index, resolved_origins);
+            // 2026-12-30: replace the import in one splice per vector so
+            // the suffix moves at most once. Revisit this index even for
+            // an empty expansion, or the next import would be skipped.
+            items.splice(index..=index, resolved);
+            origins.splice(index..=index, resolved_origins);
         }
 
         // 2026-12-18 (#307): a declaration imported publicly and also pulled
@@ -727,7 +844,7 @@ impl ImportResolver {
         // 2026-09-26 (Wave 1 C4): the pre-dedup collision gate — see
         // `check_cross_module_collisions`. Replaces `record_imported_names`,
         // which only saw pairs inside ONE splice pass.
-        self.check_cross_module_collisions(&items, &origins, &aliases)?;
+        self.check_cross_module_collisions(&items, &origins)?;
 
         // 2026-06-13: Dedup items (2026-09-25: survivors keep their origins)
         let (items, origins) = dedup_items_with_origins(items, origins)?;
@@ -886,10 +1003,13 @@ impl ImportResolver {
         &self,
         items: &[TopLevel],
         origins: &[Option<u32>],
-        aliases: &PublicAliases,
     ) -> Result<(), String> {
         assert_origins_aligned(items.len(), origins.len(), "checking collisions")?;
-        let mut seen: HashMap<(String, String), (Option<u32>, String, String)> = HashMap::new();
+        // 2026-12-30: a merged alias table has one original per (origin, name).
+        // Equal keys and origins therefore already imply equal original names.
+        // Revisit this if aliases ever become declaration-specific. Defer the
+        // exact dump comparison until two different origins share a key.
+        let mut seen = HashMap::new();
         for (item, origin) in items.iter().zip(origins) {
             if matches!(item, TopLevel::Impl(_)) {
                 continue;
@@ -897,11 +1017,8 @@ impl ImportResolver {
             let Some(key) = collision_key(item) else {
                 continue;
             };
-            let original = Self::original_item_name(&key.1, *origin, aliases);
-            let dump = format!("{:?}", item);
-            if let Some((prior_origin, prior_original, prior_dump)) = seen.get(&key) {
-                if (*prior_origin == *origin && prior_original == &original) || prior_dump == &dump
-                {
+            if let Some(&(prior_origin, prior)) = seen.get(&key) {
+                if prior_origin == *origin || format!("{prior:?}") == format!("{item:?}") {
                     continue;
                 }
                 return Err(format!(
@@ -910,11 +1027,11 @@ impl ImportResolver {
                      order. Fix: rename one side with a selective import \
                      (`{{ Local: Exported }}`) or make the two definitions identical.",
                     key.1,
-                    Self::origin_side(&self.modules, *prior_origin),
+                    Self::origin_side(&self.modules, prior_origin),
                     Self::origin_side(&self.modules, *origin),
                 ));
             }
-            seen.insert(key, (*origin, original, dump));
+            seen.insert(key, (*origin, item));
         }
         Ok(())
     }
@@ -1229,6 +1346,51 @@ impl ImportResolver {
         Ok(items)
     }
 
+    fn canonical_policy_edge(&mut self, identity: &Path) {
+        if self.policies.is_some()
+            && let Some(key) = self.canonical_modules.get(identity).cloned()
+        {
+            self.policy_edge(&key);
+        }
+    }
+
+    fn parse_import_unit(
+        &mut self,
+        key: &ModuleKey,
+        id: u32,
+        path: &Path,
+        source: String,
+    ) -> Result<Vec<TopLevel>, String> {
+        let display = path.to_string_lossy();
+        let Some(registry) = &self.policies else {
+            return self.parse_module(&key.specifier, path, &display, source);
+        };
+        let tokens = crate::pipeline::lex_for_path(&display, &source)?;
+        let mut parser = crate::parser::Parser::new(tokens, &source);
+        let (program, strict) = registry
+            .parse_unit(&mut parser)
+            .map_err(|error| format!("{display}: {error}"))?;
+        if strict {
+            self.policy_graph.strict.insert(id);
+        }
+        self.policy_ids.insert(key.clone(), id);
+        self.policy_edge(key);
+        Ok(program)
+    }
+
+    fn policy_edge(&mut self, key: &ModuleKey) {
+        if self.policies.is_none() {
+            return;
+        }
+        if let (Some(parent), Some(&id)) = (self.policy_parent, self.policy_ids.get(key)) {
+            self.policy_graph
+                .edges
+                .entry(parent)
+                .or_default()
+                .insert(id);
+        }
+    }
+
     fn resolve_import(
         &mut self,
         import: &Import,
@@ -1296,6 +1458,7 @@ impl ImportResolver {
         }
 
         let cache_key = ModuleKey::new(import, source_file);
+        self.policy_edge(&cache_key);
         if let Some((cached, sed_names, cached_origins, cached_aliases)) =
             self.loaded_modules.get(&cache_key)
         {
@@ -1512,6 +1675,7 @@ impl ImportResolver {
         let identity = resolved_path
             .canonicalize()
             .map_err(|error| format!("Cannot resolve {}: {error}", resolved_path.display()))?;
+        self.canonical_policy_edge(&identity);
         if let Some((cached, sed_names, origins, aliases)) = self
             .canonical_modules
             .get(&identity)
@@ -1554,7 +1718,7 @@ impl ImportResolver {
         // declarations today. Data kinds cannot reach here: the `.dbv`/
         // `.dbvl` arm above owns them (explicit data specifiers load typed
         // constants; implicit ones are the diagnostic-enrichment case).
-        let resolved_str = resolved_path.to_string_lossy().to_string();
+        let resolved_str = resolved_path.to_string_lossy();
         let parse_source = match classify(&resolved_path) {
             Some(SourceKind::Rendered) => {
                 crate::pipeline::preprocess_source_for_path(&resolved_str, &source)?.briev_source
@@ -1562,24 +1726,8 @@ impl ImportResolver {
             _ => source,
         };
 
-        // 2026-08-06 → 2026-09-25 (Wave 1 C2): imports now lex through the
-        // shared `lex_for_path` (formatted `.f` profiles layout-process,
-        // real token spans for error messages) — same entry as the root
-        // compile path, so an imported module parses EXACTLY like a root
-        // file of its dialect.
-        let tokens = crate::pipeline::lex_for_path(&resolved_str, &parse_source)?;
-        let mut parser = crate::parser::Parser::new(tokens, &parse_source);
-        // 2026-12-30: the July parser compatibility fallback (warned
-        // since August) published an empty module after a failed edit.
-        // Only a successful parse can supply declarations to this revision.
-        let mut imported_program = parser.parse_program().map_err(|error| {
-            format!(
-                "Cannot parse import '{}' at '{}'. Correct the imported source and retry.\n{error}",
-                import.path(),
-                resolved_path.display()
-            )
-        })?;
-
+        let mut imported_program =
+            self.parse_import_unit(&cache_key, m_id, &resolved_path, parse_source)?;
         self.run_module_prelude(import.path(), &resolved_str, &mut imported_program)?;
         // 2026-09-27 (interop Wave 2 C1 — the graft pattern, bridge design
         // record §"The graft pattern"): a `.sbv` module grafts its
@@ -1645,24 +1793,22 @@ impl ImportResolver {
         // id and keep the same public alias mapping: diamond test).
         self.in_progress.remove(&identity);
         self.canonical_modules.insert(identity, cache_key.clone());
-        self.loaded_modules.insert(
-            cache_key,
-            (
-                resolved.clone(),
-                vec![],
-                resolved_origins.clone(),
-                resolved_aliases.clone(),
-            ),
-        );
-
-        self.filter_items_with_origins(
+        // 2026-12-30: filtering borrows the complete module and returns
+        // owned items. Move the originals into the cache once that borrow
+        // ends. Keep the unfiltered module even on a projection error.
+        let projection = self.filter_items_with_origins(
             &resolved,
             &resolved_origins,
             &[],
             &import.symbols,
             importer_refs,
             &resolved_aliases,
-        )
+        );
+        self.loaded_modules.insert(
+            cache_key,
+            (resolved, vec![], resolved_origins, resolved_aliases),
+        );
+        projection
     }
 
     fn resolve_accelerated_import(
@@ -1886,6 +2032,54 @@ impl ImportResolver {
         renames
     }
 
+    /// 2026-12-30: selection grows monotonically. Each declaration's
+    /// references are fixed until rewriting, so remove it from the pending
+    /// list once scanned. Keep entries per declaration, not per spelling:
+    /// a type and its impl may both contribute dependencies. Recompute if
+    /// rewriting ever moves inside the closure.
+    fn expand_selection(items: &[TopLevel], origins: &[Option<u32>], keep: &mut HashSet<String>) {
+        let mut pending: Vec<_> = items
+            .iter()
+            .filter_map(|item| Self::item_name(item).map(|name| (name, item)))
+            .collect();
+        let has_traits = items.iter().any(|item| matches!(item, TopLevel::Trait(_)));
+        let mut refs = HashSet::new();
+        loop {
+            // 2026-11-13 (stdlib constants): a kept trait's DEFAULT method
+            // bodies reference the module's own imports (`& U8_MAX` inside
+            // `put_u32_be`). Retain same-module traits BEFORE the ref walk so
+            // their bodies join the closure — running retention only after
+            // the loop dropped every constant (and transitively every name)
+            // the defaults read: the trait item is reachable only through
+            // `retain_module_traits`, never through `item_name(keep)`, so
+            // its refs never entered the fixpoint and the typechecker saw
+            // `undefined variable 'U8_MAX'` in every named-import unit.
+            if has_traits {
+                retain_module_traits(items, origins, keep);
+            }
+            refs.clear();
+            pending.retain(|&(name, item)| {
+                if !keep.contains(name) {
+                    return true;
+                }
+                refs.extend(referenced_type_names(item));
+                refs.extend(referenced_function_names(item));
+                // Keep state read or written by a retained body at splice.
+                refs.extend(referenced_state_names(item));
+                false
+            });
+            let before = keep.len();
+            for &(name, _) in &pending {
+                if let Some(dependency) = refs.take(name) {
+                    keep.insert(dependency);
+                }
+            }
+            if keep.len() == before {
+                break;
+            }
+        }
+    }
+
     /// 2026-08-06 (Phase 11): filter imported items by the EXPORTED names and
     /// apply selective renames (`{ Local: Exported }`). Preserves the D3
     /// transitive-referenced-type closure and the file-private (sed) filter.
@@ -1932,46 +2126,11 @@ impl ImportResolver {
         // iter_map_loop) — a generic adapter body calls its `_loop` sibling,
         // which must be in scope or the call resolves to the raw-type
         // fallback and the body fails to typecheck.
-        let mut changed = true;
-        while changed {
-            changed = false;
-            // 2026-11-13 (stdlib constants): a kept trait's DEFAULT method
-            // bodies reference the module's own imports (`& U8_MAX` inside
-            // `put_u32_be`). Retain same-module traits BEFORE the ref walk so
-            // their bodies join the closure — running retention only after
-            // the loop dropped every constant (and transitively every name)
-            // the defaults read: the trait item is reachable only through
-            // `retain_module_traits`, never through `item_name(keep)`, so
-            // its refs never entered the fixpoint and the typechecker saw
-            // `undefined variable 'U8_MAX'` in every named-import unit.
-            retain_module_traits(items, origins, &mut keep);
-            let mut refs: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for item in items {
-                if Self::item_name(item).map_or(false, |n| keep.contains(n)) {
-                    for r in referenced_type_names(item) {
-                        refs.insert(r);
-                    }
-                    for r in referenced_function_names(item) {
-                        refs.insert(r);
-                    }
-                    // A kept defn's reads/writes of module `let`/`const` state
-                    // must keep that state, or the body loses it at splice.
-                    for r in referenced_state_names(item) {
-                        refs.insert(r);
-                    }
-                }
-            }
-            for item in items {
-                if Self::item_name(item).map_or(false, |n| keep.contains(n)) {
-                    continue;
-                }
-                if Self::item_name(item).map_or(false, |n| refs.contains(n)) {
-                    if let Some(n) = Self::item_name(item) {
-                        keep.insert(n.to_string());
-                        changed = true;
-                    }
-                }
-            }
+        // 2026-12-30: an unrestricted path import already retains every
+        // selectable name. Always-imported items survive independently.
+        // Restore the walk if filtering gains another exclusion mechanism.
+        if !keep_all || !sed_names.is_empty() {
+            Self::expand_selection(items, origins, &mut keep);
         }
         retain_module_traits(items, origins, &mut keep);
 
@@ -2360,7 +2519,7 @@ fn sbv_field_pins(
     }
 }
 
-fn item_key(item: &TopLevel) -> Option<(String, String)> {
+fn item_key(item: &TopLevel) -> Option<(&'static str, &str)> {
     // 2026-08-28: name-only keys — the typechecker holds ONE signature per
     // callable name (fn_param_types/fn_return_types are name-keyed), so
     // same-name defns cannot coexist in one module; keeping both would also
@@ -2369,23 +2528,23 @@ fn item_key(item: &TopLevel) -> Option<(String, String)> {
     // semantics. Overloads per se are a language-feature track (would need
     // call-site signature resolution + backend name mangling).
     match item {
-        TopLevel::Definition(d) => Some(("def".into(), d.name.clone())),
-        TopLevel::Transaction(t) => Some(("txn".into(), t.name.clone())),
-        TopLevel::StateDecl(s) => Some(("state".into(), s.name.clone())),
-        TopLevel::Trigger(trg) => Some(("trigger".into(), trg.name.clone())),
-        TopLevel::TriggerBinding { name, .. } => Some(("trg_binding".into(), name.clone())),
-        TopLevel::Cell(c) => Some(("cell".into(), c.name.clone())),
-        TopLevel::Constant(c) => Some(("const".into(), c.name.clone())),
-        TopLevel::Signature(s) => Some(("sig".into(), s.name.clone())),
-        TopLevel::ForeignBinding(fb) => Some(("frgn".into(), fb.foreign_name.clone())),
-        TopLevel::Obj(s) => Some(("struct".into(), s.name.clone())),
-        TopLevel::Enum(e) => Some(("enum".into(), e.name.clone())),
-        TopLevel::TypeDef(t) => Some(("typedef".into(), t.name.clone())),
-        TopLevel::Trait(t) => Some(("trait".into(), t.name.clone())),
-        TopLevel::Impl(i) => Some(("impl".into(), i.target.clone())),
-        TopLevel::RenderBlock(r) => Some(("render".into(), r.struct_name.clone())),
-        TopLevel::LinkDependency(l) => Some(("link".into(), l.path.clone())),
-        TopLevel::ResourceDecl(r) => Some(("rsrc".into(), r.name.clone())),
+        TopLevel::Definition(d) => Some(("def", &d.name)),
+        TopLevel::Transaction(t) => Some(("txn", &t.name)),
+        TopLevel::StateDecl(s) => Some(("state", &s.name)),
+        TopLevel::Trigger(trg) => Some(("trigger", &trg.name)),
+        TopLevel::TriggerBinding { name, .. } => Some(("trg_binding", name)),
+        TopLevel::Cell(c) => Some(("cell", &c.name)),
+        TopLevel::Constant(c) => Some(("const", &c.name)),
+        TopLevel::Signature(s) => Some(("sig", &s.name)),
+        TopLevel::ForeignBinding(fb) => Some(("frgn", &fb.foreign_name)),
+        TopLevel::Obj(s) => Some(("struct", &s.name)),
+        TopLevel::Enum(e) => Some(("enum", &e.name)),
+        TopLevel::TypeDef(t) => Some(("typedef", &t.name)),
+        TopLevel::Trait(t) => Some(("trait", &t.name)),
+        TopLevel::Impl(i) => Some(("impl", &i.target)),
+        TopLevel::RenderBlock(r) => Some(("render", &r.struct_name)),
+        TopLevel::LinkDependency(l) => Some(("link", &l.path)),
+        TopLevel::ResourceDecl(r) => Some(("rsrc", &r.name)),
         _ => None,
     }
 }
@@ -2396,11 +2555,11 @@ fn item_key(item: &TopLevel) -> Option<(String, String)> {
 /// name-only fallback for items that carry a name but no dedup key (top-level
 /// `let`, `init`) so the retired `record_imported_names`' protection for
 /// those names is not lost.
-fn collision_key(item: &TopLevel) -> Option<(String, String)> {
+fn collision_key(item: &TopLevel) -> Option<(&'static str, &str)> {
     if let Some(key) = item_key(item) {
         return Some(key);
     }
-    item_name(item).map(|n| ("named".into(), n.to_string()))
+    item_name(item).map(|n| ("named", n))
 }
 
 /// Keep the LAST occurrence of each named top-level item — local/recent
@@ -2434,20 +2593,21 @@ fn dedup_items_with_origins(
     origins: Vec<Option<u32>>,
 ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
     assert_origins_aligned(items.len(), origins.len(), "deduplicating")?;
-    use std::collections::HashMap;
-    let mut last_indices: HashMap<(String, String), usize> = HashMap::new();
-    for (i, item) in items.iter().enumerate() {
+    // 2026-12-30: first seen in reverse is the last lexical occurrence.
+    // Keep unkeyed items and move both vectors together only on a duplicate.
+    let mut seen = HashSet::new();
+    let mut keep = vec![true; items.len()];
+    for (i, item) in items.iter().enumerate().rev() {
         if let Some(key) = item_key(item) {
-            last_indices.insert(key, i);
+            keep[i] = seen.insert(key);
         }
     }
-    let mut result: Vec<TopLevel> = Vec::with_capacity(items.len());
-    let mut result_origins: Vec<Option<u32>> = Vec::with_capacity(origins.len());
-    for (i, (item, origin)) in items.into_iter().zip(origins).enumerate() {
-        let keep = match item_key(&item) {
-            Some(key) => last_indices[&key] == i,
-            None => true,
-        };
+    if !keep.contains(&false) {
+        return Ok((items, origins));
+    }
+    let mut result = Vec::with_capacity(items.len());
+    let mut result_origins = Vec::with_capacity(origins.len());
+    for ((item, origin), keep) in items.into_iter().zip(origins).zip(keep) {
         if keep {
             result.push(item);
             result_origins.push(origin);
@@ -3312,6 +3472,51 @@ mod tests {
         p.parse_program().expect("test root parses")
     }
 
+    #[test]
+    fn dedup_preserves_unkeyed_items_and_last_origins_in_source_order() {
+        let items = parse_root(
+            "const a: Int = 1; let x: Int = 2; const b: Int = 3; \
+             const a: Int = 4; let x: Int = 5; const a: Int = 6;",
+        );
+        let origins = (0..6).map(Some).collect();
+        let (items, origins) = dedup_items_with_origins(items, origins).unwrap();
+        assert_eq!(origins, [Some(1), Some(2), Some(4), Some(5)]);
+        let names: Vec<_> = items.iter().map(ImportResolver::item_name).collect();
+        assert_eq!(names, [Some("x"), Some("b"), Some("x"), Some("a")]);
+    }
+
+    #[test]
+    fn cached_identical_imports_still_conflict_after_one_source_changes() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("main.bv");
+        let text = "const shared: Int = 4;";
+        fs::write(dir.path().join("first.bv"), text).unwrap();
+        let second = dir.path().join("second.bv");
+        fs::write(&second, text).unwrap();
+        let input = || parse_root("import \"./first.bv\"; import \"./second.bv\";");
+        let mut cached = ImportResolver::new().with_parse_cache();
+        for hits in [0, 2] {
+            let items = cached.resolve_imports(input(), &root).unwrap();
+            assert_eq!(cached.reused_modules(), hits);
+            assert_eq!(
+                items.iter().filter_map(item_name).collect::<Vec<_>>(),
+                ["shared"]
+            );
+        }
+        fs::write(second, "const shared: Int = 5;").unwrap();
+        let error = cached.resolve_imports(input(), &root).unwrap_err();
+        let fresh = ImportResolver::new()
+            .resolve_imports(input(), &root)
+            .unwrap_err();
+        assert_eq!(error, fresh);
+        assert!(
+            error.contains("'shared' conflicts")
+                && error.contains("first.bv")
+                && error.contains("second.bv"),
+            "{error}"
+        );
+    }
+
     /// Positional root-shadows-import is retired: a root defn and an
     /// imported defn sharing a key would have an order-dependent winner
     /// (SPEC 7.2: import order never changes meaning) — now a hard error
@@ -3926,12 +4131,17 @@ mod tests {
         let src = dir.path().join("main.bv");
         fs::write(&src, "").unwrap();
 
-        let mut resolver = ImportResolver::new();
+        let mut resolver = ImportResolver::new().with_parse_cache();
         resolver.add_search_path(dir.path().to_path_buf());
+        resolver
+            .resolve_imports(import_program("mod", vec![]), &src)
+            .unwrap();
+        assert_eq!(resolver.modules.len(), 2);
         resolver.plugin_factory = Some(default_factory());
         let items = import_program("mod", vec![]);
         let result = resolver.resolve_imports(items, &src).unwrap();
 
+        assert_eq!(resolver.reused_modules(), 2);
         assert!(
             resolver.modules.iter().any(|m| m.specifier == "std/io.bv"),
             "native prelude's std bundle must load: {:?}",
@@ -4300,6 +4510,67 @@ mod tests {
             "module state read by a kept defn must be pulled in by the \
              state-closure pass: {names:?}"
         );
+    }
+
+    #[test]
+    fn newly_reached_module_contributes_trait_default_dependencies() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("inner.bv"),
+            "trait Tag { defn tag(s: Self) -> Int { term tagValue(); }; };
+             defn tagValue() -> Int { term 42; };
+             defn helper() -> Int { term 0; };",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("outer.bv"),
+            "import \"./inner.bv\"; defn exposed() -> Int { term helper(); };",
+        )
+        .unwrap();
+        let mut resolver = ImportResolver::new();
+        let input = import_program("./outer.bv", vec!["exposed".into()]);
+        let items = resolver
+            .resolve_imports(input, &dir.path().join("main.bv"))
+            .unwrap();
+        let names = source_names(&items);
+        assert_eq!(names, ["Tag", "tagValue", "helper", "exposed"]);
+        let origins = &resolver.item_origins;
+        assert!(origins[0].is_some());
+        assert_eq!(origins[..3], [origins[0]; 3]);
+        assert_ne!(origins[0], origins[3]);
+    }
+
+    fn source_names(items: &[TopLevel]) -> Vec<String> {
+        let aliases = PublicAliases::new();
+        items
+            .iter()
+            .filter_map(ImportResolver::item_name)
+            .map(|name| ImportResolver::original_item_name(name, None, &aliases))
+            .collect()
+    }
+
+    #[test]
+    fn selective_cycle_keeps_late_state_and_excludes_unrelated_declarations() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("main.bv");
+        fs::write(
+            dir.path().join("cycle.bv"),
+            "const terminalValue: Int = 7;
+             defn unrelated() -> Int { term 8; };
+             defn rightSide() -> Int { term leftSide() + terminalValue; };
+             defn leftSide() -> Int { term rightSide(); };
+             defn exposed() -> Int { term leftSide(); };",
+        )
+        .unwrap();
+        let mut resolver = ImportResolver::new().with_parse_cache();
+        for hits in [0, 1] {
+            let input = import_program("./cycle.bv", vec!["exposed".into()]);
+            let items = resolver.resolve_imports(input, &root).unwrap();
+            assert_eq!(resolver.reused_modules(), hits);
+            let names = source_names(&items);
+            assert_eq!(names, ["terminalValue", "rightSide", "leftSide", "exposed"]);
+            assert_eq!(resolver.item_origins, [Some(0); 4]);
+        }
     }
 
     #[test]
@@ -4885,6 +5156,51 @@ mod tests {
                 assert_eq!(name, "MyBump");
             }
             other => panic!("expected useBump call, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn adjacent_imports_project_independent_selections_in_place() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("main.bv");
+        fs::write(dir.path().join("empty.bv"), "").unwrap();
+        fs::write(
+            dir.path().join("values.bv"),
+            "defn first -> Int { term 1; }; defn second -> Int { term 2; };",
+        )
+        .unwrap();
+        let input = || {
+            let mut items = parse_root("const startValue: Int = 0;");
+            items.extend(import_program("./empty.bv", vec![]));
+            items.push(TopLevel::Import(Import::literal(
+                "./values.bv",
+                vec![("renamed".into(), "first".into())],
+            )));
+            items.extend(import_program("./values.bv", vec!["second".into()]));
+            items.extend(import_program("./values", vec!["first".into()]));
+            items.extend(parse_root("const endValue: Int = 3;"));
+            items
+        };
+        let mut resolver = ImportResolver::new().with_parse_cache();
+        for hits in [0, 2] {
+            let items = resolver.resolve_imports(input(), &root).unwrap();
+            assert_eq!(resolver.reused_modules(), hits);
+            let names: Vec<_> = items.iter().filter_map(item_name).collect();
+            assert_eq!(
+                names,
+                ["startValue", "renamed", "second", "first", "endValue"]
+            );
+            let id = definition_origin(&items, &resolver.item_origins, "first")
+                .flatten()
+                .expect("first retains the physical module origin");
+            assert_eq!(
+                resolver.item_origins,
+                [None, Some(id), Some(id), Some(id), None]
+            );
+            assert_eq!(
+                resolver.modules[id as usize].source_path,
+                dir.path().join("values.bv")
+            );
         }
     }
 

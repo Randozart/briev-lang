@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { makePaint: paint } from "../../examples/gpu/graphics/paint.abv";
+import { gl_open, gl_bind, gl_data, gl_put, gl_draw, gl_log } from "std/web/webgl.bv";
+
+let ctx: Int = 0;
+let message: String = "Idle";
+hold true { reside; };
+
+defn point(data: Int, i: Int, x: Float, y: Float) -> Bool {
+    term gl_put(data,i,x) && gl_put(data,i+1,y) && gl_put(data,i+3,1.0);
+};
+
+txn paint() [ctx == 0][ctx >= 0] {
+    ctx = gl_open("scene");
+    let program = makePaint(ctx);
+    let clip = gl_data(ctx,12);
+    let tint = gl_data(ctx,12);
+    let ok = point(clip,0,-1.0,-1.0) && point(clip,4,3.0,-1.0) && point(clip,8,-1.0,3.0)
+        && point(tint,0,0.25,0.0) && point(tint,4,0.25,0.0) && point(tint,8,0.25,0.0)
+        && gl_bind(program,"clip",clip) && gl_bind(program,"tint",tint)
+        && gl_draw(program,3,1);
+    message = gl_log();
+    term;
+};
+<view>
+<canvas id="scene" width="32" height="32"></canvas>
+<button b-trigger:click="paint">Draw</button>
+<span b-text="message"></span>
+</view>

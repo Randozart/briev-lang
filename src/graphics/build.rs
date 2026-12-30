@@ -1,4 +1,4 @@
-//! Build all three artifacts in memory before touching the destination.
+//! Build all artifacts in memory before touching the destination.
 use super::{lower, plan::Profile};
 use std::{
     fs,
@@ -6,18 +6,25 @@ use std::{
 };
 
 pub(super) struct Bundle {
+    pub shaders: Shaders,
+    pub host: String,
+}
+
+pub(super) struct Shaders {
     pub vertex: String,
     pub fragment: String,
     pub bindings: String,
 }
 
 pub fn build_webgl(args: &[String]) -> Result<(), String> {
+    let mut check = false;
     let mut input = None;
     let mut out = None;
     let mut options = vec![];
     let mut iter = args.iter();
     while let Some(key) = iter.next() {
         match key.as_str() {
+            "--check-bundle" if !check => check = true,
             "--out" if out.is_none() => {
                 out = Some(PathBuf::from(iter.next().ok_or("missing --out directory")?))
             }
@@ -42,12 +49,15 @@ pub fn build_webgl(args: &[String]) -> Result<(), String> {
     let bundle =
         compile(path, &source, &options).map_err(|e| format!("{}: {e}", path.display()))?;
     let dir = out.unwrap_or_else(|| PathBuf::from("."));
+    if check {
+        return bundle.check(&dir, stem);
+    }
     bundle
         .write(&dir, stem)
         .map_err(|e| format!("cannot publish WebGL2 bundle in {}: {e}", dir.display()))
 }
 
-fn compile(path: &Path, source: &str, options: &[String]) -> Result<Bundle, String> {
+pub(super) fn compile(path: &Path, source: &str, options: &[String]) -> Result<Bundle, String> {
     let (entry, plan, result, profile) = lower(path, source, options)?;
     if profile != Profile::WebGl2 {
         return Err("graphics build requires --target webgl2".into());
@@ -56,13 +66,33 @@ fn compile(path: &Path, source: &str, options: &[String]) -> Result<Bundle, Stri
 }
 
 impl Bundle {
+    fn files(&self) -> [(&'static str, &String); 4] {
+        [
+            ("vert.glsl", &self.shaders.vertex),
+            ("frag.glsl", &self.shaders.fragment),
+            ("bindings.json", &self.shaders.bindings),
+            ("host.json", &self.host),
+        ]
+    }
+
+    fn check(&self, dir: &Path, stem: &str) -> Result<(), String> {
+        for (suffix, expected) in self.files() {
+            let path = dir.join(format!("{stem}.{suffix}"));
+            let actual = fs::read(&path)
+                .map_err(|e| format!("cannot verify {}: {e}. Rebuild the draw", path.display()))?;
+            if actual != expected.as_bytes() {
+                return Err(format!(
+                    "stale graphics artifact {}. Rebuild the draw without --check-bundle",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn write(&self, dir: &Path, stem: &str) -> std::io::Result<()> {
         fs::create_dir_all(dir)?;
-        let files = [
-            ("vert.glsl", &self.vertex),
-            ("frag.glsl", &self.fragment),
-            ("bindings.json", &self.bindings),
-        ];
+        let files = self.files();
         let staging = dir.join(format!(".briev-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&staging)?;
         let result = publish(&staging, dir, stem, &files);
@@ -73,7 +103,7 @@ impl Bundle {
     }
 }
 
-// Back up only the three named outputs. Keep backups on disk if recovery fails.
+// Back up only the named outputs. Keep backups on disk if recovery fails.
 fn publish(
     staging: &Path,
     dir: &Path,

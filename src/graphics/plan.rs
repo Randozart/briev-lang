@@ -1,4 +1,5 @@
 mod fold;
+pub(super) mod host;
 mod interface;
 mod reuse;
 use super::{Shape, math::Function};
@@ -7,7 +8,8 @@ pub(super) use interface::Profile;
 use interface::{Interface, Mode, Transfer, Uses};
 use std::{collections::BTreeSet, rc::Rc};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Rate {
     Constant,
     Draw,
@@ -93,6 +95,7 @@ impl Step {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub source: host::Source,
     steps: Vec<Step>,
     pub guards: Vec<Value>,
     pub reference: bool,
@@ -291,7 +294,7 @@ impl Plan {
         let (live, clip, interface) = self
             .resolve(result, Profile::WebGl2)
             .map_err(|e| format!("webgl2 draw {entry}: {e}"))?;
-        interface.emit(
+        let shaders = interface.emit(
             self,
             &live,
             Draw {
@@ -299,7 +302,9 @@ impl Plan {
                 clip,
                 result,
             },
-        )
+        )?;
+        let host = self.descriptor(entry, &interface, &shaders)?;
+        Ok(super::build::Bundle { shaders, host })
     }
 
     pub fn report(&self, entry: &str, result: Value, profile: Profile) -> Result<String, String> {

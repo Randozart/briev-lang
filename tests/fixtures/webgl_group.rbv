@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { gl_open, gl_program, gl_data, gl_put, gl_stage, gl_discard, gl_commit, gl_log } from "std/web/webgl.bv";
+let message: String = "Idle";
+hold true { reside; };
+let ctx: Int = 0;
+txn submit() [ctx == 0][ctx >= 0] {
+    ctx = gl_open("scene");
+    let shader = gl_program(ctx,"VERTEX_SOURCE","FRAGMENT_SOURCE","BINDINGS_JSON");
+    let data = gl_data(ctx,4);
+    let ok = gl_stage(shader,"tint",data) && gl_discard(shader)
+        && gl_put(data,0,0.5) && gl_stage(shader,"accent",data) && gl_commit(shader);
+    message = gl_log();
+    when ok { message = "Committed"; };
+    term;
+};
+<view>
+<canvas id="scene" width="32" height="32"></canvas>
+<button b-trigger:click="submit">Submit</button>
+<span b-text="message"></span>
+</view>

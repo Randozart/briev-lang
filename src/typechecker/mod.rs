@@ -3849,7 +3849,7 @@ fn elaborate_ops(
         match item {
             TopLevel::Definition(d) => {
                 // 2026-10-21: elaboration must infer empty collection literals
-                // with the same declared-result context as check_item_body.
+                // with the same declared-result context as check_top_level.
                 // Otherwise tuple accumulators become List<Int> when a generic
                 // call is revisited. Keep both passes' inference inputs aligned.
                 ctx.current_output_type = d.output_type.as_ref().map(output_type_to_type);
@@ -7651,25 +7651,40 @@ enum MemberBody<'a> {
     TraitDefault(&'a Definition),
 }
 
+// A policy marker is bound to the declaration before import renaming.
+// The scoped override is restored even on a failed or repeated check.
+fn check_scoped<T>(modifiers: &[crate::ast::Annotation], check: impl FnOnce() -> T) -> T {
+    if modifiers
+        .iter()
+        .any(|m| m.name == crate::parser::policies::CONTRACT_REQUIREMENT)
+    {
+        crate::config_tuning::with_strict_contract_gate(check)
+    } else {
+        check()
+    }
+}
+
 fn check_member_body(
     mut ctx: TypecheckContext<'_>,
     member: MemberBody<'_>,
     errors: &mut Vec<TypeError>,
 ) {
     ctx.in_defn = matches!(member, MemberBody::Definition(_));
-    let (params, output, body) = match member {
-        MemberBody::Transaction(t) => (&t.parameters, &t.output_type, &t.body),
+    let (params, output, body, modifiers) = match member {
+        MemberBody::Transaction(t) => (&t.parameters, &t.output_type, &t.body, &t.modifiers),
         MemberBody::Definition(d) | MemberBody::TraitDefault(d) => {
-            (&d.parameters, &d.output_type, &d.body)
+            (&d.parameters, &d.output_type, &d.body, &d.modifiers)
         }
     };
     ctx.bindings.extend(params.iter().cloned());
     ctx.current_output_type = output.as_ref().map(output_type_to_type);
-    for stmt in body {
-        if let Err(e) = infer_statement(stmt, &mut ctx) {
-            errors.push(e);
+    check_scoped(modifiers, || {
+        for stmt in body {
+            if let Err(e) = infer_statement(stmt, &mut ctx) {
+                errors.push(e);
+            }
         }
-    }
+    });
 }
 
 pub(crate) fn check_before_guard_lowering(
@@ -8858,7 +8873,7 @@ fn check_revision(
     }
 
     for item in items.iter() {
-        if let Err(e) = check_top_level(item, universe, &env) {
+        if let Err(e) = check_scoped_top_level(item, universe, &env) {
             errors.push(e);
         }
     }
@@ -9674,6 +9689,19 @@ fn validate_test_stmt(stmt: &Statement) -> Result<(), TypeError> {
     }
 }
 
+fn check_scoped_top_level<'a>(
+    item: &TopLevel,
+    universe: &'a TypeUniverse,
+    env: &CheckEnv<'a>,
+) -> Result<(), TypeError> {
+    let modifiers = match item {
+        TopLevel::Definition(d) => &d.modifiers,
+        TopLevel::Transaction(t) => &t.modifiers,
+        _ => return check_top_level(item, universe, env),
+    };
+    check_scoped(modifiers, || check_top_level(item, universe, env))
+}
+
 fn check_top_level<'a>(
     item: &TopLevel,
     universe: &'a TypeUniverse,
@@ -9758,7 +9786,7 @@ fn check_top_level<'a>(
             Ok(())
         }
         // 2026-07-25: Unwrap exports so exported defns are type-checked.
-        TopLevel::Export(e) => check_top_level(&e.inner, universe, env),
+        TopLevel::Export(e) => check_scoped_top_level(&e.inner, universe, env),
         TopLevel::Transaction(txn) => {
             for (name, ty) in &txn.parameters {
                 ctx.bindings.insert(name.clone(), ty.clone());

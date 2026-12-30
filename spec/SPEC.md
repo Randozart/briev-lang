@@ -220,8 +220,7 @@ A policy directs compilation. A preference ranks legal alternatives, a
 requirement adds an acceptance condition, a reporting request selects
 evidence and an explicit interface request selects a checked external
 boundary. The [design and examples](../docs/architecture/policy-annotations.md)
-illustrate the distinction. The syntax, registry and explanation view are
-staged. Example names are user vocabulary and carry no built-in meaning.
+illustrate the distinction. The full surface remains staged. The native subset is described in §4.5. Example names are user vocabulary and carry no built-in meaning.
 
 A policy must preserve observable Briev behavior, contracts, ownership,
 termination, arithmetic, required diagnostics, reactor classification,
@@ -929,6 +928,14 @@ The following are not Briev syntax:
 
 ### 4.5 Policy annotation syntax (staged)
 
+**Implemented subset.** The [native frontend](../docs/architecture/policy-annotations.md#try-a-verification-policy)
+accepts zero-argument DBV contract policies on top-level `defn`, `txn`
+and `node` declarations, including exports. Header defaults propagate
+through resolved source imports to callable bodies. Only mandatory
+`verification.contract_gate = deny` is supported. It strengthens the
+existing call-precondition and explicit check gate. The general grammar
+below also describes planned capabilities.
+
 ```text
 header-policy      ::= "#!" policy-name arguments?
 declaration-policy ::= "#" policy-name arguments?
@@ -1112,6 +1119,10 @@ name with different signatures in one scope is a conflict, resolvable the same
 way as above.
 
 Glob imports are invalid.
+
+A root `.rbv` page can select a graphics entry from a relative literal
+`.abv` path using the same selective import syntax. See §9.9.6 for its
+WebGL2 host projection.
 
 An import alias names an instance-shaped module's projected interface.
 Access through it uses ordinary member syntax. Instance-shaped modules
@@ -2934,6 +2945,57 @@ unsatisfied capability. An unavailable target feature requires an equivalent
 lowering or a capability error. Silent approximation is invalid.
 
 See the [graphics architecture and conformance cases](../docs/architecture/graphics-pipeline.md).
+
+#### 9.9.5 Typed host interfaces and checked submission (Staged)
+
+A typed host and its target artifacts shall describe the same resolved
+draw. Identity includes the entry, dependencies, input paths, element
+types, rates, matrix layout, topology, target capabilities and ABI version.
+Reject stale or mismatched bundles. Reconcile active inputs with device
+reflection at link time. A host field names a shader input independently
+of its device location.
+
+Every active input must have a successful binding on every path reaching
+a draw. A vertex or instance stream must cover the requested count at its
+rate. Reject statically established violations. Elide a check only when
+the proof covers all reaching paths and remains valid at use. Retain
+runtime checks for dynamic sizes, foreign handles, ownership, context
+health and device outcomes. Relinking, release and context loss invalidate
+dependent binding facts. Restoration requires fresh resources and bindings.
+
+An explicit uniform group belongs to one linked program. Before upload,
+validate the group and capture independent values at each stage. Invalid
+preparation cannot submit a prefix. A failed upload invalidates the entire
+group's bindings, including writes the device may have accepted. Retry
+the complete snapshot or discard and supply fresh bindings. Discard cannot
+restore invalidated bindings. A successful upload acknowledges every member
+together. It makes no claim about later clear, draw or presentation.
+
+A checked frame orders upload, optional clear and draw. Stop at the first
+failed phase and preserve its diagnostic. A caller relying on frame success
+must wait for that acknowledgement before retiring pending work. Device
+effects survive later failure and transaction rollback. Success reports
+checked submission only. It does not imply GPU completion.
+
+This section stages the typed contract without admitting new import or
+binding syntax. The [WebGL2 library](../docs/architecture/graphics-pipeline.md#checked-uniform-groups)
+offers explicit dynamic groups. Immediate operations retain their individual
+Boolean results and log semantics.
+
+#### 9.9.6 WebGL2 draw imports
+
+A selective import such as `import { makePaint: paint } from "./paint.abv";`
+in an RBV root binds the local name to a program constructor with one
+`Int` context argument and an `Int` program result. The host supplies a
+unique rate for each entry parameter. Multiple entries require rates
+qualified by local name. Reject duplicate local names, repeated selection
+of the same source entry, unknown entries and missing or ambiguous rates.
+
+Resolve helper imports relative to each shader module. Compile the selected
+draw and its descriptor together from source for the current host build.
+The packaged program must work without the original source or sidecar files.
+Creation retains the WebGL library's zero-on-failure and log semantics.
+Input binding and device checks follow the [WebGL2 host contract](../docs/architecture/graphics-pipeline.md#import-a-draw-into-an-rbv-page).
 
 ## 10. Contracts, invariants, and watchdogs
 
@@ -7394,6 +7456,11 @@ Clock: std/interfaces/clock.bv; std/providers/web-clock.bv; wasm;
 A provider supplied directly by the compiler, such as a platform linkage capability, must be identified explicitly as compiler-backed by its registered provider metadata. An ordinary file cannot acquire compiler privileges through its name. Registration supplies a checked interface and selection mechanism. It cannot register a new intrinsic, grant unchecked effects or override a target restriction.
 
 ### 22.9 Policy registry (staged)
+
+Implementation note · The [native library subset](../docs/architecture/policy-annotations.md#native-library-subset--30-december-2026)
+supports explicit DBV input and a whole-check contract gate. Native check
+and build use the selected configuration directory (§4.5). Policy
+definitions authored in Briev remain staged.
 
 The external registry uses structured Data Briev, conventionally
 `config/policies.dbv`. A generated DBVL index must preserve the same

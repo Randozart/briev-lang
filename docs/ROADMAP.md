@@ -43,7 +43,47 @@ frequencies, encoded sizes, constant specialization and instruction cache
 costs. Keep measured data separate from estimates. Later evaluate partial
 inlining and tail calls under the same observability constraints.
 
-**[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
+**[F2 import resolution](plans/2026-12-30-141637-resolver-declaration-cost.md).**
+The resolver now compares declaration dumps only for cross-origin name
+matches, borrows keys and skips reference closure for unrestricted imports.
+[Module publication and splicing](plans/2026-12-30-154128-module-publication-and-splicing.md)
+now move the full module into the per-root cache and replace each import
+in one splice per vector. [Selective imports](plans/2026-12-30-161647-selective-import-closure.md)
+now collect dependencies once per reached declaration per selection.
+The cache boundary is unchanged. Swapping two of 32 equal-sized
+imports reused 480 of 512 callable annotations. Adding one function at
+either end invalidated all annotations. Even full hits were slower
+than fresh checked lowering on this small-body graph. Keep replay opt-in.
+The [HIR replay profile](plans/2026-12-30-165137-hir-replay-cost.md)
+measures comparison, transfer and invalidation across body sizes.
+On shared changes, equal raw callables now reuse storage while every
+annotation is recomputed. [Annotation and typed verification](plans/2026-12-30-174017-borrowed-hir-bindings.md)
+now borrow program bindings and [enclosing locals](plans/2026-12-30-182317-hir-local-scopes.md).
+Fresh checked HIR took 57% less time on a synthetic 16-level workload
+with 64 locals. Shallow scopes with repeated outer reads can still cost
+more. On four repository body edits, replay reused over 99% of callable
+annotations but changed median frontend time by less than 0.5% either way.
+Keep it opt-in. The [four-edit frontend profile](plans/2026-12-30-190531-frontend-edit-profile.md)
+puts 74–79% of pre-HIR frontend time in the checker. Sharing its seeded
+casting graph in an isolated experiment reduced frontend medians by
+20.1–21.6% on edits. Next, preserve the public graph API and isolate
+mutable registrations while removing repeated seed construction. Qualify
+that change before investigating state seeding and call proof preparation.
+
+**[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
+Native check and build accept DBV-backed verification policies on top-level
+callables and module headers. A shared import accumulates mandatory checks
+through every incoming path. Other settings, full declaration coverage,
+source definitions and explanations remain open.
+
+**[F2, H4 and T11](plans/2026-12-30-094442-frontend-session-and-proof-controls.md).**
+An opt-in resolver reuses raw imported Briev parses and repeats lookup.
+Lifetime proofs now follow possible offset addresses and raw indexed
+children. The [native policy API](architecture/policy-annotations.md#native-library-subset--30-december-2026)
+can strengthen call and explicit check verification for a whole check.
+No CLI default changes or automatic proof reuse.
+
+**[T11–T16 policy annotations](architecture/policy-annotations.md) · partial.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers
 declaration and header policies, including policies defined in Briev
 itself and external DBV defaults. The compiler at `d63c9d8b5` does not
@@ -131,8 +171,7 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Policy delivery alongside the HIR work.** Start T11 and T12 in
-parallel. Agree on the source policy value and constructor API against
+**Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against
 normalized settings while T13 implements compile-time composition.
 Integrate both before T15. Add T16 explanations and invalidation tests
@@ -271,11 +310,11 @@ The [worked language examples](architecture/semantic-transparency.md) distinguis
 | T8 | Staged | Resource upper bounds | Cover nested calls and concurrent lifetimes. Unknown usage cannot certify a limit |
 | T9 | Staged | `$when`, `$foreach` and `$hold` | Changed membership and specialization invalidate affected checks and maintained laws |
 | T10 | Staged | Explanations and structured output | Text and JSON report the actual proof, refusal and selected implementation |
-| T11 | Staged | [Typed policy registry](../spec/SPEC.md#229-policy-registry-staged) and project defaults | Rename a policy without rebuilding the compiler. Reject unknown settings, invalid ranges, conflicting combinations and hidden transformation requests. |
-| T12 | Staged | [Policy syntax](../spec/SPEC.md#45-policy-annotation-syntax-staged) on all declaration kinds | Round-trip `#name(args)` and `#!name` through parser, formatter, vocabulary, highlighting, tutorial and LSP. Reject dangling and inapplicable annotations. |
+| T11 | Partial | [Typed policy registry](../spec/SPEC.md#229-policy-registry-staged) and project defaults | Rename a policy without rebuilding the compiler. Reject unknown settings, invalid ranges, conflicting combinations and hidden transformation requests. |
+| T12 | Partial | [Policy syntax](../spec/SPEC.md#45-policy-annotation-syntax-staged) on all declaration kinds | Round-trip `#name(args)` and `#!name` through parser, formatter, vocabulary, highlighting, tutorial and LSP. Reject dangling and inapplicable annotations. |
 | T13 | Staged | [Source-defined policies](../spec/SPEC.md#source-defined-policies-staged) and compile-time composition | Source and DBV equivalents normalize alike. Test visibility, defaults, binding hygiene, work limits, mixed cycles and requests for unavailable facts. |
-| T14 | Staged | [Root, module and declaration inheritance](../spec/SPEC.md#77-policy-inheritance-staged) | Reversed diamonds, re-exports, aliases and provider instances yield the same decisions or conflicts. Overrides cannot weaken requirements. |
-| T15 | Staged | [Checked consumers](../spec/SPEC.md#26-policy-annotations-staged) for preferences, reports, additional proofs and interfaces | Show distinct legal tradeoffs, reject unknown required bounds and unauthorized providers, verify ABI wrappers and preserve private layout freedom and policy-free behavior. |
+| T14 | Partial | [Root, module and declaration inheritance](../spec/SPEC.md#77-policy-inheritance-staged) | Reversed diamonds, re-exports, aliases and provider instances yield the same decisions or conflicts. Overrides cannot weaken requirements. |
+| T15 | Partial | [Checked consumers](../spec/SPEC.md#26-policy-annotations-staged) for preferences, reports, additional proofs and interfaces | Show distinct legal tradeoffs, reject unknown required bounds and unauthorized providers, verify ABI wrappers and preserve private layout freedom and policy-free behavior. |
 | T16 | Staged | [Policy evidence and reuse](../spec/SPEC.md#236-explanations-and-verified-reuse-staged) | Text and JSON explain origins, conflicts and outcomes. Compare edits to definitions, defaults, arguments, imports, targets and providers against cold HIR, diagnostics, native output and artifacts. |
 
 ## V. Environments and task lifetime
@@ -301,7 +340,7 @@ Keep compiler development latency separate from the time Briev users wait for th
 | ID | Status | Experiment | Required control |
 |---|---|---|---|
 | F1 | Partial | Profile larger import graphs | Pin compiler revision, graph size, phase counts, memory and cold/warm state |
-| F2 | Open | Cache parsed modules | Source, dialect and parser changes invalidate results |
+| F2 | Partial | Cache parsed modules | Source, dialect and parser changes invalidate results |
 | F3 | Open | Reuse resolution | Adding a missing higher-priority candidate changes the resolution |
 | F4 | Partial | [Callable annotation reuse](architecture/incremental-compilation.md#session-boundary--30-december-2026) in a library session | Qualify real edit cycles, target changes, diagnostics and native output before enabling by default |
 | F5 | Partial | [Callable summaries](architecture/incremental-compilation.md#persistent-proof-boundary--27-december-2026) are reused within one lifetime solve. Disk flags cannot prove claims. | Independently check persisted evidence, reprove changed guarantees and distinguish unchanged interfaces from inlined bodies |
@@ -343,10 +382,12 @@ The goal is to surpass C across the suite through general improvements. No bench
 | V5 | Partial · Rubedo `50d7cb3` passed six reference tests and matched 10,240 Escha QKV partials bit for bit | [Rubedo](plans/2026-12-21-185649-rubedo-inference-qualification.md) | Pinned models, multi-prompt logits, tensor initialization, CPU, mixed and device paths, memory, first-token latency, sustained throughput and soak |
 | V6 | Partial | Deterministic verification | Generated cases within contracts, replay, shrinking, bounded exploration, simulated time, scheduler integration and mutation controls |
 
-**V2 graphics follow-up · proposed.** [G7 typed graphics hosts](architecture/typed-graphics-host.md)
-covers ABV imports, checked submissions and the Hall of Stars. Start with
-a failed uniform upload and stationary retry. The [dated plan](plans/2026-12-30-091950-typed-graphics-host.md)
-records the scope. Application migration and physical phone timing remain open.
+**V2 graphics follow-up · in progress.** [G7 typed graphics hosts](architecture/typed-graphics-host.md)
+now has a staged SPEC contract and [explicit WebGL2 uniform groups](plans/2026-12-30-095510-checked-uniforms.md).
+G7.2 emits a [typed descriptor and checks bundle freshness](architecture/graphics-pipeline.md#typed-host-descriptor).
+G7.3 supports [direct draw imports in RBV](architecture/graphics-pipeline.md#import-a-draw-into-an-rbv-page).
+G7.4 will check host binding and stream obligations. Application migration
+and physical phone timing remain open.
 
 ## Research behind the work
 

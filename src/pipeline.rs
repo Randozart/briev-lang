@@ -270,6 +270,8 @@ pub struct BuildOptions {
     /// single self-contained `<stem>.html` bundle. Only meaningful for the
     /// webstack backend.
     pub split: bool,
+    /// Explicit rates for selected RBV graphics entries.
+    pub draw_rates: Vec<String>,
     /// 2026-07-23: Allow macros to read files (FileRead$).
     pub allow_read: bool,
     /// 2026-07-23: Allow macros to write files (FileWrite$).
@@ -446,6 +448,7 @@ impl Default for BuildOptions {
             ssr: false,
             dev: false,
             split: false,
+            draw_rates: vec![],
             accel_cpu_fallback: None,
             accel_mode: None,
             deny_accel_cpu_fallback: false,
@@ -1237,16 +1240,25 @@ pub fn check_source_with_abv(
     stdlib_path: Option<String>,
     compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
 ) -> Result<(), String> {
-    if crate::graphics::check_module(file_path, source)? {
-        println!("OK (graphics types, draw bindings checked by explain graphics)");
-        return Ok(());
-    }
     let opts = BuildOptions {
         file_path: file_path.to_string(),
         stdlib_path,
         ..Default::default()
     };
-    let (_items, _universe) = parse_and_check_with_abv(file_path, source, &opts, compile_abv)?;
+    check_with_options_and_driver(file_path, source, &opts, compile_abv)
+}
+
+pub fn check_with_options_and_driver(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+) -> Result<(), String> {
+    if opts.draw_rates.is_empty() && crate::graphics::check_module(file_path, source)? {
+        println!("OK (graphics types, draw bindings checked by explain graphics)");
+        return Ok(());
+    }
+    let (_items, _universe) = parse_and_check_with_abv(file_path, source, opts, compile_abv)?;
     println!("OK");
     Ok(())
 }
@@ -1607,6 +1619,8 @@ fn validate_bad_gpu_target(
 }
 
 struct ParsedFrontend {
+    policies: Option<crate::policy::PolicyRegistry>,
+    strict: bool,
     preprocessed: PreprocessedSource,
     source: String,
     items: Vec<TopLevel>,
@@ -1661,7 +1675,20 @@ fn prepare_parsed_frontend(
     let preprocessed = preprocess_source_for_path(file_path, &authored)?;
     let prelexed = preprocessed.briev_source.clone();
     let tokens = lex_for_path(file_path, &prelexed)?;
-    let (mut items, parse_warnings) = parse_with_warnings(file_path, &tokens, &prelexed)?;
+    let policies = crate::policy::PolicyRegistry::load(opts.config_dir.as_deref())?;
+    let mut parser = crate::parser::Parser::new(tokens, &prelexed);
+    let (mut items, strict) = match &policies {
+        Some(registry) => registry
+            .parse_unit(&mut parser)
+            .map_err(|e| format!("{file_path}: {e}"))?,
+        None => (
+            parser
+                .parse_program()
+                .map_err(|e| format!("{file_path}: parse error: {e}"))?,
+            false,
+        ),
+    };
+    let parse_warnings = parser.warnings;
     for warning in &parse_warnings {
         eprintln!("warning: {warning}");
     }
@@ -1703,6 +1730,8 @@ fn prepare_parsed_frontend(
     )?;
 
     Ok(ParsedFrontend {
+        policies,
+        strict,
         preprocessed,
         source: prelexed,
         items,
@@ -1901,15 +1930,19 @@ pub fn prepare_frontend(
     plugins.check_outputs_only = !publish_plugin_outputs;
     let setup = lap(&mut rolling_start);
     let ParsedFrontend {
+        policies,
+        strict,
         mut preprocessed,
         source: prelexed,
         mut items,
         pre_macro_items,
     } = prepare_parsed_frontend(file_path, source, opts, &mut plugins)?;
     let parse = lap(&mut rolling_start);
+    crate::graphics::project_imports(file_path, &mut items, &opts.draw_rates)?;
     let root_facts = capture_root_facts(&items);
     rolling_start = timings_enabled.then(std::time::Instant::now);
     let mut resolver = prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
+    resolver.policies = policies;
     validate_bad_gpu_target(&items, opts.backend, check_bad_gpu_target)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
     preprocessed.style_css = take_imported_stylesheets(
@@ -1920,13 +1953,23 @@ pub fn prepare_frontend(
     let resolve_imports = lap(&mut rolling_start);
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
     let resolved_plugins = lap(&mut rolling_start);
-    let universe = prepare_typed_boundary(
-        file_path,
-        opts,
-        isr_mechanism.as_deref(),
-        &mut plugins,
-        &mut items,
-    )?;
+    let mut prepare = || {
+        prepare_typed_boundary(
+            file_path,
+            opts,
+            isr_mechanism.as_deref(),
+            &mut plugins,
+            &mut items,
+        )
+    };
+    let universe = if strict {
+        crate::config_tuning::with_strict_contract_gate(prepare)
+    } else {
+        prepare()
+    }?;
+    if resolver.policies.is_some() {
+        crate::policy::finish_checks(&mut items);
+    }
     let typing = lap(&mut rolling_start);
     if let (Some(setup), Some(parse), Some(resolve_imports), Some(resolved_plugins), Some(typing)) =
         (setup, parse, resolve_imports, resolved_plugins, typing)

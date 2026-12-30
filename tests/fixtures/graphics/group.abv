@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Vector, Matrix } from "std/types/tensor.bv";
+import { raster } from "std/graphics.bv";
+
+defn shade(clip: Vector<Float32, 4>, tint: Vector<Float32, 4>,
+           camera: Matrix<Float32, 4, 4>, accent: Vector<Float32, 4>) {
+    term raster(camera * clip, tint) + accent;
+};

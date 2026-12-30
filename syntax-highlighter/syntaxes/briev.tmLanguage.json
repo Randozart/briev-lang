@@ -28,6 +28,10 @@
       "include": "#intrinsics"
     },
     {
+      "match": "(?<![A-Za-z0-9_#$])#!?(?!(?:pragma|exit)\\b)[a-z][A-Za-z0-9_]*\\b",
+      "name": "entity.name.annotation.policy.briev"
+    },
+    {
       "include": "#hash-words"
     },
     {

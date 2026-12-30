@@ -20,7 +20,68 @@ use std::collections::HashMap;
 mod session;
 pub use session::TypingSession;
 
-type Env = HashMap<String, Type>;
+type Bindings = HashMap<String, Type>;
+
+/// 2026-12-30: annotation and verification borrow their immutable program
+/// bindings. Nested scopes borrow enclosing declarations until scope exit.
+/// Revisit parent lookup if deep outer reads dominate local copying.
+/// Retire this lookup when identifiers carry resolved lexical binding IDs.
+pub(super) struct Env<'g> {
+    parent: Option<&'g Env<'g>>,
+    globals: &'g Bindings,
+    locals: HashMap<String, Option<Type>>,
+}
+
+impl<'g> Env<'g> {
+    pub(super) fn new(globals: &'g Bindings) -> Self {
+        Self {
+            globals,
+            parent: None,
+            locals: HashMap::new(),
+        }
+    }
+
+    pub(super) fn child(&self) -> Env<'_> {
+        Env {
+            globals: self.globals,
+            parent: if self.locals.is_empty() {
+                self.parent
+            } else {
+                Some(self)
+            },
+            locals: HashMap::new(),
+        }
+    }
+
+    /// 2026-12-30: compare a lone key directly to avoid rehashing an outer
+    /// read at each single-binding scope. Retire with lexical binding IDs.
+    fn local(&self, name: &str) -> Option<&Option<Type>> {
+        if self.locals.len() == 1 {
+            let (key, ty) = self.locals.iter().next()?;
+            return (key == name).then_some(ty);
+        }
+        self.locals.get(name)
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<&Type> {
+        let mut scope = self;
+        loop {
+            if let Some(local) = scope.local(name) {
+                return local.as_ref();
+            }
+            let Some(parent) = scope.parent else {
+                return self.globals.get(name);
+            };
+            scope = parent;
+        }
+    }
+
+    /// An unknown local still shadows every enclosing binding of the same name.
+    pub(super) fn bind(&mut self, name: &str, ty: Option<&Type>) {
+        self.locals.insert(name.to_owned(), ty.cloned());
+    }
+}
+
 type Returns = HashMap<String, Vec<Type>>;
 
 /// Struct/object field tables for `Field`/`Index` typing (A2). Generic
@@ -110,7 +171,7 @@ pub fn annotate_types(
 struct TypingInputs<'a> {
     returns: Returns,
     facts: TypeFacts<'a>,
-    base: Env,
+    base: Bindings,
 }
 
 impl<'a> TypingInputs<'a> {
@@ -143,19 +204,20 @@ impl<'a> TypingInputs<'a> {
             facts,
             base,
         } = self;
+        let roots = Env::new(base);
         for g in &mut program.globals {
             if let Some(e) = &mut g.expr {
-                annotate_expr(e, base, returns, facts);
+                annotate_expr(e, &roots, returns, facts);
             }
         }
         for (_, e) in &mut program.const_exprs {
-            annotate_expr(e, base, returns, facts);
+            annotate_expr(e, &roots, returns, facts);
         }
         for init in &mut program.inits {
             if let Some(e) = &mut init.value {
-                annotate_expr(e, base, returns, facts);
+                annotate_expr(e, &roots, returns, facts);
             }
-            annotate_scoped(&mut init.body, base, returns, facts);
+            annotate_scoped(&mut init.body, &roots, returns, facts);
         }
         super::cast_paths::resolve_cast_paths(program, graph, facts.universe)
     }
@@ -163,7 +225,7 @@ impl<'a> TypingInputs<'a> {
 
 fn annotate_contract(
     contract: &mut super::program::HirContract,
-    env: &Env,
+    env: &Env<'_>,
     returns: &Returns,
     facts: &TypeFacts,
 ) {
@@ -197,30 +259,34 @@ fn declared_outputs(c: &super::program::HirCallable) -> Vec<Type> {
 
 /// Resolve slots after global bindings and before parameters, as in the
 /// typechecker's member scope. Trait defaults and impls lack implicit slots.
-pub(super) fn seeded_env(
-    base: &Env,
+pub(super) fn seeded_env<'g>(
+    base: &'g Bindings,
     callable: &super::program::HirCallable,
     facts: &TypeFacts,
-) -> Env {
-    let mut env = base.clone();
+) -> Env<'g> {
+    let mut env = Env::new(base);
     if !callable.is_impl_fn && !callable.trait_default {
         if let Some((_, fields)) = callable
             .owner
             .as_ref()
             .and_then(|owner| facts.fields.get(owner))
         {
-            env.extend(fields.iter().cloned());
+            env.locals.extend(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), Some(ty.clone()))),
+            );
         }
     }
     for param in &callable.params {
-        env.insert(param.name.clone(), param.ty.clone());
+        env.bind(&param.name, Some(&param.ty));
     }
     env
 }
 
 /// Program-scope bindings: globals, constants, and inits.
-pub(super) fn collect_binding_types(program: &HirProgram) -> Env {
-    let mut env = Env::new();
+pub(super) fn collect_binding_types(program: &HirProgram) -> Bindings {
+    let mut env = Bindings::new();
     for g in &program.globals {
         if let Some(ty) = &g.ty {
             env.insert(g.name.clone(), ty.clone());
@@ -232,20 +298,20 @@ pub(super) fn collect_binding_types(program: &HirProgram) -> Env {
     env
 }
 
-fn annotate_stmts(stmts: &mut [HirStmt], env: &mut Env, returns: &Returns, facts: &TypeFacts) {
+fn annotate_stmts(stmts: &mut [HirStmt], env: &mut Env<'_>, returns: &Returns, facts: &TypeFacts) {
     for stmt in stmts {
         annotate_stmt(stmt, env, returns, facts);
     }
 }
 
-/// Annotate a nested scope with a copy of the enclosing bindings (shadowing
+/// Annotate a nested scope while borrowing enclosing locals (shadowing
 /// stays local to the block).
-fn annotate_scoped(stmts: &mut [HirStmt], env: &Env, returns: &Returns, facts: &TypeFacts) {
-    let mut scoped = env.clone();
+fn annotate_scoped(stmts: &mut [HirStmt], env: &Env<'_>, returns: &Returns, facts: &TypeFacts) {
+    let mut scoped = env.child();
     annotate_stmts(stmts, &mut scoped, returns, facts);
 }
 
-fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &TypeFacts) {
+fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env<'_>, returns: &Returns, facts: &TypeFacts) {
     match &mut stmt.kind {
         HirStmtKind::Let {
             name,
@@ -286,7 +352,7 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &T
         HirStmtKind::Block(body)
         | HirStmtKind::SyncBlock(body)
         | HirStmtKind::Defer(body)
-        | HirStmtKind::Mutex(body) => annotate_stmts(body, &mut env.clone(), returns, facts),
+        | HirStmtKind::Mutex(body) => annotate_scoped(body, env, returns, facts),
         HirStmtKind::Foreach {
             item, list, body, ..
         } => {
@@ -308,14 +374,14 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &T
 
 /// 2026-12-21: range lowering always binds the Int element. Other
 /// iterables need their At/Current result before we can type the binding.
-pub(super) fn foreach_env(env: &Env, item: &str, list: &HirExpr) -> Env {
-    let mut scoped = env.clone();
+pub(super) fn foreach_env<'g>(env: &'g Env<'_>, item: &str, list: &HirExpr) -> Env<'g> {
+    let mut scoped = env.child();
     let ty = matches!(list.kind, HirExprKind::Range { .. }).then(Type::int);
-    bind(&mut scoped, item, ty.as_ref());
+    scoped.bind(item, ty.as_ref());
     scoped
 }
 
-fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeFacts) {
+fn annotate_expr(expr: &mut HirExpr, env: &Env<'_>, returns: &Returns, facts: &TypeFacts) {
     let ty = match &mut expr.kind {
         HirExprKind::Identifier(name) => env.get(name).cloned(),
         HirExprKind::Binary { op, left, right } => {
@@ -436,7 +502,7 @@ pub(super) fn branch_result(kind: &HirExprKind) -> Option<&Type> {
 fn annotate_match(
     scrutinee: &mut HirExpr,
     arms: &mut [super::expr::HirMatchArm],
-    env: &Env,
+    env: &Env<'_>,
     returns: &Returns,
     facts: &TypeFacts,
 ) {
@@ -459,7 +525,7 @@ fn annotate_match(
 /// only where it is unambiguous.
 fn annotate_container(
     kind: &mut HirExprKind,
-    env: &Env,
+    env: &Env<'_>,
     returns: &Returns,
     facts: &TypeFacts,
 ) -> Option<Type> {
@@ -488,9 +554,9 @@ fn annotate_container(
             branch_result(kind).cloned()
         }
         HirExprKind::Lambda { params, body } => {
-            let mut scoped = env.clone();
+            let mut scoped = env.child();
             for param in params {
-                scoped.remove(param);
+                scoped.bind(param, None);
             }
             annotate_expr(body, &scoped, returns, facts);
             None
@@ -537,14 +603,14 @@ fn annotate_container(
 
 /// An unknown binding still hides any older declaration of the same name.
 pub(super) fn bind_let(
-    env: &mut Env,
+    env: &mut Env<'_>,
     name: &str,
     names: &[String],
     declared: Option<&Type>,
     expr: Option<&HirExpr>,
 ) {
     if names.len() <= 1 {
-        bind(env, name, declared);
+        env.bind(name, declared);
         return;
     }
     let elements = declared
@@ -552,27 +618,19 @@ pub(super) fn bind_let(
         .and_then(exact_tuple)
         .filter(|types| types.len() == names.len());
     for (index, name) in names.iter().enumerate() {
-        bind(env, name, elements.map(|types| &types[index]));
+        env.bind(name, elements.map(|types| &types[index]));
     }
 }
 
-fn bind(env: &mut Env, name: &str, ty: Option<&Type>) {
-    if let Some(ty) = ty {
-        env.insert(name.to_owned(), ty.clone());
-    } else {
-        env.remove(name);
-    }
-}
-
-pub(super) fn arm_env(
-    env: &Env,
+pub(super) fn arm_env<'g>(
+    env: &'g Env<'_>,
     patterns: &[HirPattern],
     ty: Option<&Type>,
     facts: &TypeFacts,
-) -> Env {
-    let mut scoped = env.clone();
+) -> Env<'g> {
+    let mut scoped = env.child();
     for (name, ty) in alternatives(patterns, ty, facts) {
-        bind(&mut scoped, &name, ty.as_ref());
+        scoped.bind(&name, ty.as_ref());
     }
     scoped
 }
@@ -1095,9 +1153,73 @@ mod tests {
     }
 
     #[test]
+    fn guarded_bindings_mask_then_restore_the_global_type() {
+        let (mut program, _) = annotated(
+            "let value: Int;
+             defn read(flag: Bool) -> Int {
+                 when flag {
+                     let value: Bool = value == 0;
+                     when value { let value = 2; when flag { Print#(value); }; };
+                     when flag { when value { Print#(value); }; };
+                 };
+                 term value;
+             };",
+        );
+        let mut reads = Vec::new();
+        crate::hir::walk::walk_program_expressions(&program, &mut |expr| {
+            if matches!(&expr.kind, HirExprKind::Identifier(name) if name == "value") {
+                reads.push(expr.ty.clone());
+            }
+        });
+        assert_eq!(
+            reads,
+            [
+                Some(Type::int()),
+                Some(Type::bool_()),
+                None,
+                Some(Type::bool_()),
+                Some(Type::bool_()),
+                Some(Type::int())
+            ]
+        );
+        let universe = TypeUniverse::new();
+        let graph = CastingGraph::new();
+        let verify = |p: &HirProgram| super::super::verify::verify_typed(p, &universe, &graph);
+        verify(&program).unwrap();
+        let mut corrupted = program.clone();
+        let HirStmtKind::Guarded(_, outer) = &mut corrupted.callables[0].body.statements[0].kind
+        else {
+            panic!("expected outer binding scope");
+        };
+        let HirStmtKind::Guarded(_, sibling) = &mut outer[2].kind else {
+            panic!("expected sibling scope");
+        };
+        let HirStmtKind::Guarded(condition, _) = &mut sibling[0].kind else {
+            panic!("expected inherited condition");
+        };
+        condition.ty = Some(Type::int());
+        assert!(
+            verify(&corrupted)
+                .unwrap_err()
+                .contains("identifier 'value'")
+        );
+        let HirStmtKind::Term(Some(last)) = &mut program.callables[0]
+            .body
+            .statements
+            .last_mut()
+            .unwrap()
+            .kind
+        else {
+            panic!("expected a final global read");
+        };
+        last.ty = Some(Type::bool_());
+        assert!(verify(&program).unwrap_err().contains("identifier 'value'"));
+    }
+
+    #[test]
     fn owner_field_seeding_preserves_generic_fields_and_respects_params() {
         let (program, _) = annotated(
-            "obj Holder<K> { value: K; count: Int; defn get() -> Int { term count; }; defn raw() -> K { term value; }; defn shadow(count: Float) -> Float { term count; }; };",
+            "let count: Bool; obj Holder<K> { value: K; count: Int; defn get() -> Int { term count; }; defn raw() -> K { term value; }; defn shadow(count: Float) -> Float { term count; }; };",
         );
         let get = body_of(&program, "get");
         let HirStmtKind::Term(Some(count)) = &get.body.statements[0].kind else {
@@ -1342,14 +1464,15 @@ mod tests {
             id: crate::hir::ids::NodeId(1),
             kind: HirPatternKind::TypedBinding("v".into(), ty),
         };
-        let outer = Env::from([("v".into(), Type::bool_())]);
+        let globals = Bindings::from([("v".into(), Type::bool_())]);
+        let outer = Env::new(&globals);
         let universe = TypeUniverse::new();
         let facts = build_type_facts(&lower_program(&[]), &universe);
         for (second, expected) in [(Type::int(), Some(Type::int())), (Type::float(), None)] {
             let scope = arm_env(&outer, &[bound(Type::int()), bound(second)], None, &facts);
             assert_eq!(scope.get("v"), expected.as_ref());
         }
-        assert_eq!(outer["v"], Type::bool_());
+        assert_eq!(outer.get("v"), Some(&Type::bool_()));
     }
 
     #[test]
