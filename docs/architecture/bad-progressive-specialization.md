@@ -187,11 +187,9 @@ Use `target { … }` or `target … end target` as the canonical spelling. The
 full word reads naturally beside `beginprogram` and `endprogram` and gives
 readers one keyword to search for in code, the Academy and the manual.
 
-An open alternative is to accept `trg` as shorthand, including `trg … end trg`.
-It saves three keystrokes per keyword but adds a second spelling for readers
-to recognize. If adopted, both forms should parse identically, require matching
-closers and produce the same diagnostics. Formatters and AssemBLOCK would
-emit `target` in either case. The current spelling `targ` would be retired.
+**Spelling decision, 30 December 2026.** Use only `target`. Retire `targ`
+and do not introduce `trg`. Migrate the long form to `end target`. Use the
+same spelling in diagnostics, generated code, documentation and AssemBLOCK.
 
 Use `:` consistently in inline exceptions and target rows. Keep the existing
 bare fallback at the top. Support grouped selectors, single lines and blocks.
