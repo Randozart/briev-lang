@@ -10,6 +10,19 @@ universe. It never restores programs, diagnostics, proofs or test verdicts.
 
 ## Imported module parses · 30 December 2026
 
+[First-load ownership](../plans/2026-12-30-154128-module-publication-and-splicing.md)
+is independent of cross-revision parse reuse. On a code module miss the
+resolver borrows the complete module to build an owned selection for that
+import site. It then moves the complete declarations, origins and aliases
+into the per-root cache before returning the selection result, including
+an error. A second site can select a different name from the same file.
+Filtering reads module records and the supplied slices. If filtering ever
+recurses through the module cache, publish before that recursion instead.
+
+Each import replaces exactly one slot in both the declaration and origin
+vectors. Scanning resumes at the same index, so an empty result cannot
+skip a following import. Existing collision and alias checks still run.
+
 The [resolver experiment](../plans/2026-12-30-141637-resolver-declaration-cost.md)
 keeps declaration comparisons local to each resolution. An unrestricted
 path import already includes every selectable name. Selective imports

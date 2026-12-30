@@ -188,7 +188,7 @@ pub struct ImportResolver {
     /// 2026-09-25 (interop Wave 1 C1): parallel to the FINAL items vector
     /// returned by `resolve_imports` — `None` = root-file or generated item,
     /// `Some(id)` = `modules[id]`. Kept in lockstep with every items
-    /// mutation (remove/splice/dedup/filter) inside `resolve_imports_inner`.
+    /// mutation (splice/dedup/filter) inside `resolve_imports_inner`.
     pub item_origins: Vec<Option<u32>>,
     /// 2026-09-25 (interop Wave 1 C3): per-module dialect prelude. Given a
     /// resolved module path, build the scoped PluginManager whose
@@ -777,7 +777,7 @@ impl ImportResolver {
 
     /// The recursion core: identical to the old `resolve_imports`, except
     /// every mutation of `items` mirrors on `origins` at the SAME index
-    /// (remove⇔remove, splice⇔splice) so the two vectors never desync —
+    /// (splice⇔splice) so the two vectors never desync —
     /// an origins/items desync would misattribute C4 collisions.
     /// `origins` enters aligned with `items` (root call: all `None`;
     /// module call from `resolve_import`: all `Some(module id)`).
@@ -828,10 +828,11 @@ impl ImportResolver {
                 references = None;
             }
             self.merge_public_aliases(&mut aliases, resolved_aliases)?;
-            items.remove(index);
-            origins.remove(index);
-            items.splice(index..index, resolved);
-            origins.splice(index..index, resolved_origins);
+            // 2026-12-30: replace the import in one splice per vector so
+            // the suffix moves at most once. Revisit this index even for
+            // an empty expansion, or the next import would be skipped.
+            items.splice(index..=index, resolved);
+            origins.splice(index..=index, resolved_origins);
         }
 
         // 2026-12-18 (#307): a declaration imported publicly and also pulled
@@ -1792,24 +1793,22 @@ impl ImportResolver {
         // id and keep the same public alias mapping: diamond test).
         self.in_progress.remove(&identity);
         self.canonical_modules.insert(identity, cache_key.clone());
-        self.loaded_modules.insert(
-            cache_key,
-            (
-                resolved.clone(),
-                vec![],
-                resolved_origins.clone(),
-                resolved_aliases.clone(),
-            ),
-        );
-
-        self.filter_items_with_origins(
+        // 2026-12-30: filtering borrows the complete module and returns
+        // owned items. Move the originals into the cache once that borrow
+        // ends. Keep the unfiltered module even on a projection error.
+        let projection = self.filter_items_with_origins(
             &resolved,
             &resolved_origins,
             &[],
             &import.symbols,
             importer_refs,
             &resolved_aliases,
-        )
+        );
+        self.loaded_modules.insert(
+            cache_key,
+            (resolved, vec![], resolved_origins, resolved_aliases),
+        );
+        projection
     }
 
     fn resolve_accelerated_import(
@@ -5086,6 +5085,51 @@ mod tests {
                 assert_eq!(name, "MyBump");
             }
             other => panic!("expected useBump call, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn adjacent_imports_project_independent_selections_in_place() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("main.bv");
+        fs::write(dir.path().join("empty.bv"), "").unwrap();
+        fs::write(
+            dir.path().join("values.bv"),
+            "defn first -> Int { term 1; }; defn second -> Int { term 2; };",
+        )
+        .unwrap();
+        let input = || {
+            let mut items = parse_root("const startValue: Int = 0;");
+            items.extend(import_program("./empty.bv", vec![]));
+            items.push(TopLevel::Import(Import::literal(
+                "./values.bv",
+                vec![("renamed".into(), "first".into())],
+            )));
+            items.extend(import_program("./values.bv", vec!["second".into()]));
+            items.extend(import_program("./values", vec!["first".into()]));
+            items.extend(parse_root("const endValue: Int = 3;"));
+            items
+        };
+        let mut resolver = ImportResolver::new().with_parse_cache();
+        for hits in [0, 2] {
+            let items = resolver.resolve_imports(input(), &root).unwrap();
+            assert_eq!(resolver.reused_modules(), hits);
+            let names: Vec<_> = items.iter().filter_map(item_name).collect();
+            assert_eq!(
+                names,
+                ["startValue", "renamed", "second", "first", "endValue"]
+            );
+            let id = definition_origin(&items, &resolver.item_origins, "first")
+                .flatten()
+                .expect("first retains the physical module origin");
+            assert_eq!(
+                resolver.item_origins,
+                [None, Some(id), Some(id), Some(id), None]
+            );
+            assert_eq!(
+                resolver.modules[id as usize].source_path,
+                dir.path().join("values.bv")
+            );
         }
     }
 

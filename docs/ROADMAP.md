@@ -10,8 +10,11 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 **[F2 import resolution](plans/2026-12-30-141637-resolver-declaration-cost.md).**
 The resolver now compares declaration dumps only for cross-origin name
 matches, borrows keys and skips reference closure for unrestricted imports.
-Next measure module publication and splicing independently. Preserve
-per-revision alias, origin and policy reconstruction.
+[Module publication and splicing](plans/2026-12-30-154128-module-publication-and-splicing.md)
+now move the full module into the per-root cache and replace each import
+in one splice per vector. Next measure how much repeated projection costs
+in selective and diamond imports before changing the cache boundary.
+Keep policy identity and edge reconstruction explicit for HIR reuse.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
