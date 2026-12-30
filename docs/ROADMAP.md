@@ -27,8 +27,12 @@ Fresh checked HIR took 57% less time on a synthetic 16-level workload
 with 64 locals. Shallow scopes with repeated outer reads can still cost
 more. On four repository body edits, replay reused over 99% of callable
 annotations but changed median frontend time by less than 0.5% either way.
-Keep it opt-in. Profile preparation, normalization and type checking on
-the same edits before expanding replay.
+Keep it opt-in. The [four-edit frontend profile](plans/2026-12-30-190531-frontend-edit-profile.md)
+puts 74–79% of pre-HIR frontend time in the checker. Sharing its seeded
+casting graph in an isolated experiment reduced frontend medians by
+20.1–21.6% on edits. Next, preserve the public graph API and isolate
+mutable registrations while removing repeated seed construction. Qualify
+that change before investigating state seeding and call proof preparation.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
