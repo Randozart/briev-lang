@@ -111,7 +111,9 @@ Keep the checked dynamic path for strings and hand-supplied shaders.
 [G7.0 and G7.1](../plans/2026-12-30-095510-checked-uniforms.md) stage the contract
 in SPEC §9.9.5 and implement [dynamic WebGL2 groups](graphics-pipeline.md#checked-uniform-groups).
 The caller explicitly sequences upload, clear and draw and captures the log.
-The typed descriptor and combined submission result remain future work.
+[G7.2](../plans/2026-12-30-124609-graphics-host-descriptor.md) adds the
+[typed descriptor and bundle check](graphics-pipeline.md#typed-host-descriptor).
+Direct imports and a combined submission result remain future work.
 
 Start with changing uniforms on an already linked program and resident
 geometry. Leave allocation, resize, attribute replacement, release, foreign
@@ -198,7 +200,7 @@ design references inspected on 30 December 2026.
 
 ## Implementation and acceptance
 
-G7.2 onward is proposed. Keep the immediate API as the comparison and
+G7.3 onward is proposed. Keep the immediate API as the comparison and
 rollback path throughout.
 
 | Stage | Deliverable | Evidence required to advance |

@@ -441,6 +441,20 @@ fn rectangular_matrix_and_shared_parameters_use_glsl_dimensions() {
     )
     .expect("rectangular");
     assert!(vertex.contains("in highp mat3x4 v1;"));
+    let desc = host(dir.path());
+    let matrix = &desc["fields"][1];
+    assert_eq!(matrix["type"], "Matrix<Float32,4,3>");
+    assert_eq!(
+        matrix["layout"],
+        serde_json::json!({
+            "rows":4, "columns":3, "columnBytes":16, "strideBytes":48, "order":"column-major"
+        })
+    );
+    assert_eq!(desc["fields"][2]["stages"], "vertex+fragment");
+    assert_eq!(
+        desc["blake3"]["bindings"],
+        blake3::hash(bindings.as_bytes()).to_hex().as_str()
+    );
     assert!(
         vertex.contains("uniform highp vec4 v2;") && fragment.contains("uniform highp vec4 v2;")
     );
@@ -1087,4 +1101,112 @@ fn identical_uniform_calls_in_different_stages_need_separate_definitions() {
     let [v, f, _] = build(tempfile::tempdir().unwrap().path(), &source, CHOICE_ARGS).unwrap();
     assert_eq!(v.matches("dot(").count(), 1, "{v}");
     assert_eq!(f.matches("dot(").count(), 1, "{f}");
+}
+
+fn host(dir: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(dir.join("fixture.host.json")).unwrap()).unwrap()
+}
+
+fn check_bundle(dir: &std::path::Path, args: &str) -> Result<(), String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args(["build", "--check-bundle", "--target", "webgl2"])
+        .arg(dir.join("fixture.abv"))
+        .arg("--out")
+        .arg(dir)
+        .args(args.split_whitespace())
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then_some(())
+        .ok_or_else(|| String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+#[test]
+fn host_fields_are_relocatable_and_preserve_unused_source_inputs() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    build(first.path(), LIGHT, LIT).unwrap();
+    build(
+        second.path(),
+        LIGHT,
+        "--entry shade --draw light,projection --vertex normal,position --instance model",
+    )
+    .unwrap();
+    let bytes = |dir: &std::path::Path| std::fs::read(dir.join("fixture.host.json")).unwrap();
+    assert_eq!(bytes(first.path()), bytes(second.path()));
+    let desc = host(first.path());
+    assert_eq!(desc["entry"], "shade");
+    let fields = desc["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 5);
+    assert_eq!(
+        fields[2]["parameter"],
+        serde_json::json!({"line":5,"column":12})
+    );
+    assert_eq!(fields[2]["rate"], "instance");
+    assert_eq!(fields[3]["rate"], "draw");
+    assert_eq!(fields[4]["stages"], "fragment");
+
+    let args = "--entry shade --vertex clip,s --draw light";
+    build(first.path(), SURFACE, args).unwrap();
+    let desc = host(first.path());
+    let unused = desc["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "s.material.unused")
+        .unwrap();
+    assert_eq!(unused["type"], "Int");
+    assert_eq!(unused["stages"], "unused");
+    assert!(unused["binding"].is_null() && unused["layout"].is_null());
+    let implicit = PAINT.replace("paint(clip:", "paint(spare, clip:");
+    build(
+        first.path(),
+        &implicit,
+        "--entry paint --vertex clip,tint --draw spare",
+    )
+    .unwrap();
+    assert_eq!(host(first.path())["fields"][0]["parameter"]["column"], 12);
+}
+
+#[test]
+fn check_bundle_detects_changed_dependencies_and_never_repairs_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let helper = dir.join("lighting.bv");
+    let source = include_str!("../examples/geometry/lighting.bv");
+    std::fs::write(&helper, source).unwrap();
+    let original = build(dir, SHARED, SHARED_ARGS).unwrap();
+    check_bundle(dir, SHARED_ARGS).unwrap();
+    let before = host(dir);
+    std::fs::write(&helper, format!("// same output\n{source}")).unwrap();
+    assert!(
+        check_bundle(dir, SHARED_ARGS)
+            .unwrap_err()
+            .contains("fixture.host.json")
+    );
+    assert_eq!(host(dir), before);
+    assert_eq!(build(dir, SHARED, SHARED_ARGS).unwrap(), original);
+    assert_ne!(
+        before["blake3"]["sourceGraph"],
+        host(dir)["blake3"]["sourceGraph"]
+    );
+    for suffix in ["vert.glsl", "frag.glsl", "bindings.json", "host.json"] {
+        let path = dir.join(format!("fixture.{suffix}"));
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "other draw").unwrap();
+        assert!(check_bundle(dir, SHARED_ARGS).unwrap_err().contains(suffix));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "other draw");
+        std::fs::write(path, saved).unwrap();
+    }
+    let blocker = dir.join("fixture.host.json");
+    std::fs::remove_file(&blocker).unwrap();
+    assert!(check_bundle(dir, SHARED_ARGS).is_err());
+    std::fs::create_dir(blocker).unwrap();
+    assert!(build(dir, LIGHT, LIT).is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("fixture.vert.glsl")).unwrap(),
+        original[0]
+    );
 }

@@ -309,8 +309,9 @@ The goal is to surpass C across the suite through general improvements. No bench
 
 **V2 graphics follow-up · in progress.** [G7 typed graphics hosts](architecture/typed-graphics-host.md)
 now has a staged SPEC contract and [explicit WebGL2 uniform groups](plans/2026-12-30-095510-checked-uniforms.md).
-G7.2 derives the host descriptor from the graphics plan. Direct ABV imports,
-application migration and physical phone timing remain open.
+G7.2 emits a [typed descriptor and checks bundle freshness](architecture/graphics-pipeline.md#typed-host-descriptor).
+G7.3 will resolve direct ABV imports from RBV. Application migration and
+physical phone timing remain open.
 
 ## Research behind the work
 

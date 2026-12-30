@@ -102,13 +102,13 @@ to use local installations. It links generated pairs, checks an incompatible
 pair fails and reads pixels after changing colour, geometry and instance data.
 
 By default the compiler writes to the working directory. Each source stem
-owns three files, for example `paint.vert.glsl`, `paint.frag.glsl` and
-`paint.bindings.json`. Use separate directories for different draws from
+owns four files, for example `paint.vert.glsl`, `paint.frag.glsl`,
+`paint.bindings.json` and `paint.host.json`. Use separate directories for different draws from
 the same stem. Compilation finishes before publication. Files are staged
 together and a failed replacement attempts to restore previous outputs.
-Concurrent readers can observe intermediate states during the three renames.
+Concurrent readers can observe intermediate states during the four renames.
 
-The version 1 JSON manifest describes a triangle draw. Bind by the supplied
+The version 1 `bindings.json` manifest describes a triangle draw. Bind by the supplied
 names and locations, since generated identifiers can change between builds.
 
 * Each attribute has a source path, GLSL name and type. For a tightly packed
@@ -122,7 +122,44 @@ names and locations, since generated identifiers can change between builds.
 * For a one-based GLSL line L at or after `sourceMap.firstLine`, index
   `sourceMap.vertex` or `sourceMap.fragment` at L minus that first line.
   A number points to the corresponding `%id` in the draw report. Null marks
-  scaffolding. Exact Briev source spans are unavailable.
+  scaffolding. This map covers emitted operations. Parameter positions are recorded separately.
+
+### Typed host descriptor
+
+The [descriptor emitter](../../src/graphics/plan/host.rs) derives version 1
+`host.json` from the same resolved draw. After building lighting above,
+verify it against the current source, options and compiler with
+
+```sh
+target/release/brievc build examples/gpu/graphics/lighting.abv --target webgl2 --entry shade --vertex position,normal --instance model --draw projection,light --out target/graphics --check-bundle
+```
+
+This recompiles in memory and compares all four files byte for byte.
+It reports the first missing or stale file and writes nothing. Rebuild
+without `--check-bundle` to replace the bundle. Keep the inputs and output
+directory stable during verification and use.
+
+* The header records the entry, target, profile, topology and binding ABI.
+  Each `fields` entry describes one flattened input in declaration order.
+  Its path, canonical type and rate come from the plan. The one-based
+  `parameter` line and character column identify the entry parameter,
+  shared by all leaves of a record.
+* In lighting, `model` at line 5, column 12 is an instance-rate
+  `Matrix<Float32,4,4>`. Its four columns each occupy 16 bytes, for
+  64 bytes per instance. The layout describes packed upload data.
+* `stages` records compiler demand. Unused leaves have `unused` and null
+  layout and binding. A live binding is a plan value ID scoped to this
+  build. Join on the field path to find the device declaration in
+  `bindings.json`. The driver can still remove inputs during linking.
+* `blake3` fingerprints both shader texts and the binding manifest.
+  `sourceGraph` includes the source bytes and recursively ordered import
+  names and digests, including bundled declarations. A comment-only helper
+  edit invalidates the descriptor even when the shaders are identical.
+  Relocating the tree with unchanged import spellings preserves the bytes.
+
+The [CLI tests](../../tests/graphics_plan.rs) cover source positions,
+rectangular matrices, stale dependencies and failed publication.
+Direct shader imports from RBV remain planned.
 
 ## Draw from Briev
 
@@ -136,10 +173,10 @@ The [browser module](../../lib/glue/web/webgl.js) ships through ordinary
 1. Call `gl_open("scene")` with a canvas ID. Opening the same canvas again
    returns its existing context handle. The module assumes exclusive use
    of this WebGL2 context and sets the viewport to the full drawing buffer.
-2. Pass the contents of the three generated files as strings to
+2. Pass both shader texts and the binding manifest as strings to
    `gl_program(ctx, vertex, fragment, bindings)`. Each program owns a vertex
    array and its attribute buffers. The host checks active shader inputs
-   against the manifest. Rebuild all three artifacts together, since
+   against the manifest. Verify the bundle before packaging, since
    reflection cannot detect every stale path or change of divisor.
 3. Allocate zeroed staging storage with `gl_data(ctx, count)` for 1 to
    16,777,216 Float32 values per allocation. Fill it using

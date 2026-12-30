@@ -121,12 +121,14 @@ fn evaluate(
     entry: &str,
     mut rates: BTreeMap<&str, Rate>,
 ) -> Result<(Plan, Value), String> {
-    let module = Module::load(path, source)?;
+    let mut module = Module::load(path, source)?;
     let function = module
         .functions
         .get(entry)
         .ok_or_else(|| format!("unknown graphics entry {entry}"))?;
     let mut plan = Plan::default();
+    plan.source.digest = std::mem::take(&mut module.digest);
+    plan.source.parameters = module.sites.remove(entry).unwrap_or_default();
     let mut args = vec![];
     for (name, ty) in &function.parameters {
         let rate = rates

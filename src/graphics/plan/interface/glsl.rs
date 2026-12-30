@@ -1,7 +1,7 @@
 //! Both shaders and their host metadata use the same live links and SSA ids.
 //! User spelling is confined to JSON. GLSL identifiers are compiler-owned.
 use super::*;
-use crate::graphics::build::Bundle;
+use crate::graphics::build::Shaders;
 use serde_json::{Value as Json, json};
 
 fn ty(shape: Shape) -> Result<String, String> {
@@ -53,7 +53,7 @@ impl Interface<'_> {
         plan: &Plan,
         live: &BTreeSet<usize>,
         draw: Draw<'_>,
-    ) -> Result<Bundle, String> {
+    ) -> Result<Shaders, String> {
         let Draw {
             entry,
             clip,
@@ -93,7 +93,7 @@ impl Interface<'_> {
             "output":{"location":0,"type":output,"name":"colour","value":result.id},
             "sourceMap":{"firstLine":HEADER.lines().count()+1,"vertex":vertex.lines,"fragment":fragment.lines}
         });
-        Ok(Bundle {
+        Ok(Shaders {
             vertex: vertex.source,
             fragment: fragment.source,
             bindings: format!("{bindings:#}\n"),
@@ -119,18 +119,15 @@ impl Interface<'_> {
             };
             let shape = step.value.shape;
             let name = ty(shape)?;
-            let components = match shape {
-                Shape::Vector(n) | Shape::Matrix(n, _) => n,
-                _ => 1,
-            };
+            let layout = host::Layout::new(shape);
             vertex.line(
                 format!("layout(location = {}) in highp {name} v{id};", a.location),
                 Some(id),
             );
             list.push(
                 json!({"path":path,"name":format!("v{id}"),"type":name,"location":a.location,
-                "columns":a.columns,"components":components,"divisor":a.divisor,
-                "strideBytes":4*components*a.columns,"columnBytes":4*components}),
+                "columns":a.columns,"components":layout.rows,"divisor":a.divisor,
+                "strideBytes":layout.stride_bytes,"columnBytes":layout.column_bytes}),
             );
         }
         Ok(list)
