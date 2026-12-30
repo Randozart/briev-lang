@@ -4,7 +4,7 @@
 
 //! Static Linux script storage. Only compiler-built numeric directives reach GAS.
 mod address;
-use super::Assets;
+use super::{Assets, library::Imports};
 mod layout;
 use super::{
     BadDataLabel, BadDirective, BadOperand, BadTopLevel, Script, Span, instr, is_ident, literal,
@@ -41,7 +41,7 @@ pub(super) struct Object {
 pub(super) struct Data {
     pub objects: Objects,
     pub items: Vec<BadTopLevel>,
-    pub io: bool,
+    pub imports: Imports,
 }
 
 type Initializer<'a> = (&'a str, Image, Option<Arc<Layout>>);
@@ -146,7 +146,10 @@ impl Data {
     // Strict modules also start with data blocks. Defer interpreting the rows
     // until the following code has established script ownership.
     pub(super) fn split<'a>(lines: &'a [Line<'a>]) -> (&'a [Line<'a>], &'a [Line<'a>]) {
-        let mut start = usize::from(lines.first().is_some_and(|l| l.1 == "import std.io"));
+        let mut start = lines
+            .iter()
+            .take_while(|l| Imports::module(l.1).is_some())
+            .count();
         while let Some(&(_, head, _)) = lines.get(start) {
             let data = head == "data {";
             if !data && !head.starts_with("struct ") {
@@ -168,13 +171,13 @@ impl Data {
         family: &str,
         assets: &mut Assets,
     ) -> Result<Self, String> {
-        let io = prefix.first().is_some_and(|l| l.1 == "import std.io");
-        let mut data = Self {
-            io,
-            ..Self::default()
-        };
+        let mut data = Self::default();
         Arc::make_mut(&mut data.objects).family = family.into();
-        let mut rows = &prefix[usize::from(io)..];
+        let mut rows = prefix;
+        while let Some(module) = rows.first().and_then(|l| Imports::module(l.1)) {
+            data.imports.add(module)?;
+            rows = &rows[1..];
+        }
         while let Some(&(_, head, _)) = rows.first() {
             let end = rows
                 .iter()
@@ -430,6 +433,30 @@ impl Script {
         Ok(())
     }
 
+    pub(super) fn check_clock(&self, address: &str) -> Result<(), String> {
+        if let Some(name) = address.strip_suffix(".addr") {
+            self.check_range(address, true, Some(16))?;
+            if self
+                .objects
+                .values
+                .get(name)
+                .is_some_and(|obj| obj.align < 8)
+            {
+                return Err(
+                    "monotonic requires eight-byte alignment. Use align 8 or a .64[2] buffer"
+                        .into(),
+                );
+            }
+            return Ok(());
+        }
+        if !identifier(address) {
+            return Err(
+                "use a pointer register or a writable .64[2] buffer address for monotonic".into(),
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn check_io(&mut self, op: &str, address: &str, count: &str) -> Result<(), String> {
         if literal(address, 64).is_ok() || (address.contains('.') && !address.ends_with(".addr")) {
             return Err("use a register or data.addr for the I/O address".into());
@@ -490,33 +517,4 @@ impl Script {
         self.body.push(instr(&mnemonic, addr.args, span));
         Ok(())
     }
-}
-
-// Keep syscall clobbers behind a real ABI boundary. The third argument
-// register is free for the file descriptor on all three Linux targets.
-pub(super) fn io_wrapper(name: &str, abi: &[String], span: Span) -> BadTopLevel {
-    let fd = BadOperand::Name(abi[2].clone());
-    let args = vec![
-        BadOperand::Name(name.into()),
-        fd.clone(),
-        BadOperand::Name(abi[0].clone()),
-        BadOperand::Name(abi[1].clone()),
-    ];
-    BadTopLevel::Label(super::BadLabel {
-        name: format!("__bad_fn_{name}"),
-        local: false,
-        contracts: Vec::new(),
-        body: vec![
-            instr(
-                "mov",
-                vec![fd, BadOperand::Int(i64::from(name == "write"))],
-                span,
-            ),
-            instr("syscall", args, span),
-            instr("ret", vec![], span),
-        ],
-        reserved_regs: abi[..3].to_vec(),
-        symbolic: true,
-        span,
-    })
 }

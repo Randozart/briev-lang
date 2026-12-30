@@ -166,7 +166,7 @@ push_width: "thumb:4"; "x86_64:8"; "aarch64:16"; "riscv64:16";
 // ...` substitutes through the $1# named-number template ref. asm-generic
 // targets (aarch64, riscv64) share one table; x86_64 carries its legacy
 // numbers. Adding a call is a data change.
-syscall_nums: "x86_64:read=0,write=1,open=2,close=3,brk=12,mmap=9,exit=60,exit_group=231"; "aarch64:read=63,write=64,open=56,close=57,brk=214,mmap=222,exit=93,exit_group=94"; "riscv64:read=63,write=64,open=56,close=57,brk=214,mmap=222,exit=93,exit_group=94";
+syscall_nums: "x86_64:read=0,write=1,open=2,close=3,brk=12,mmap=9,exit=60,exit_group=231,getpid=39,sched_yield=24,clock_gettime=228"; "aarch64:read=63,write=64,open=56,close=57,brk=214,mmap=222,exit=93,exit_group=94,getpid=172,sched_yield=124,clock_gettime=113"; "riscv64:read=63,write=64,open=56,close=57,brk=214,mmap=222,exit=93,exit_group=94,getpid=172,sched_yield=124,clock_gettime=113";
 // float_literal: how FP literals materialize — `pool` = the lowerer
 // emits a `.rodata` block of `.double` entries (all three targets; GAS
 // aarch64 dropped the arm32 `=literal` form for FP registers).

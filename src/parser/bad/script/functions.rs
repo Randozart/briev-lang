@@ -18,7 +18,7 @@ struct Definition<'a> {
 
 pub(super) struct Functions<'a> {
     pub(super) objects: super::data::Objects,
-    pub(super) io: bool,
+    pub(super) imports: super::library::Imports,
     defs: BTreeMap<&'a str, Definition<'a>>,
     abi: &'a [String],
     family: &'a str,
@@ -80,7 +80,7 @@ impl<'a> Functions<'a> {
     ) -> Result<Option<(Self, &'a [Line<'a>])>, String> {
         let mut this = Self {
             objects: Default::default(),
-            io: false,
+            imports: Default::default(),
             defs: BTreeMap::new(),
             abi,
             family,
@@ -148,12 +148,12 @@ impl<'a> Functions<'a> {
 
     // Validate unused bodies too. Charge every expansion against one program budget.
     pub(super) fn validate(&mut self) -> Result<(), String> {
-        if self.io && (self.defs.contains_key("read") || self.defs.contains_key("write")) {
-            return Err(
-                "std.io owns read and write. Rename your definition or remove the import".into(),
-            );
-        }
         for name in self.defs.keys().copied().collect::<Vec<_>>() {
+            if let Some(owner) = self.imports.owner(name) {
+                return Err(format!(
+                    "{owner} owns {name}. Rename your definition or remove the import"
+                ));
+            }
             let args = vec![BadOperand::Int(0); self.defs[name].params.len()];
             self.expand(&mut Script::default(), name, args)?;
         }
@@ -239,6 +239,10 @@ impl<'a> Functions<'a> {
             return script.place(piece, self.family, self.regs, span);
         }
         script.resolving = false;
+        if piece == "fence()" && self.imports.owner("fence").is_some() {
+            script.body.push(instr("fence", vec![], span));
+            return Ok(());
+        }
         if !starts_script(piece) && invocation(piece) {
             self.invoke(script, piece, span)?;
             return Ok(());
@@ -261,11 +265,8 @@ impl<'a> Functions<'a> {
         real: bool,
         script: &mut Script,
     ) -> Result<(), String> {
-        if self.io && matches!(name, "read" | "write") {
-            if !real || params.len() != 2 {
-                return Err(format!("use CALL {name}(address, byte_count) with std.io"));
-            }
-            return script.check_io(name, params[0], params[1]);
+        if self.imports.owner(name).is_some() {
+            return super::library::check(name, params, real, script);
         }
         let def = self
             .defs
@@ -429,10 +430,10 @@ impl<'a> Functions<'a> {
             if !emitted.insert(name.clone()) {
                 continue;
             }
-            if self.io && matches!(name.as_str(), "read" | "write") {
+            if self.imports.owner(&name).is_some() {
                 program
                     .items
-                    .push(super::data::io_wrapper(&name, self.abi, span));
+                    .push(super::library::wrapper(&name, self.abi, span));
                 continue;
             }
             let mut regs = self.abi[..self.defs[name.as_str()].params.len()].to_vec();

@@ -74,6 +74,10 @@
           "match": "\\.(?:addr|bytes|size|units|scalars|align|stride|offset)\\b"
         },
         {
+          "name": "support.function.system.bad",
+          "match": "\\b(?:getpid|sched_yield|monotonic|fence)(?=\\()"
+        },
+        {
           "name": "keyword.operator.embed.bad",
           "match": "\\bembed\\b(?=\\s+\")"
         },

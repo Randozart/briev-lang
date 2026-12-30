@@ -440,3 +440,43 @@ Run `brievc bad --portability --calls examples/bad/sprite.bad` to see the
 file length and digest. Compare the assembly from `--target x86_64` and
 `--target riscv64`. Look for the index inside the x86 load and a separate
 addition before the RV64 load.
+
+### Ask Linux for the time
+
+```bad
+import std.system
+data {
+    stamp.64[2]
+}
+beginprogram
+    MOV status, CALL monotonic(stamp.addr)
+    JNZ status, done
+    LOAD seconds, stamp[0]
+    LOAD nanos, stamp[1]
+done:
+endprogram status
+```
+
+The return register carries the status. Linux writes the two parts of the
+timestamp into the buffer you supplied. The branch skips both loads on error.
+Run [clock.bad](../examples/bad/clock.bad) to compare two readings across
+`CALL sched_yield()`. Why compare seconds first? The nanosecond field starts
+over every second. A yield can return immediately, so equal readings are valid.
+
+### Inspect a hardware barrier
+
+```bad
+import std.hardware
+data {
+    value.64
+}
+STORE value[0], 42
+fence()
+LOAD result, value[0]
+endprogram result
+```
+
+Compare the generated assembly for the three Linux targets. Find `mfence`,
+`dsb sy` or `fence iorw, iorw` between the store and load. This single-thread
+example returns 42 even if you remove the fence. It teaches where the
+instruction lands. A fence alone does not make a shared increment atomic.

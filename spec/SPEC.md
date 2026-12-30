@@ -6859,7 +6859,8 @@ endprogram cargo
   respect any enforced profile constraints.
 
 **BAD-007 · static data and Linux I/O.** The standalone Linux script
-prefix accepts an optional `import std.io`, zero or more struct definitions,
+prefix accepts `import std.io`, `import std.system` and `import std.hardware`
+in any order, each optional and at most once, then zero or more struct definitions,
 then one optional `data {`
 block closed by `}` on its own line, before private definitions and entry.
 Names are unique case-sensitive ASCII identifiers within the data block.
@@ -6903,7 +6904,7 @@ endprogram 0
   byte offsets. Reject writes directly to const storage and accesses whose
   known width exceeds the named object. Register addresses are raw. The
   author must ensure alignment, permission, lifetime and bounds.
-* With the import, `CALL read(address, count)` and `CALL write(address, count)`
+* With `std.io`, `CALL read(address, count)` and `CALL write(address, count)`
   perform one Linux syscall on stdin or stdout through a private ABI wrapper.
   Both require explicit CALL and symbolic registers. The import reserves
   these names. Return the signed Linux result in R0 before caller restoration.
@@ -6911,6 +6912,29 @@ endprogram 0
   request indicates EOF. Handle short transfers explicitly. Reject known
   oversized counts on direct object addresses. The compiler inserts no
   dynamic bounds check, scan, buffering or retry.
+
+**BAD-007 · system and hardware imports.** Each import reserves its own
+function names. Only referenced wrappers are emitted. As with `std.io`,
+system calls use explicit CALL and symbolic registers. Bind the full signed
+Linux result with MOV before testing for a negative error.
+
+| Import | Operation | Contract |
+|---|---|---|
+| `std.system` | `CALL getpid()` | Return the calling process ID. |
+| `std.system` | `CALL sched_yield()` | Yield to the scheduler. Success returns zero and permits immediate resumption. |
+| `std.system` | `CALL monotonic(stamp.addr)` | Invoke Linux clock_gettime with CLOCK_MONOTONIC. On success return zero and write seconds then nanoseconds as two signed 64-bit words. |
+| `std.hardware` | `fence()` | Standalone, result-free statement. Emit one core fence at that point, with no function call. |
+
+A monotonic sample needs 16 writable bytes aligned to eight. Direct addresses
+are checked for extent, writability and declared alignment. For a register
+pointer the caller guarantees all three. Read the output only on success.
+The nanosecond field ranges from 0 to 999999999. Consecutive readings can
+be equal. This clock excludes time spent suspended and has no calendar epoch.
+
+The fence emits `mfence` on x86_64, `dsb sy` on AArch64 and
+`fence iorw, iorw` on RV64. It orders memory operations according to the
+target instruction. It supplies no atomic read-modify-write, cache flush,
+instruction synchronization or scheduling guarantee.
 
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are

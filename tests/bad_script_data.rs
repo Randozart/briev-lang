@@ -91,6 +91,8 @@ fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
 
 fn exercise(cpu: &str) {
     records(cpu);
+    run(cpu, SYSTEM, b"", b"ok", 42);
+    run(cpu, include_str!("../examples/bad/clock.bad"), b"", b"", 0);
     pressure(cpu);
     run(
         cpu,
@@ -431,4 +433,100 @@ fn pressure(cpu: &str) {
     }
     src.push_str("endprogram result");
     run(cpu, &src, b"", b"", 42);
+}
+
+const SYSTEM: &str = r#"import std.hardware
+import std.io
+import std.system
+data {
+    stamp.64[2]
+    const ok.ascii = "ok"
+}
+defn identity() {
+    MOV id, CALL getpid()
+    RET id
+}
+beginprogram
+    pin keep = R0
+    MOV keep, 42
+    MOV pid, CALL identity()
+    JLE pid, 0, failed
+    STORE stamp[0], pid
+    fence()
+    LOAD seen, stamp[0]
+    MOV again, CALL getpid()
+    JNE seen, again, failed
+    MOV status, CALL monotonic(stamp.addr)
+    JNZ status, failed
+    LOAD sec, stamp[0]
+    LOAD ns, stamp[1]
+    JLT sec, 0, failed
+    JLT ns, 0, failed
+    JGE ns, 1000000000, failed
+    CALL write(ok.addr, ok.bytes)
+    JMP done
+failed:
+    MOV keep, 1
+done:
+endprogram keep"#;
+
+#[test]
+fn hardware_barriers_are_inline_and_opt_in() {
+    for (cpu, barrier) in [
+        ("x86_64", "mfence"),
+        ("aarch64", "dsb sy"),
+        ("riscv64", "fence iorw, iorw"),
+    ] {
+        let asm = bad::generate(SYSTEM, cpu).unwrap();
+        assert_eq!(asm.matches(barrier).count(), 1, "{asm}");
+        let unused =
+            bad::generate("import std.system\nimport std.hardware\nendprogram 0", cpu).unwrap();
+        assert!(!unused.contains(barrier) && !unused.contains("__bad_fn_"));
+        let src = "import std.hardware\nfence()\nendprogram 0";
+        let inline = bad::generate(src, cpu).unwrap();
+        assert!(inline.contains(barrier) && !inline.contains("__bad_fn_"));
+    }
+    assert!(bad::generate(SYSTEM, "aarch64-apple-darwin").is_err());
+    assert!(
+        bad::generate(
+            "defn getpid() {\nRET 7\n}\nMOV id, getpid()\nendprogram id",
+            "x86_64"
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn library_contract_errors() {
+    for op in [
+        "CALL monotonic(short.addr)",
+        "CALL monotonic(frozen.addr)",
+        "CALL monotonic(unaligned.addr)",
+        "CALL monotonic(0)",
+        "CALL monotonic(short.size)",
+        "CALL monotonic()",
+        "CALL getpid(1)",
+        "INLINE sched_yield()",
+        "MOV pid, getpid()",
+        "MOV x, fence()",
+        "CALL fence()",
+        "fence(1)",
+    ] {
+        let src = format!(
+            "import std.system\nimport std.hardware\ndata {{\nshort.64\nconst frozen.64[2] = [1,2]\nunaligned.8[16]\n}}\n{op}\nendprogram 0"
+        );
+        assert!(bad::generate(&src, "x86_64").is_err(), "{op}");
+    }
+    for prefix in [
+        "import std.system\nimport std.system",
+        "import std.hardware\ndefn fence() {\nRET 2\n}",
+        "import std.system\ndefn getpid() {\nRET 2\n}",
+        "CALL getpid()",
+        "fence()",
+    ] {
+        assert!(
+            bad::generate(&format!("{prefix}\nendprogram 0"), "x86_64").is_err(),
+            "{prefix}"
+        );
+    }
 }

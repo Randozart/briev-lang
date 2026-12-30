@@ -43,7 +43,10 @@ multiple chunks and short writes. [Structured memory](plans/2026-12-30-230610-ba
 adds naturally aligned records, field offsets, scalar and record indexing
 and scaled byte addressing. [Embedded resources and addressing](plans/2026-12-30-232701-bad-assets-addressing.md)
 adds byte snapshots, call-ledger dependencies and native addressing forms.
-Next cover the remaining system and hardware library layers.
+[System and hardware imports](plans/2026-12-31-001159-bad-system-hardware.md)
+add Linux process identity, scheduler yield, monotonic timestamps and an
+inline memory fence. Hardware counters, cache maintenance and device-specific
+access remain separate work requiring target capability checks.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set
 of whole-program lowerings per target. Explicit CALL and INLINE remain fixed.

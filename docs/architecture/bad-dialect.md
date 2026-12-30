@@ -70,6 +70,24 @@ Normal ABI call lowering protects live values. Users handle errors and short
 transfers. An address copied to a register loses static extent information.
 Never give a read or write a larger count than the accessible range.
 
+### System calls and hardware ordering
+
+[clock.bad](../../examples/bad/clock.bad) compares two timestamps across
+a scheduler yield. The [script library](../../src/parser/bad/script/library.rs)
+selects built-ins by explicit import. It checks private name collisions even
+in unused definitions. System calls use the same private ABI boundary as I/O.
+The [register registry](../../config/bad-registers.dbvl) maps getpid,
+sched_yield and clock_gettime to Linux numbers. The clock wrapper supplies
+clock ID 1 and routes the caller's address through the parallel syscall recipe.
+No heap, libc, vDSO or runtime library is required.
+
+The hardware import exposes a standalone `fence()` statement. It emits the
+[configured ISA](../../config/bad-isa.dbvl) barrier directly, so the call
+ledger counts the instruction without creating a call site. The three
+targets have different ordering rules. Device access and cache maintenance
+need their own contracts. Emulator runs check executable encodings and
+observable script results. They cannot establish physical memory ordering.
+
 ### Record layout and addresses
 
 [inventory.bad](../../examples/bad/inventory.bad) reads a price array and

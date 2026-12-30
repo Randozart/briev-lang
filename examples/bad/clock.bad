@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Check two Linux monotonic timestamps around a scheduling opportunity.
+import std.system
+data {
+    stamp.64[2]
+}
+beginprogram
+    MOV status, CALL monotonic(stamp.addr)
+    JNZ status, failed
+    LOAD seconds, stamp[0]
+    LOAD nanos, stamp[1]
+    MOV status, CALL sched_yield()
+    JNZ status, failed
+    MOV status, CALL monotonic(stamp.addr)
+    JNZ status, failed
+    LOAD later, stamp[0]
+    JLT later, seconds, failed
+    JGT later, seconds, done
+    LOAD fraction, stamp[1]
+    JLT fraction, nanos, failed
+    JMP done
+failed:
+    MOV status, 1
+done:
+endprogram status

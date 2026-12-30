@@ -8,6 +8,7 @@ pub(crate) use assets::{Assets, Dependency};
 mod data;
 mod flow;
 mod functions;
+mod library;
 mod loops;
 mod placement;
 mod scopes;
@@ -69,7 +70,7 @@ pub(crate) fn standalone(
     }
     let paired = lines[0].1 == "beginprogram";
     functions.objects = data.objects.clone();
-    functions.io = data.io;
+    functions.imports = data.imports;
     functions.validate()?;
     functions.calls = std::mem::take(calls);
     let entry = &lines[usize::from(paired)..];
