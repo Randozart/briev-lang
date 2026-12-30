@@ -6452,6 +6452,168 @@ where exposed by an explicit contract or machine operation.
 | Two paths join before a flag read and one path clobbers flags | Reject the undefined flag use, even through an empty label. |
 | Pin 42, call an observer, repin and add ten | Return 52 or reject an impossible preservation requirement. |
 
+**BAD-002 · script entry and completion.** A script has exactly one
+executable region. The first unowned top-level instruction starts a flat
+region, with no required label, export or entry directive. It continues to
+the end of the source unit or a final `endprogram` line. Use the paired
+form when placing definitions after the body or when the first label or
+instruction would otherwise belong to an existing definition. A first
+label alone never implies a script. The implicit and explicit regions below
+have the same observable result under a process profile.
+
+```text
+MOV cargo, 6
+MUL cargo, 3
+endprogram cargo
+```
+
+```text
+beginprogram
+    MOV cargo, 6
+    MUL cargo, 3
+endprogram cargo
+```
+
+* Both markers occupy their own logical lines. `beginprogram` takes no
+  operands and requires a matching `endprogram`. Only the latter may
+  carry one integer result. No nesting, repeated regions, definitions
+  inside a region or executable statements after its end. Reject a marker
+  inside a definition body. A top-level `beginprogram` closes the preceding
+  line-oriented definition just as another top-level declaration would.
+* Imports, constants, data and closed definitions may precede either form.
+  Only declarations may follow the end of a paired region. Files imported for their
+  definitions must have no script or machine entry. Reject an imported
+  entry at the import site and name both files. Importing code never runs it.
+* A label inside the region is local to that region. A jump cannot enter
+  the region from outside or escape into another definition. Resolve each
+  branch against its own source scope. Preserve the existing standalone
+  assembly form with top-level labels and no implicit script. Mixing a
+  script with standalone top-level instruction labels is ambiguous and
+  requires moving the instructions into a region or a definition.
+* At image construction require one entry provider for an executable.
+  Choose a script, an authored `bootstrap`, or a profile-selected external
+  entry. A script and bootstrap conflict even if one is unreachable.
+  Libraries need no entry. Neither `_start` nor `main` has special source
+  semantics. Diagnose a collision with a generated linker symbol, including
+  both locations. Linkage and code placement remain independent.
+* Reaching flat EOF or a bare `endprogram` requests normal completion with
+  status zero. Evaluate an explicit result once before handoff. No register
+  is implicitly returned. A hosted profile returns the status through its
+  runtime. A Linux process profile maps the low eight bits to exit status.
+  In both examples the process status is 18. An execution harness may expose
+  additional outputs explicitly. A bare script ending in `MOV R0, 6` still
+  requests zero, even if an inspector shows six in R0.
+* A freestanding profile must define its completion action and whether it
+  accepts a status. Reject reachable fall-through with no action and reject
+  unsupported status operands. Never synthesize a return to a nonexistent
+  caller. Check stack permission after expansion and lowering, including
+  startup, calls, helper routines and spills. A machine entry that supplies
+  its own initialization retains control over the initial stack and handoff.
+
+**BAD-003 · register values and placement.** Distinguish a symbolic value,
+a numbered portable binding and a target register. Resolve numbered bindings
+through the selected profile, never through an argument index. A native
+name in a placement override selects a location for that target only.
+Reject unavailable classes, reserved locations and overlapping live owners,
+including implicit operands and subregister aliases. Preserve the constraints
+of stack, link, program-counter and read-only registers.
+
+A first complete destination write can introduce a symbolic name. A pin may
+reserve a location before initialization. Neither a reservation nor reading
+an uninitialized destination creates a value. Read all inputs before writing
+the destination. Thus `ADD total, price` requires both values and means
+`ADD total, total, price`. A read must have a definition on every reachable
+incoming path, including the first iteration of a loop. A write in a body
+that may execute zero times cannot establish that fact. An unknown name
+does not implicitly allocate external storage.
+
+```text
+MOV cargo, 42
+pin cargo = R0
+pin cargo = R5
+ADD cargo, 10
+unpin cargo
+endprogram cargo
+```
+
+Here the result is 52. Assignment while pinned updates the same logical
+value. A pin holds at each source operation boundary for the live binding.
+Repinning transfers its current bits and logical width. Releasing placement
+keeps both. The compiler may coalesce transfers if all required observations
+hold. A separate direct read of the bound register observes the pinned bits.
+Reject conflicting writes through another name, including partial aliases.
+
+* A scoped pin restores the previous rule with the **current** value on
+  every outgoing edge. Control may not jump into a scope past its entry.
+  Resolve simultaneous edge transfers as parallel copies, including cycles.
+  If a swap has no legal scratch, exchange or permitted spill, diagnose it.
+* A join retains the common incoming placement. If incoming rules disagree
+  for a live value, the join must begin with a resolving pin or unpin before
+  any other operation. Apply it on each incoming edge. Include back edges.
+  Reject an unresolved conflict with both incoming locations. A dead value
+  requires no reconciliation. No runtime register tag or implicit stack is
+  required to implement these rules.
+* At a call, consume inputs under the caller's rules, stage ABI arguments,
+  and preserve all live-through values. Placement may be suspended during
+  argument staging, callee execution and result capture. Reestablish it
+  before the next caller operation. Capture results before restoring a
+  conflicting caller register. Respect explicit outputs, aliasing and
+  no-stack restrictions. A raw boundary must declare enough effects to
+  prove preservation or the compiler must refuse it.
+
+**BAD-004 · scalar widths (candidate defaults).** In the staged portable
+integer model, ordinary unsuffixed register arithmetic and moves operate
+on 64 bits. This is a fixed semantic default. Smaller targets may expand
+the operation or reject an unsupported form. A pin cannot silently narrow
+a result. Address width, ABI slots, explicit memory access widths and raw
+target instructions retain their own contracts. The current strict dialect
+continues to use its existing target recipes until cutover.
+
+1. Choose a matching inline width, then its explicit fallback, then the
+   ordinary default. Scalar integer widths are 8, 16, 32 and 64. Reject zero,
+   conflicting suffix and selector lists, and duplicate selectors. Check
+   each literal against the selected signed or unsigned bit-pattern range.
+   For eight bits this admits −128 through 255. Diagnose 256 instead of
+   silently truncating a literal. Explicit narrowing of a register is legal.
+2. Use the low W bits of each integer input for a W-bit operation. ADD, SUB
+   and low-product MUL wrap modulo 2^W. MOV copies the low W bits. Write
+   a canonical zero-extended bit pattern and retain W as static source
+   information. Upper bits of a previous destination never leak through.
+   A backend using a partial x86 write or sign-extending RV64 word operation
+   must repair observable high bits. A wider physical operation is legal
+   only if it preserves every required effect.
+3. `SEXT.64` and `ZEXT.64` extend from the last defined logical width to
+   the requested width. A pin preserves that width. An unsuffixed MOV
+   creates a new 64-bit result. When incoming widths differ, a normal
+   operation can still use the canonical bits. An extension requiring an
+   ambiguous source width must diagnose both definitions and request an
+   explicit width-setting move before extension. Reject a narrowing extension.
+4. Signed comparisons, DIV, MOD and SAR interpret bit W−1 as the sign bit.
+   Signed division rounds toward zero. Remainder has the dividend's sign
+   when nonzero. Division or remainder by zero and signed minimum divided
+   or reduced by −1 fault before committing the destination. Preserve the
+   first fault even for a dead result. Reject an unsupported fault contract.
+5. SHL and SHR shift in zeros. SAR replicates the sign bit. Check the
+   original count before narrowing. A count outside 0 through W−1 is a
+   diagnostic for a constant and a fault for a dynamic count. Never rely
+   on a machine's masked count. Count zero preserves the W-bit input.
+6. Floating-point registers retain the existing binary64 arithmetic baseline.
+   Explicit binary32 rounds at each operation. Require nearest-even rounding,
+   gradual underflow and signed zero for the portable default. Do not silently
+   fuse operations, assume finite inputs or replace division by an approximate
+   reciprocal. NaN payload guarantees and observable floating status require
+   an explicit profile before promising bit-exact target equivalence.
+
+| Staged conformance case | Required result |
+|---|---|
+| MOV.8 255 then ADD.8 1 | Zero. An unsuffixed ADD instead produces 256. |
+| MOV.32 0x80000000 then read as 64 bits | 0x0000000080000000 |
+| Same narrow result, repin then SEXT.64 | 0xffffffff80000000 |
+| ADD.8 1 to 127 followed by SAR.8 by one | 0xc0 in a zero-extended container |
+| DIV.8 and MOD.8 of −7 by 2 | 0xfd and 0xff respectively |
+| SHL.8 by 8, DIV.8 of −128 by −1, MOD.8 by zero | Diagnose invalid literal count or preserve the specified arithmetic fault |
+| One path pins R0, one pins R5, join starts with unpin | Current path's value survives. A read before reconciliation is invalid. |
+
 **BAD-005 ownership rule.** In the staged grammar there are exactly two
 ways to specialize portable code by architecture.
 
