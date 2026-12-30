@@ -267,3 +267,93 @@ fn invalid_scratch_options_fail_before_emission() {
         );
     }
 }
+
+fn report(source: &str, target: &str) -> serde_json::Value {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("choice.bad");
+    std::fs::write(&file, source).unwrap();
+    let args = [
+        "bad",
+        "--portability",
+        "--calls",
+        file.to_str().unwrap(),
+        "--target",
+        target,
+        "--format=json",
+    ];
+    let json = assert_ok(&run(&args), "call report");
+    assert_eq!(json, assert_ok(&run(&args), "repeat"));
+    assert!(!file.with_extension("s").exists());
+    serde_json::from_str(&json).unwrap()
+}
+
+#[test]
+fn shared_body_selection_matches_emitted_boundaries() {
+    let source = include_str!("../examples/bad/call-choice.bad");
+    for (target, selected) in [
+        ("x86_64", "CALL"),
+        ("aarch64", "CALL"),
+        ("riscv64", "INLINE"),
+    ] {
+        let ledger = report(source, target);
+        assert_eq!(ledger["schema"], "bad-call-ledger/v1");
+        let group = &ledger["trials"][0];
+        assert_eq!(group["offsets"].as_array().unwrap().len(), 3);
+        assert_eq!(group["accepted"], selected == "CALL");
+        let sites = ledger["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 3);
+        assert!(
+            sites
+                .iter()
+                .all(|s| s["selected"] == selected && s["request"] == "auto")
+        );
+        let asm = briev_compiler::backend::bad::generate(source, target).unwrap();
+        let calls = if selected == "CALL" { 3 } else { 0 };
+        assert_eq!(ledger["cost"]["calls"], calls);
+        assert_eq!(asm.matches(" __bad_fn_weigh").count(), calls);
+    }
+}
+
+#[test]
+fn explicit_sites_keep_their_own_offsets_and_boundaries() {
+    let source =
+        "defn f(x) {\r\nRET x\r\n}\r\n  MOV a,CALL f(1);  MOV b,INLINE f(a)\r\nendprogram f(b)";
+    let ledger = report(source, "x86_64");
+    let sites = &ledger["sites"];
+    assert_eq!(sites[0]["offset"], source.find("MOV a").unwrap());
+    assert_eq!(sites[1]["offset"], source.find("MOV b").unwrap());
+    assert_eq!(sites[1]["line"], 4);
+    assert_eq!(sites[0]["selected"], "CALL");
+    assert_eq!(sites[1]["selected"], "INLINE");
+    assert_eq!(sites[2]["selected"], "INLINE");
+    assert_eq!(ledger["trials"].as_array().unwrap().len(), 1);
+    let md =
+        briev_compiler::backend::bad::call_selection::ledger(source, "x86_64", "markdown").unwrap();
+    assert!(md.contains("explicit boundary") && md.contains("tried CALL"));
+}
+
+#[test]
+fn illegal_alternative_and_trial_limit_leave_inline_sites_intact() {
+    let source = "defn f(a,b,c,d,e,f,g) {\nRET a\n}\nendprogram f(1,2,3,4,5,6,7)";
+    let ledger = report(source, "x86_64");
+    assert!(ledger["trials"][0]["candidate"].is_null());
+    assert!(
+        ledger["trials"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("register arguments")
+    );
+    assert_eq!(ledger["sites"][0]["selected"], "INLINE");
+    let mut calls = String::new();
+    let mut defs = String::new();
+    for i in 0..33 {
+        defs.push_str(&format!("defn f{i}(x) {{\nRET x\n}}\n"));
+        calls.push_str(&format!("MOV a,f{i}(1)\n"));
+    }
+    let ledger = report(&format!("{defs}{calls}endprogram a"), "x86_64");
+    assert_eq!(ledger["trials"].as_array().unwrap().len(), 32);
+    assert_eq!(
+        ledger["sites"][32]["reason"],
+        "trial limit, retained inline baseline"
+    );
+}

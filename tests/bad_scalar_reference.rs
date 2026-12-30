@@ -464,6 +464,14 @@ fn run_script(target: &str, dir: &std::path::Path, name: &str, source: &str, exp
 fn run_scripts(target: &str) {
     let dir = tempfile::tempdir().unwrap();
     check_pressure(target, dir.path());
+    check_callable_pressure(target, dir.path());
+    run_script(
+        target,
+        dir.path(),
+        "call_choice",
+        include_str!("../examples/bad/call-choice.bad"),
+        42,
+    );
     check_branches(target, dir.path());
     check_loops(target, dir.path());
     check_scope_boundaries(target, dir.path());
@@ -588,22 +596,31 @@ fn script_expansion_is_bounded() {
     );
 }
 
-#[test]
-fn script_leaf_spills_require_inline() {
-    let mut source = String::from("defn many(x) {\n");
-    for i in 1..=16 {
+fn check_callable_pressure(target: &str, dir: &std::path::Path) {
+    let mut source = String::from(
+        "defn bump(x) {\nADD x,1\nRET x\n}\ndefn many(x) {\npin x(R3, aarch64:x19, riscv64:s2)\n",
+    );
+    for i in 1..=36 {
         source.push_str(&format!("MOV n{i},{i}\n"));
     }
-    for i in 1..=16 {
+    source.push_str("MOV x,CALL bump(x)\n");
+    for i in 1..=36 {
         source.push_str(&format!("ADD x,n{i}\n"));
     }
-    source.push_str("RET x\n}\nendprogram CALL many(0)");
-    assert!(
-        bad::generate(&source, "x86_64")
-            .unwrap_err()
-            .contains("spill frame")
+    source.push_str("RET x\n}\nMOV old,31\nMOV y,CALL many(3)\nADD y,old\nendprogram y");
+    run_script(target, dir, "nested_spill", &source, 189);
+    if target.starts_with("x86_64") {
+        check_x86_alignment(&bad::generate(&source, target).unwrap());
+    }
+    let leaf = source.replace("MOV x,CALL bump(x)\n", "");
+    run_script(target, dir, "leaf_spill", &leaf, 188);
+    run_script(
+        target,
+        dir,
+        "inline_spill",
+        &leaf.replace("CALL", "INLINE"),
+        188,
     );
-    assert!(bad::generate(&source.replace("CALL", "INLINE"), "x86_64").is_ok());
 }
 
 #[test]
@@ -1063,18 +1080,32 @@ fn nested_calls_preserve_links() {
 #[test]
 fn nested_x86_calls_align_sp() {
     let asm = bad::generate(CHAIN, "x86_64").unwrap();
+    assert_eq!(asm.matches("call __bad_fn_").count(), 3);
+    check_x86_alignment(&asm);
+}
+
+fn check_x86_alignment(asm: &str) {
     let mut depth = 0;
     for line in asm.lines() {
         match line.split_whitespace().next().unwrap_or_default() {
             "pushq" => depth += 8,
             "popq" => depth -= 8,
-            "subq" if line.ends_with(", %rsp") => depth += 8,
-            "addq" if line.ends_with(", %rsp") => depth -= 8,
+            op @ ("subq" | "addq") if line.ends_with(", %rsp") => {
+                let bytes: i32 = line
+                    .split('$')
+                    .nth(1)
+                    .unwrap()
+                    .split(',')
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                depth += if op == "subq" { bytes } else { -bytes };
+            }
             "call" => assert_eq!(depth % 16, 0, "{asm}"),
             "ret" => assert_eq!(depth, 8, "{asm}"),
             name if name.starts_with("__bad_fn_") && name.ends_with(':') => depth = 8,
             _ => {}
         }
     }
-    assert_eq!(asm.matches("call __bad_fn_").count(), 3);
 }

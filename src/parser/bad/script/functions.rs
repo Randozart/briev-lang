@@ -6,7 +6,6 @@ use super::{
     BadBodyItem, BadLabel, BadOperand, BadProgram, BadTopLevel, Script, Span, instr, is_ident,
     operation, split_ws, starts_script,
 };
-use crate::backend::bad::registry::RegProp;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Line<'a> = (usize, &'a str, usize);
@@ -22,6 +21,7 @@ pub(super) struct Functions<'a> {
     abi: &'a [String],
     family: &'a str,
     regs: &'a super::BadRegisters,
+    pub(super) calls: super::Calls,
     called: BTreeSet<String>,
     active: Vec<String>,
     pub(super) budget: usize,
@@ -81,6 +81,7 @@ impl<'a> Functions<'a> {
             abi,
             family,
             regs,
+            calls: super::Calls::default(),
             called: BTreeSet::new(),
             active: Vec::new(),
             budget: 65536,
@@ -207,8 +208,15 @@ impl<'a> Functions<'a> {
             script.status = Some((status, span));
             return Ok(());
         }
+        let mut start = span.start;
         for piece in text.split(';') {
-            self.statement(script, piece.trim(), span)?;
+            let at = Span {
+                start: start + piece.len() - piece.trim_start().len(),
+                end: start + piece.len(),
+                ..span
+            };
+            self.statement(script, piece.trim(), at)?;
+            start += piece.len() + 1;
         }
         Ok(())
     }
@@ -275,7 +283,20 @@ impl<'a> Functions<'a> {
             .iter()
             .map(|s| script.read(s, 64))
             .collect::<Result<Vec<_>, _>>()?;
-        if real {
+        let request = match (real, prefix.eq_ignore_ascii_case("inline")) {
+            (true, _) => "CALL",
+            (_, true) => "INLINE",
+            _ => "auto",
+        };
+        self.calls
+            .sites
+            .entry(span.start)
+            .or_insert_with(|| super::Site {
+                line: span.line,
+                callee: name.into(),
+                request,
+            });
+        if real || (request == "auto" && self.calls.outlined.contains(&span.start)) {
             return self.call(script, name, args, span);
         }
         let (args, saved) = script.suspend(args, span);
@@ -373,22 +394,7 @@ impl<'a> Functions<'a> {
         Ok(result)
     }
 
-    fn preserve_function_pins(&self, function: &mut Script, span: Span) {
-        let saved: Vec<_> = function
-            .helper_pins
-            .iter()
-            .filter(|r| matches!(self.regs.property(r, self.family), Some(RegProp::Callee)))
-            .cloned()
-            .map(BadOperand::Name)
-            .collect();
-        let pushes = saved.iter().map(|r| instr("push", vec![r.clone()], span));
-        function.body.splice(..0, pushes);
-        function
-            .body
-            .extend(saved.into_iter().rev().map(|r| instr("pop", vec![r], span)));
-    }
-
-    pub(super) fn finish(mut self, script: Script, span: Span) -> Result<BadProgram, String> {
+    pub(super) fn finish(&mut self, script: Script, span: Span) -> Result<BadProgram, String> {
         let reserved = self.abi[..script.outgoing].to_vec();
         let mut program = script.finish(span, reserved);
         let mut emitted = BTreeSet::new();
@@ -407,7 +413,6 @@ impl<'a> Functions<'a> {
             ));
             regs.extend(self.abi[..function.outgoing].iter().cloned());
             regs.extend(function.helper_pins.iter().cloned());
-            self.preserve_function_pins(&mut function, span);
             function.body.push(instr("ret", vec![], span));
             program.items.push(BadTopLevel::Label(BadLabel {
                 name: format!("__bad_fn_{name}"),

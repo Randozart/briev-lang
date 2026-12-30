@@ -17,13 +17,31 @@ use placement::Placement;
 pub(crate) type PinRanges = std::collections::BTreeMap<String, Vec<(u32, u32)>>;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[derive(Default)]
+pub(crate) struct Calls {
+    pub outlined: BTreeSet<usize>,
+    pub sites: BTreeMap<usize, Site>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct Site {
+    pub line: usize,
+    pub callee: String,
+    pub request: &'static str,
+}
+
 pub(crate) fn standalone(
     source: &str,
     target: &str,
     abi: &[String],
     regs: &BadRegisters,
+    calls: &mut Calls,
 ) -> Result<Option<(BadProgram, PinRanges)>, String> {
-    let parser = Parser::new(source);
+    let mut parser = Parser::new(source);
+    // Trimmed slices retain their original location even with CRLF and indentation.
+    for (offset, text, _) in &mut parser.lines {
+        *offset = text.as_ptr() as usize - source.as_ptr() as usize;
+    }
     let family = target.split('-').next().unwrap_or_default();
     let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi, family, regs)? else {
         return Ok(None);
@@ -45,6 +63,7 @@ pub(crate) fn standalone(
     }
     let paired = lines[0].1 == "beginprogram";
     functions.validate()?;
+    functions.calls = std::mem::take(calls);
     let entry = &lines[usize::from(paired)..];
     let mut script = lower_region(entry, &mut functions, Script::default())?;
     if paired && script.status.is_none() {
@@ -52,7 +71,9 @@ pub(crate) fn standalone(
     }
     let span = Span::new(0, source.len(), parser.lines[0].2, 0);
     let ranges = script.placement.finish()?;
-    Ok(Some((functions.finish(script, span)?, ranges)))
+    let program = functions.finish(script, span)?;
+    *calls = functions.calls;
+    Ok(Some((program, ranges)))
 }
 
 // Replay only when a back edge adds placement facts. The first entry

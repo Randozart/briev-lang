@@ -190,7 +190,7 @@ fn allocate_label(
     pins: Option<&PinRanges>,
 ) -> Result<BadLabel, String> {
     let analysis = analyze(&l.body, isa)?;
-    if analysis.order.is_empty() {
+    if analysis.order.is_empty() && !(pins.is_some() && l.name.starts_with("__bad_fn_")) {
         return Ok(l); // no virtuals — physical recipe, untouched
     }
     // Private script functions share the full CPU bank. Their pin
@@ -399,9 +399,16 @@ impl Plan {
         // Deterministic lists: intervals carry first-appearance order —
         // never iterate the homes map for output (HashMap order varies).
         let spilled = spilled_names(&intervals, &homes);
-        let callee_used = callee_names(&intervals, &homes, &pools);
+        let mut callee_used = callee_names(&intervals, &homes, &pools);
         let slots = spilled.len();
-        let frame_needed = slots > 0 || !callee_used.is_empty();
+        let callable = pins.is_some() && label.starts_with("__bad_fn_");
+        if callable {
+            let scratch = pools.scratch_int.iter().filter(|_| slots != 0);
+            let fixed = recipe.reserved_regs.iter().chain(scratch);
+            include_fixed_saves(&mut callee_used, fixed, regs, family);
+        }
+        let calls = pins.is_some() && !a.calls.is_empty();
+        let frame_needed = slots > 0 || !callee_used.is_empty() || calls;
         // Callee-saved SAVES also touch sp (push/pop), so ANY frame
         // collides with a recipe that manages sp itself.
         if frame_needed && a.sp_touched {
@@ -413,17 +420,9 @@ impl Plan {
             ));
         }
         guard_scratches(&intervals, &homes, &pools, label, family)?;
-        // A Linux entry starts aligned. An odd x86 save count still
-        // needs padding before CALL even when every virtual has a home.
-        let pad_entry = pins.is_some() && label == "_start" && !a.calls.is_empty();
-        let frame_size = match slots > 0 || pad_entry {
-            false => 0,
-            true => {
-                let w = regs.push_width(family);
-                let raw = slots as i64 * 8 + w * callee_used.len() as i64;
-                align16(raw) - w * callee_used.len() as i64
-            }
-        };
+        let incoming = if callable && family == "x86_64" { 8 } else { 0 };
+        let saved = regs.push_width(family) * callee_used.len() as i64 + incoming;
+        let frame_size = spill_area(slots, calls, saved);
         Ok(Plan {
             homes,
             callee_used,
@@ -433,6 +432,30 @@ impl Plan {
             frame_size,
         })
     }
+}
+
+// All fixed saves precede the spill area so its SP-relative offsets
+// remain valid across nested calls and explicit pin changes.
+fn include_fixed_saves<'a>(
+    used: &mut Vec<String>,
+    fixed: impl Iterator<Item = &'a String>,
+    regs: &BadRegisters,
+    family: &str,
+) {
+    for r in fixed {
+        if regs.property(r, family) == Some(RegProp::Callee) && !used.contains(r) {
+            used.push(r.clone());
+        }
+    }
+}
+
+// Saved bytes include the SysV return address. ARM and RV link slots
+// are 16-byte multiples outside the allocator frame.
+fn spill_area(slots: usize, calls: bool, saved: i64) -> i64 {
+    if slots == 0 && !calls {
+        return 0;
+    }
+    align16(slots as i64 * 8 + saved) - saved
 }
 
 /// A spill with no scratch register cannot reload (the class's pool
@@ -592,8 +615,8 @@ fn integer_scratches(
 
 /// Reserve up to two scratch registers per class, taken from the
 /// callee-saved tail first. Scratches are never live across anything —
-/// a spill reload feeds the very next instruction — so their
-/// caller/callee property is irrelevant; taking them from the callee
+/// a spill reload feeds the very next instruction. Callable scripts
+/// save callee-saved scratch registers. Taking them from the callee
 /// tail keeps the caller-saved registers available for short-lived
 /// temps (the common recipe allocates with no frame at all).
 fn take_scratches(

@@ -1,0 +1,16 @@
+defn weigh(x) {
+    ADD x, 3
+    MUL x, 2
+    SUB x, 1
+    MUL x, 2
+    ADD x, 4
+    SUB x, 5
+    SUB x, 3
+    RET x
+}
+MOV a, weigh(1)
+MOV b, weigh(2)
+MOV c, weigh(3)
+ADD a, b
+ADD a, c
+endprogram a

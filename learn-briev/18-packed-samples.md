@@ -323,6 +323,24 @@ to see the path that makes no calls to charge.
 
 Replace `CALL invoice(6)` with `INLINE invoice(6)`. The loop now sits
 in the entry. The explicit CALL to charge still runs six times. Try
-`invoice(6)` without either keyword. Today it expands inline too, but
-that spelling lets a future compiler choose separately at each site.
+`invoice(6)` without either keyword. The compiler now compares
+the cost of keeping that loop in the entry with calling a separate function.
 Use an explicit keyword when the boundary itself matters.
+
+### When does sharing pay off?
+
+In [call-choice.bad](../examples/bad/call-choice.bad), weigh runs seven
+arithmetic instructions on each of three inputs. Its results are 10, 14
+and 18. Predict whether the compiler will copy the body three times or
+share it, then compare the first trial on two targets.
+
+```sh
+brievc bad --portability --calls examples/bad/call-choice.bad --target aarch64
+brievc bad --portability --calls examples/bad/call-choice.bad --target riscv64
+```
+
+With the current lowerers both start at 55 points. Sharing scores 53 on
+AArch64 and 57 on RV64. Lower wins, so AArch64 calls and RV64 inlines.
+Both programs still return 42. The points estimate code and stack costs.
+They cannot tell you how many cycles the program takes on your CPU.
+Try adding INLINE to one invocation and see what happens to the other two.

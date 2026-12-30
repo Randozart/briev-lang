@@ -6762,10 +6762,17 @@ endprogram cargo
   or defined names. Use a temporary for nested expressions. Script calls
   use symbolic names. Existing numbered-register scripts stay available.
 * An unqualified invocation permits the compiler to choose a legal
-  boundary per target and call site. The current policy always expands
-  it inline. No cost comparison or optimality guarantee exists yet.
-  The planned portability ledger must distinguish estimates from profile
-  evidence and explain rejected alternatives. INLINE requires
+  boundary per target and source statement. All expansions of that
+  statement share one decision. The current compiler requires a legal
+  inline baseline for unqualified sites. It tries up to 32 changes,
+  first grouping repeated sites by callee name in lexical order, then
+  testing individual sites in source order. Keep the current selection
+  on a tie, an illegal alternative or a higher score. Each trial scores
+  the whole lowered program by assembly instruction lines plus one per
+  stack operation (push, pop, storeoff, loadoff) and three per machine
+  call. This heuristic gives no guarantee of optimality or runtime speed.
+  `brievc bad --portability --calls file.bad --target aarch64` reports
+  the choices, estimates and rejected alternatives. INLINE requires
   expansion at that site. A nested explicit CALL retains its own boundary.
   Register pressure can still require spills. Reject expansion beyond 64 active
   bodies or the compiler's expansion budget. Never silently introduce a
@@ -6776,16 +6783,18 @@ endprogram cargo
   unused definitions. Use the target integer
   ABI argument registers in order and R0 for the result. Preserve live
   caller values across the boundary. Reject excess arguments and unsupported
-  frames, including spills in machine functions. At nested calls preserve
+  frames. Private callees can spill. Save callee-saved pin and reload
+  registers before allocating spill slots. Restore them after freeing
+  those slots. At nested calls preserve
   the incoming return address and target stack alignment. A CALL at a site such
   as `MOV cargo, CALL triple(6)` has the same arithmetic result as above.
 * Staged extensions include qualified namespace lookup, explicit export
-  for foreign linkage and spill-safe callable frames.
+  for foreign linkage and stack budgets.
   Reject ambiguous imports and duplicate exports.
   Recursive edges require an actual permitted boundary, a preserved link
   and a stack-capable profile. An enforced stack-free profile must refuse
-  any remaining stack use after allocation. Ordinary calls may eventually
-  choose an ABI boundary only with permission for its effects.
+  any remaining stack use after allocation. An automatic choice must
+  respect any enforced profile constraints.
 
 #### Target blocks
 

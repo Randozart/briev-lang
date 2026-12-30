@@ -126,10 +126,29 @@ A call can be a MOV source, the final status, or a statement with a discarded
 result. Arguments are single values. Bind a nested result to a temporary.
 
 The adapter checks every definition, including unused bodies, with a fresh
-name table per invocation. It currently expands ordinary calls and INLINE in place.
-An ordinary call leaves the choice open to future optimizers. Explicit
-INLINE and CALL commit to a boundary at that site. No automatic cost
-comparison is implemented yet.
+name table per invocation. Explicit INLINE and CALL commit to a boundary.
+With neither keyword, the compiler first lowers a valid inline baseline.
+It then tries sharing a machine function across repeated sites grouped
+by callee name, followed by toggling individual sites in source order.
+Each source statement has one choice across all expansions. After 32
+trials the search stops. A failed trial or tie keeps the current choice.
+The compiler counts assembly instruction lines, adds one per push, pop,
+storeoff or loadoff and three per machine call. These are static weights.
+A call in a hot loop counts once regardless of how many times it runs.
+
+Run the [example](../../examples/bad/call-choice.bad) through the ledger.
+
+```sh
+brievc bad --portability --calls examples/bad/call-choice.bad --target aarch64
+brievc bad --portability --calls examples/bad/call-choice.bad --target riscv64 --format json
+```
+
+The report defaults to x86_64 and automatic scratch selection. JSON schema
+`bad-call-ledger/v1` identifies each statement by one-based line and
+zero-based UTF-8 byte offset. The trial history records before and candidate
+costs, with a null candidate and diagnostic for an illegal alternative.
+Omit `--calls` to print the separate static registry ledger.
+
 A unit allows 64 active expansions and 65,536 units of expansion work.
 Each expansion costs one plus the parameter count and the total trimmed
 instruction bytes before RET, including validation and emitted leaves.
@@ -156,9 +175,9 @@ the return address is already on the stack. The compiler pads the frame
 when needed to align the stack to 16 bytes before another CALL.
 The allocator reserves the argument registers from the target registry
 before staging any inputs. Values live across CALL need preserved homes.
-The callee can inline helpers or call them. It returns through R0 and must fit without
-spill slots because reload temporaries currently lack a callee-save guarantee.
-The compiler rejects spills in machine functions. Use INLINE or reduce live values.
+The callee returns through R0. It can spill live values to its own frame.
+It saves callee-saved pins and reload registers before reserving spill
+space, so nested calls leave the caller’s spill offsets intact.
 The script entry can use its Linux stack. The existing typed assembly
 `call defn` syntax in authored modules is separate.
 

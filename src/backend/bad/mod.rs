@@ -15,6 +15,7 @@
 // `BackendKind::Bad`, the targets.dbvl row, and the parser/AST modules.
 
 mod call_frames;
+pub mod call_selection;
 pub mod comptime;
 pub mod contracts;
 pub mod lint;
@@ -41,15 +42,10 @@ fn standalone(
     target: &str,
     isa: &registry::BadIsa,
     regs: &mut registry::BadRegisters,
+    scratch: (&str, Option<&str>),
 ) -> Result<BadProgram, String> {
-    let family = target.split('-').next().unwrap_or(target);
-    let abi = regs.abi_args(family);
-    if let Some((script, pins)) = crate::parser::bad::script::standalone(source, target, &abi, regs)?
-    {
-        let mut allocated =
-            crate::backend::bld::alloc::allocate_script(script, isa, regs, family, Some(&pins))?;
-        call_frames::finish(&mut allocated, regs, family)?;
-        return Ok(allocated);
+    if let Some(selected) = call_selection::select(source, target, isa, regs, scratch)? {
+        return Ok(selected.program);
     }
     parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))
 }
@@ -87,7 +83,7 @@ pub fn generate_with_notices(
     friendly: bool,
 ) -> Result<(String, Vec<notices::Notice>), String> {
     let (isa, mut regs) = registries();
-    let program = standalone(source, target_triple, &isa, &mut regs)?;
+    let program = standalone(source, target_triple, &isa, &mut regs, ("auto", None))?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)
@@ -147,7 +143,7 @@ pub fn generate_configured(
         reserve,
     } = options;
     let (isa, mut regs) = registries();
-    let program = standalone(source, target_triple, &isa, &mut regs)?;
+    let program = standalone(source, target_triple, &isa, &mut regs, (scratch, reserve))?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)
