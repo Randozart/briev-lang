@@ -36,3 +36,5 @@ cargo build --locked, cargo clippy --locked -p briev-compiler --all-targets, BAD
 ## Change history
 
 - 2026-12-30T15:42:36+01:00 — Plan created before implementation.
+
+- 2026-12-30T16:03:02+01:00 — The site preview caught an unhighlighted target block under BAD-005. Mark this SPEC code fence as BAD, preserving its bytes. Verify with a full regenerated site and offline links.

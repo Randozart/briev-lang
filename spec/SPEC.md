@@ -6644,7 +6644,7 @@ ways to specialize portable code by architecture.
    block may a selector introduce a row with a colon. This includes
    definitions whose entire body is target-dependent.
 
-```text
+```bad
 target {
     add r0, r0, r1
     x86_64: leaq (r0,r1), r0
