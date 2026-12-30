@@ -73,7 +73,7 @@ msg: .asciz "hello from .bad\n"
 | `target => instr; instr` | target row — inside a `targ` block or a branch defn (2026-10-01: the attached-exception form was retired; `target =>` after an instruction is a parse error pointing at `targ`) |
 | `default => ...` | default row (universal core syntax) — in a target block or a branch defn |
 | `targ` ... `end targ` or `targ { … }` | target block — exactly one row lowers per family: the matching target row, else the default; leading bare lines are the default row; no default = loud capability error on unmatched families (see Target blocks) |
-| `name: [c] [c]` | code label — contract groups are POSITIONAL: one group = postcondition, two groups = pre then post. No `pre:`/`post:` keywords (see Contracts). Bare labels remain global for compatibility. |
+| `name: [c] [c]` | code label — place instructions on the next line. Only complete contract groups may follow the colon. Groups are POSITIONAL: one group = postcondition, two groups = pre then post. No `pre:`/`post:` keywords (see Contracts). Bare labels remain global for compatibility. |
 | `local name:` | dot-free local label — scoped to the enclosing global label (or the enclosing defn expansion). References are plain names (`jmp name`); the compiler emits a hygienic symbol. `.name:` remains the legacy explicit local form. |
 | `bootstrap Name { … }` | authored machine entry — emits `global Name` + `Name:` + body; exactly one per image |
 | `data { … }` | data block — labels/directives; section inferred from each directive (explicit `section` wins) |

@@ -1355,11 +1355,7 @@ impl<'s> Parser<'s> {
         if rest.starts_with('.') || rest.starts_with("section ") || rest.starts_with("global ") {
             return Ok(Some(self.parse_data_label(name, rest, span)?));
         }
-        let contracts = if rest.starts_with('[') {
-            self.parse_contract_list(rest, line, span)?
-        } else {
-            Vec::new()
-        };
+        let contracts = self.parse_contract_list(rest, line, span)?;
         Ok(Some(BadTopLevel::Label(BadLabel {
             reserved_regs: Vec::new(),
             symbolic: false,
@@ -1660,7 +1656,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `[pre: ...] [post: ...]` trailing a label line.
+    /// Consume the entire label tail so an instruction cannot disappear as trailing text.
     /// Positional label contracts: one group = postcondition (implied),
     /// two groups = precondition then postcondition. `[frame: N]` keeps
     /// its keyword (a different proof kind). No `pre:`/`post:` keywords —
@@ -1673,13 +1669,29 @@ impl<'s> Parser<'s> {
     ) -> Result<Vec<BadContract>, BadParseError> {
         let mut out = Vec::new();
         let mut rest = content.trim();
-        while let Some((start, end_rel)) = next_group(rest) {
-            let inner = rest[start + 1..start + 1 + end_rel].trim();
+        while !rest.is_empty() {
+            let group = rest.strip_prefix('[').ok_or_else(|| {
+                parse_error(
+                    format!(
+                        "unexpected `{rest}` after a code label: only contracts may follow \
+                         the colon. Move instructions to the next line or use a `targ` block"
+                    ),
+                    line,
+                    span,
+                )
+            })?;
+            let (inner, tail) = group.split_once(']').ok_or_else(|| {
+                parse_error(
+                    format!("unclosed label contract `{rest}`: add a closing `]`"),
+                    line,
+                    span,
+                )
+            })?;
             out.push(BadContract {
-                preds: parse_pred_group(inner, line, span)?,
+                preds: parse_pred_group(inner.trim(), line, span)?,
                 span,
             });
-            rest = rest[start + 1 + end_rel + 1..].trim();
+            rest = tail.trim_start();
         }
         match out.len() {
             1 => Ok(out), // single = post
@@ -2834,6 +2846,25 @@ mod tests {
     }
 
     #[test]
+    fn label_tails_cannot_discard_instructions_or_partial_contracts() {
+        for tail in [
+            "retry: mov r0, 42",
+            "x86_64: nop",
+            "retry: [r0 valid] mov r0, 42",
+            "retry: [r0 valid] ignored [r1 valid]",
+        ] {
+            let err = parse_bad(&format!("entry:\n{tail}\n    ret\n")).unwrap_err();
+            assert_eq!(err.line, 2);
+            assert!(err.message.contains("next line"), "{tail}: {err}");
+        }
+        for tail in ["retry: [r0 valid", "retry: [r0 valid] [r1 valid"] {
+            let err = parse_bad(tail).unwrap_err();
+            assert!(err.message.contains("closing"), "{tail}: {err}");
+        }
+        parse_ok("retry: [r0 valid] // postcondition\n    ret\nmsg: .asciz \"a: b\"\n");
+    }
+
+    #[test]
     fn parses_label_contracts_positionally() {
         // Two groups: first = pre, second = post. Keywords are gone.
         let p = parse_ok("_start: [r0 valid] [r10 preserved]\n    ret\n");
@@ -2906,13 +2937,6 @@ mod tests {
             err.message
         );
     }
-}
-
-/// `..[...]..` → (start of `[`, relative end of `]`).
-fn next_group(s: &str) -> Option<(usize, usize)> {
-    let start = s.find('[')?;
-    let end_rel = s[start + 1..].find(']')?;
-    Some((start, end_rel))
 }
 
 /// `pre: r0 valid` / `post: ...` / bare preds → one contract's preds.

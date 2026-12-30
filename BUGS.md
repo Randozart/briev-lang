@@ -1,3 +1,13 @@
+## 2026-12-30 — .bad silently discarded instructions after code labels
+
+At fa4e5d1c1, `retry: mov r0, 42` emitted just the label. The same
+loss affected `x86_64: nop` on all three CPU targets. The parser accepted
+any non-directive suffix as an empty contract list and scanned ahead for
+brackets, discarding intervening text and unclosed groups. The
+[label regression](src/parser/bad.rs) requires the full tail to be consumed.
+Put instructions on the next line. Architecture rows need an explicit
+block. The [staged grammar](spec/SPEC.md) also retires bare branch tables.
+
 ## 2026-12-30 — Malformed imports could silently lose declarations after a warning
 
 A parse failure in a preferred module returned a successful resolution

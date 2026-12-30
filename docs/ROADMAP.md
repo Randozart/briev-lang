@@ -10,8 +10,9 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 **[BAD 2.0 delivery plan](plans/2026-12-30-100347-bad-v2-implementation.md) · baseline recorded.**
 BAD-000 at fa4e5d1c1 covers three CPU targets. The park example fails on
 retired syntax. BAD-001 observability and BAD-005 exception ownership are
-staged in SPEC §20.1. First close silent label-tail loss, then coordinate
-the grammar migration across definitions, examples and consumers.
+staged in SPEC §20.1. The [label guard](plans/2026-12-30-101006-bad-label-tail-guard.md)
+rejects ignored code-label suffixes. Next coordinate the grammar migration
+across definitions, examples and consumers.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

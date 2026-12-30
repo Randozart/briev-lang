@@ -6485,6 +6485,11 @@ comments and opaque native text. A raw block is an explicit native escape,
 not another way to attach an exception. Retire `targ`, `trg` and arrow
 rows at cutover. Other Briev dialects retain their own arrow grammar.
 
+**Code labels.** A code label may be followed on its line only by zero,
+one or two complete positional contract groups and a comment. Reject
+trailing instructions, intervening text and unterminated groups. Start
+instructions on the next line. Data labels retain their directive syntax.
+
 #### Target blocks
 
 A target block selects instructions at compile time inside a label or a
