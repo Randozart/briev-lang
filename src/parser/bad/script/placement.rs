@@ -137,19 +137,7 @@ impl Script {
     ) -> Result<(), String> {
         let (word, args) = split_ws(piece);
         if word == "unpin" {
-            if self.resolve_join(args)? {
-                return Ok(());
-            }
-            if self.placement.automatic.remove(args) {
-                return Ok(());
-            }
-            if !self.placement.live.contains_key(args) {
-                return Err(format!(
-                    "no active pin for {args}. Pin a symbolic name first"
-                ));
-            }
-            self.release(args, span);
-            return Ok(());
+            return self.unpin(args, span);
         }
         let scoped = args.strip_suffix('{');
         let (name, target) = select(scoped.unwrap_or(args).trim_end(), family, regs)?;
@@ -169,6 +157,27 @@ impl Script {
             });
         }
         self.bind(name, target, span)
+    }
+
+    fn unpin(&mut self, name: &str, span: Span) -> Result<(), String> {
+        if self.resolve_join(name)? || self.placement.automatic.remove(name) {
+            return Ok(());
+        }
+        if self.placement.live.contains_key(name) {
+            self.release(name, span);
+            return Ok(());
+        }
+        // A loop may arrive free on entry and pinned only on later turns.
+        if self.loop_header
+            && self.resolving
+            && self.numbered == Some(false)
+            && self.defined.contains_key(name)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "no active pin for {name}. Pin a symbolic name first"
+        ))
     }
 
     pub(super) fn close_scope(&mut self, span: Span) -> Result<(), String> {

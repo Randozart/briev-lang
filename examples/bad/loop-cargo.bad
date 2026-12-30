@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Add the weights 4, 3, 2 and 1. Start at zero to skip every load.
+MOV remaining, 4
+MOV total, 0
+load:
+unpin total
+JZ remaining, done
+pin total = R1
+ADD total, remaining
+SUB remaining, 1
+JMP load
+done:
+endprogram total

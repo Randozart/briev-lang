@@ -6560,23 +6560,33 @@ conflicting restoration, unmatched brace or program exit inside a scope.
 Both locations are occupied during a transfer. The allocator may reuse a
 released register for a value whose entire lifetime avoids its reservations.
 
-**Forward control flow in Linux script entries.** A simple ASCII label
+**Control flow in Linux script entries.** A simple ASCII label
 such as `price:` occupies its own line. Use `beginprogram` for a leading
-label. A branch occupies its own line and names a later label in the same
+label. A branch occupies its own line and names a local label in the same
 entry. `JMP price` has no fallthrough. `JZ x, price` and `JNZ x, price`
 test zero. Binary branches take two integer values and a destination,
 as in `JLE cargo, 20, price`. Compare the full 64-bit values for equality
 (`JEQ`, `JNE`), signed order (`JLT`, `JLE`, `JGT`, `JGE`) or unsigned order
 (`JLO`, `JLS`, `JHI`, `JHS`). Each branch performs its own comparison.
 
-At a forward join a value is defined only if every predecessor defines it.
+At a join a value is defined only if every predecessor defines it.
 Keep a common placement. Resolve a live disagreement with a leading group
 of unscoped pins or releases as specified below. `unpin` here accepts a
 mix of pinned and free arrivals. A complete overwrite may discard a dead
-incoming value. Duplicate, missing and backward labels, unreachable
-instructions after JMP, labels or jumps inside scoped pins, and branches
-in private definitions are rejected in this slice. The rules below also
-describe intended extensions, including loops and scope exits.
+incoming value. Duplicate or missing labels, unreachable instructions
+after JMP, labels or jumps inside scoped pins, and branches in private
+definitions are rejected in this slice.
+
+A jump to an earlier label repeats from that label. The loop header
+must accept the first arrival and every returning edge. A leading
+`unpin total` at a loop header may accept an already free symbolic
+value on the first arrival. A leading group can exchange two pin
+destinations while preserving both inputs. A conditional back edge
+transfers updated values only when taken. The fallthrough path retains
+the values and placements at the test. The compiler bounds placement
+analysis to 16 passes and diagnoses nonconvergence. This limit does
+not restrict the number of runtime iterations. The scope exit rules
+below also describe intended extensions.
 
 A first complete destination write can introduce a symbolic name. A pin may
 reserve a location before initialization. Neither a reservation nor reading

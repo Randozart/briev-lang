@@ -49,7 +49,7 @@ are reserved throughout the body. Narrow operations clear the upper bits.
 The allocator can use the Linux stack under register pressure. The
 symbolic unused-value lint above applies to authored label bodies.
 Imports and embedded bodies retain their existing parser. Use authored
-labels in strict assembly for loops, data or a freestanding machine entry.
+labels in strict assembly for data or a freestanding machine entry.
 
 ### Forward branches
 
@@ -68,6 +68,23 @@ temporaries handles cyclic permutations without overwriting an input.
 This conservative strategy can add moves and spills. Branch transfer
 work is bounded. Close scoped pins before any jump or label. See
 [SPEC §20](../../spec/SPEC.md) for the comparison mnemonics and join rules.
+
+### Loops
+
+[loop-cargo.bad](../../examples/bad/loop-cargo.bad) tests for zero before
+each addition. For a test at the end instead, `JNZ remaining, load`
+repeats while the counter is nonzero. The body then runs at least once.
+
+The parser finds backward targets before lowering. Each loop header
+keeps the definitions guaranteed by the first arrival. Returning paths
+supply new values to the same virtual registers. The compiler repeats
+lowering until incoming placement choices stabilize, with a 16-pass
+limit. A disagreement on a live value requires a leading pin or release.
+The compiler stages leading replacements together to permit swaps.
+A conditional return to the header uses the inverse branch to skip
+copies and the backward JMP on exit. The allocator sees the JMP and
+keeps loop inputs live across the repeated region. Conservative intervals
+can increase register pressure. No termination proof is implied.
 
 ### Placement in the script entry
 
@@ -92,7 +109,7 @@ interval fits. Both ends of a transfer count as occupied. ABI exclusions
 still apply across the entry. Spill scratch registers avoid every pinned
 location, so heavy pressure can still exhaust scratch space. Script entry
 allocation includes R16–R25 on AArch64 and RV64. Ordinary BLD allocation
-keeps its existing R0–R15 window. Helper pins and loop joins remain open.
+keeps its existing R0–R15 window. Helper pins and jumps across scoped pins remain open.
 
 ### Private integer functions
 

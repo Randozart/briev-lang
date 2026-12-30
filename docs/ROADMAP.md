@@ -25,7 +25,9 @@ preservation. [Scoped placement](plans/2026-12-30-165233-bad-placement-lifetimes
 restores updated values, reuses released locations and adds R16–R25 on
 AArch64 and RV64. [CORE-04b/c](plans/2026-12-30-173859-bad-forward-joins.md)
 adds forward label edges, full-width comparisons and explicit placement
-reconciliation. Next address loop back edges, scope exits, helper pins and other classes. Integrate the matching AssemBLOCK and Briev-Site revisions together.
+reconciliation. [CORE-04d](plans/2026-12-30-180636-bad-script-loops.md)
+adds script loops, conditional back edges and loop header placement groups.
+Next address scope exits, helper pins and other classes. Integrate the matching AssemBLOCK and Briev-Site revisions together.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

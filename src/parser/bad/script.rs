@@ -5,6 +5,7 @@
 
 mod flow;
 mod functions;
+mod loops;
 mod placement;
 use super::{Parser, is_ident, split_ws};
 use crate::ast::bad::*;
@@ -42,26 +43,56 @@ pub(crate) fn standalone(
         ));
     }
     let paired = lines[0].1 == "beginprogram";
-    let mut script = Script::default();
     functions.validate()?;
-    let mut flow = flow::Flow::default();
-    for &(offset, text, line) in lines.iter().skip(usize::from(paired)) {
-        let span = Span::new(offset, offset + text.len(), line, 0);
-        let mut run = || -> Result<(), String> {
-            if script.status.is_none() && flow.handle(&mut script, text, span)? {
-                return Ok(());
-            }
-            functions.line(&mut script, text, span)
-        };
-        run().map_err(|e| format!("bad: line {line}: {e}"))?;
-    }
-    flow.finish()?;
+    let entry = &lines[usize::from(paired)..];
+    let mut headers = loops::discover(entry);
+    let mut script = lower_entry(entry, &mut functions, &mut headers)?;
     if paired && script.status.is_none() {
         return Err("unclosed beginprogram: add endprogram on its own line".into());
     }
     let span = Span::new(0, source.len(), parser.lines[0].2, 0);
     let ranges = script.placement.finish()?;
     Ok(Some((functions.finish(script, span)?, ranges)))
+}
+
+// Replay only when a back edge adds placement facts. The first entry
+// always supplies the definition set, even if an iteration writes more.
+fn lower_entry(
+    lines: &[(usize, &str, usize)],
+    functions: &mut Functions<'_>,
+    headers: &mut loops::Headers,
+) -> Result<Script, String> {
+    let budget = functions.budget;
+    for _ in 0..16 {
+        functions.budget = budget;
+        let mut flow = flow::Flow::new(headers.clone());
+        let script = lower_pass(lines, functions, &mut flow)?;
+        let next = flow.finish()?;
+        if next == *headers {
+            return Ok(script);
+        }
+        *headers = next;
+    }
+    Err("loop placement analysis exceeded 16 passes. Simplify the nested joins or pin values at their headers".into())
+}
+
+fn lower_pass(
+    lines: &[(usize, &str, usize)],
+    functions: &mut Functions<'_>,
+    flow: &mut flow::Flow,
+) -> Result<Script, String> {
+    let mut script = Script::default();
+    for (i, &(offset, text, line)) in lines.iter().enumerate() {
+        let span = Span::new(offset, offset + text.len(), line, 0);
+        let mut run = || -> Result<(), String> {
+            if script.status.is_none() && flow.handle(&mut script, text, span, &lines[i + 1..])? {
+                return Ok(());
+            }
+            functions.line(&mut script, text, span)
+        };
+        run().map_err(|e| format!("bad: line {line}: {e}"))?;
+    }
+    Ok(script)
 }
 
 fn starts_script(line: &str) -> bool {
@@ -83,6 +114,7 @@ struct Script {
     placement: Placement,
     conflicts: BTreeMap<String, BTreeSet<String>>,
     resolving: bool,
+    loop_header: bool,
     late: BTreeSet<String>,
     numbered_used: BTreeSet<String>,
     next_id: usize,

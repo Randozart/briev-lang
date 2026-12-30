@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
-//! Forward edges arrive in source order. Each target has one set of merge
+//! Forward edges arrive in source order. Back edges revisit saved homes. Each target has one set of merge
 //! temporaries. Capture sources before changing any destination placement.
+use super::loops::{self, Headers};
 use super::{BadBodyItem, BadLocal, BadOperand, Script, Span, instr, is_ident, split_ws};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Flow {
+    headers: Headers,
+    loops: BTreeMap<String, Join>,
     targets: BTreeMap<String, Join>,
     seen: BTreeSet<String>,
     jumped: bool,
@@ -32,7 +35,7 @@ fn label(name: &str) -> Result<String, String> {
     Ok(format!("script_{name}"))
 }
 
-fn arity(op: &str) -> Option<usize> {
+pub(super) fn arity(op: &str) -> Option<usize> {
     match op {
         "jmp" => Some(0),
         "jz" | "jnz" => Some(1),
@@ -42,11 +45,21 @@ fn arity(op: &str) -> Option<usize> {
 }
 
 impl Flow {
-    pub(super) fn finish(self) -> Result<(), String> {
+    pub(super) fn new(headers: Headers) -> Self {
+        Self {
+            headers,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Result<Headers, String> {
         if let Some(name) = self.targets.keys().next() {
             return Err(format!("unknown label {name}. Add {name}: in this script"));
         }
-        Ok(())
+        for (name, join) in self.loops {
+            self.headers.insert(name, join.rules);
+        }
+        Ok(self.headers)
     }
 
     pub(super) fn handle(
@@ -54,9 +67,10 @@ impl Flow {
         s: &mut Script,
         text: &str,
         span: Span,
+        following: &[(usize, &str, usize)],
     ) -> Result<bool, String> {
         if let Some(name) = text.strip_suffix(':') {
-            self.enter(s, name, span)?;
+            self.enter(s, name, span, following)?;
             return Ok(true);
         }
         if self.jumped {
@@ -74,33 +88,59 @@ impl Flow {
         }
         let name = fields[n];
         let target = label(name)?;
-        if self.seen.contains(name) {
-            return Err(format!(
-                "back edge to {name}. Use strict assembly for loops"
-            ));
-        }
         let mut operands = fields[..n]
             .iter()
             .map(|arg| s.read(arg, 64))
             .collect::<Result<Vec<_>, _>>()?;
         let dest = BadOperand::Name(format!(".{target}"));
         s.prepare_inputs(&op, &dest, &mut operands, span);
-        self.capture(s, name, span)?;
-        operands.push(dest);
-        s.body.push(instr(&op, operands, span));
+        if self.seen.contains(name) {
+            let exit = loops::guard(s, &op, operands, span);
+            self.back(s, name, span)?;
+            s.body.push(instr("jmp", vec![dest], span));
+            s.body.extend(exit);
+        } else {
+            self.capture(s, name, span)?;
+            operands.push(dest);
+            s.body.push(instr(&op, operands, span));
+        }
         self.jumped = n == 0;
         Ok(true)
     }
 
-    fn capture(&mut self, s: &mut Script, name: &str, span: Span) -> Result<(), String> {
+    fn back(&mut self, s: &mut Script, name: &str, span: Span) -> Result<(), String> {
+        self.charge(s, name)?;
+        let join = self
+            .loops
+            .get_mut(name)
+            .ok_or_else(|| format!("missing loop header {name}"))?;
+        if let Some(missing) = join.values.keys().find(|n| !s.defined.contains_key(*n)) {
+            return Err(format!(
+                "back edge to {name} lacks {missing}. Define it on every incoming path"
+            ));
+        }
+        join.capture(s, span);
+        Ok(())
+    }
+
+    fn charge(&mut self, s: &Script, name: &str) -> Result<(), String> {
         s.placement.check_edge()?;
-        let prior = self.targets.get(name).map_or(0, |join| join.rules.len());
+        let prior = self
+            .targets
+            .get(name)
+            .or_else(|| self.loops.get(name))
+            .map_or(0, |join| join.rules.len() + join.values.len());
         self.work += 1 + prior + s.defined.len() + s.placement.rule_count() + s.conflicts.len();
         if self.work > 65536 {
             return Err(
                 "too many branch transfers. Reduce the number of values crossing labels".into(),
             );
         }
+        Ok(())
+    }
+
+    fn capture(&mut self, s: &mut Script, name: &str, span: Span) -> Result<(), String> {
+        self.charge(s, name)?;
         self.targets
             .entry(name.into())
             .or_default()
@@ -108,12 +148,20 @@ impl Flow {
         Ok(())
     }
 
-    fn enter(&mut self, s: &mut Script, name: &str, span: Span) -> Result<(), String> {
+    fn enter(
+        &mut self,
+        s: &mut Script,
+        name: &str,
+        span: Span,
+        following: &[(usize, &str, usize)],
+    ) -> Result<(), String> {
         let local = label(name)?;
         if !self.seen.insert(name.into()) {
             return Err(format!("duplicate label {name}. Rename one label"));
         }
-        if !self.jumped && self.targets.contains_key(name) {
+        s.loop_header = self.headers.contains_key(name);
+        s.resolving = false;
+        if !self.jumped && (self.targets.contains_key(name) || s.loop_header) {
             self.capture(s, name, span)?;
         }
         s.placement.check_edge()?;
@@ -123,8 +171,22 @@ impl Flow {
         self.jumped = false;
         s.body
             .push(BadBodyItem::Local(BadLocal { name: local, span }));
-        if let Some(join) = self.targets.remove(name) {
-            join.restore(s, span)?;
+        if let Some(mut join) = self.targets.remove(name) {
+            if let Some(previous) = self.headers.get(name) {
+                if !previous.is_empty() {
+                    loops::merge(&mut join.rules, previous);
+                }
+                self.loops.insert(
+                    name.into(),
+                    Join {
+                        values: join.values.clone(),
+                        rules: join.rules.clone(),
+                        edges: join.edges,
+                        ..Join::default()
+                    },
+                );
+            }
+            join.restore(s, span, loops::replacements(following))?;
         }
         Ok(())
     }
@@ -184,14 +246,14 @@ impl Join {
         }
     }
 
-    fn restore(self, s: &mut Script, span: Span) -> Result<(), String> {
+    fn restore(self, s: &mut Script, span: Span, replaced: BTreeSet<String>) -> Result<(), String> {
         s.placement.reset(s.body.len() as u32);
         s.defined = self.values.into_iter().collect();
         s.conflicts.clear();
         s.resolving = true;
         s.late = self.unresolved;
         for (name, choices) in self.rules {
-            if choices.len() > 1 {
+            if choices.len() > 1 || replaced.contains(&name) {
                 s.conflicts.insert(name, choices);
                 continue;
             }

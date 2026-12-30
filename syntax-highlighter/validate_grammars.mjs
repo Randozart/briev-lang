@@ -109,6 +109,7 @@ const positive = [
   ["bad", "MOV n, triple(6)\n", "entity.name.function.script.bad", "bad: value call"],
   ["bad", "price:\n", "entity.name.function.label.bad", "bad: script label"],
   ["bad", "JLE cargo, 20, price\n", "keyword.other.mnemonic.bad", "bad: compare and branch"],
+  ["bad", "JNZ remaining, load\n", "keyword.other.mnemonic.bad", "bad: conditional loop"],
   ["bad", "R25\n", "variable.other.register.bad", "bad: highest portable integer register"],
   ["bad", "pin cargo(R1, x86_64:rdi)\n", "keyword.control.bad", "bad: pin"],
   ["bad", "unpin cargo\n", "keyword.control.bad", "bad: release"],

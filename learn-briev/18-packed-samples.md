@@ -223,3 +223,33 @@ choose a register on either path. Multiplication gives 126 or 36.
 Try removing the release. The compiler now needs a decision about where
 cargo belongs. Replace it with `pin cargo = R1` and return `R1`. Both
 prices should stay the same. Try 20 to check the equality case.
+
+### Carry a total around a loop
+
+Four crates weigh 4, 3, 2 and 1 units. In
+[loop-cargo.bad](../examples/bad/loop-cargo.bad), predict the values of
+`remaining` and `total` the second time the CPU reaches `load:`.
+
+```bad
+MOV remaining, 4
+MOV total, 0
+load:
+unpin total
+JZ remaining, done
+pin total = R1
+ADD total, remaining
+SUB remaining, 1
+JMP load
+done:
+endprogram total
+```
+
+On the first visit, remaining is 4 and total is 0. The jump on zero
+falls through. We add 4 in R1 and subtract 1 from the counter. The
+backward jump takes us to the label, so both MOVs run only once.
+On the second visit, remaining is 3 and total is 4. Releasing the pin
+keeps those 4 units. The first visit had no pin to release, which is
+allowed at a loop header. The last visit has remaining 0 and total 10.
+
+Try starting at 0. The test skips every addition. Move the test below
+the addition and consider which operations would now execute once.

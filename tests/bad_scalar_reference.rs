@@ -465,6 +465,7 @@ fn run_scripts(target: &str) {
     let dir = tempfile::tempdir().unwrap();
     check_pressure(target, dir.path());
     check_branches(target, dir.path());
+    check_loops(target, dir.path());
     if !target.starts_with("x86_64") {
         run_script(
             target,
@@ -832,7 +833,7 @@ fn forward_edges_require_defined_values_and_resolved_live_placements() {
         ),
         ("MOV x,1\nJMP missing", "unknown label"),
         ("MOV x,1\nx:\nx:", "duplicate label"),
-        ("MOV x,1\nx:\nJMP x", "back edge"),
+        ("MOV x,1\nx:\nJMP x\nendprogram x", "unreachable"),
         ("MOV x,1\nJMP skip\nADD x,1\nskip:", "unreachable"),
         ("MOV x,1\nJLE x,L\nL:", "expects"),
         (
@@ -852,5 +853,96 @@ fn forward_edges_require_defined_values_and_resolved_live_placements() {
     ] {
         let error = bad::generate(source, "x86_64").unwrap_err();
         assert!(error.contains(reason), "{source}: {error}");
+    }
+}
+
+// Compare counted loops against a host sum, including an empty iteration range.
+fn check_loops(target: &str, dir: &std::path::Path) {
+    let sample = include_str!("../examples/bad/loop-cargo.bad");
+    for n in [0_u32, 1, 4, 22] {
+        let source = sample.replace("MOV remaining, 4", &format!("MOV remaining, {n}"));
+        run_script(target, dir, "loop_sum", &source, (1..=n).sum::<u32>() as u8);
+    }
+    for (name, src, result) in [
+        (
+            "counter",
+            "MOV n,3\nMOV total,0\ntop:\nADD total,n\nSUB n,1\nJNZ n,top\nendprogram total",
+            6,
+        ),
+        (
+            "pinned",
+            "MOV n,3\nMOV x,8\ntop:\npin x = R1\nSUB x,1\npin x = R2\nSUB n,1\nJNZ n,top\nendprogram R2",
+            5,
+        ),
+        (
+            "numbers",
+            "MOV R1,3\nMOV R2,0\ntop:\nADD R2,R1\nSUB R1,1\nJGT R1,0,top\nendprogram R2",
+            6,
+        ),
+        (
+            "nested",
+            "MOV x,0\nMOV a,3\nouter:\nMOV b,4\ninner:\nADD x,a\nSUB b,1\nJNZ b,inner\nSUB a,1\nJNZ a,outer\nendprogram x",
+            24,
+        ),
+        (
+            "continue",
+            "MOV x,0\nMOV n,5\ntop:\nSUB n,1\nJEQ n,2,top\nADD x,n\nJNZ n,top\nendprogram x",
+            8,
+        ),
+        (
+            "helper",
+            "defn bump(x) {\nADD x,1\nRET x\n}\nMOV n,3\nMOV x,10\ntop:\nMOV x,CALL bump(x)\nSUB n,1\nJNZ n,top\nendprogram x",
+            13,
+        ),
+        (
+            "loop_swap",
+            "pin a = R1\npin b = R2\nMOV a,5\nMOV b,9\nMOV n,3\ntop:\npin a = R2\npin b = R1\nADD a,1\nSUB n,1\nJNZ n,top\nMUL a,10\nADD a,R1\nendprogram R2",
+            89,
+        ),
+        (
+            "signed_loop",
+            "MOV n,-3\ntop:\nADD n,1\nJLE n,0,top\nendprogram n",
+            1,
+        ),
+        (
+            "carry",
+            "MOV n,3\nMOV a,1\nMOV b,2\ntop:\nMOV tmp,a\nMOV a,b\nMOV b,tmp\nSUB n,1\nJNZ n,top\nMUL a,10\nADD a,b\nendprogram a",
+            21,
+        ),
+    ] {
+        run_script(target, dir, name, src, result);
+    }
+    let mut source = String::from("MOV n,3\nMOV total,0\n");
+    for i in 1..=26 {
+        source.push_str(&format!("MOV weight{i},{i}\n"));
+    }
+    source.push_str("top:\n");
+    for i in 1..=26 {
+        source.push_str(&format!("ADD total,weight{i}\n"));
+    }
+    source.push_str("SUB n,1\nJNZ n,top\nendprogram total");
+    run_script(target, dir, "loop_spills", &source, (3 * 351_u32) as u8);
+}
+
+#[test]
+fn loop_entry_cannot_borrow_definitions_or_hide_placement_conflicts() {
+    for (source, reason) in [
+        ("MOV n,3\ntop:\nADD x,1\nMOV x,1\nJNZ n,top", "undefined"),
+        (
+            "MOV n,0\ntop:\nJZ n,done\nMOV x,4\nJMP top\ndone:\nendprogram x",
+            "undefined",
+        ),
+        (
+            "MOV n,2\nMOV x,5\ntop:\nSUB x,1\npin x = R1\nSUB n,1\nJNZ n,top\nendprogram x",
+            "conflicting placements",
+        ),
+        (
+            "MOV n,2\nMOV x,5\ntop:\nADD n,1\npin x = R1\nJNZ n,top\nendprogram x",
+            "start of the join",
+        ),
+        ("MOV n,2\ntop:\npin n = R1 {\nJNZ n,top\n}", "scoped pin"),
+    ] {
+        let err = bad::generate(source, "x86_64").unwrap_err();
+        assert!(err.contains(reason), "{source}: {err}");
     }
 }

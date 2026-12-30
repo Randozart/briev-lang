@@ -22,7 +22,7 @@ pub(super) struct Functions<'a> {
     regs: &'a super::BadRegisters,
     called: BTreeSet<String>,
     active: Vec<String>,
-    budget: usize,
+    pub(super) budget: usize,
     reserved: usize,
 }
 
