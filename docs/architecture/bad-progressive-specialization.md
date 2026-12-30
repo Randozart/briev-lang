@@ -330,6 +330,211 @@ An Academy challenge could give a correct program with two RV64 spills.
 Remove both while preserving the ARM result and all required effects. Validate
 the fixture against the actual compiler before promising a two-spill puzzle.
 
+## Data is the third part of portable assembly
+
+Operations say what happens. Registers say where computation happens. Data
+says which bytes exist, how to interpret them and where they live. An author
+should be able to specify each independently. A portable program can require
+an exact disk format while leaving every register and instruction choice open.
+
+Current `data` blocks already infer sections from directives such as `.asciz`,
+`.quad` and `.zero`. An explicit section wins. See `data_block_infers_sections`
+and `data_block_explicit_section_wins` in the [backend tests](../../src/backend/bad/mod.rs).
+The following sketches explore what could replace everyday directive arithmetic.
+
+### Text, characters and byte sequences
+
+```asm
+import std.io
+
+data {
+    const greeting = "こんにちは、世界！\n"
+}
+
+beginprogram
+    CALL print(greeting)
+endprogram
+```
+
+With a UTF-8 default, the same payload could be passed to a byte-oriented
+routine by replacing the body with these instructions.
+
+```asm
+MOV address, greeting.addr
+MOV length, greeting.bytes
+CALL write(address, length)
+```
+
+Assume a library routine that writes the specified range to standard output.
+The string has nine three-byte scalars followed by one LF. The write consumes
+28 bytes. The pointer alone cannot tell the callee that length. Specify the
+pointer/length ABI for `print`, including whether encoding is known statically.
+No implicit scanning, runtime allocation or newline substitution is necessary.
+
+```asm
+data {
+    const label.utf8 = "こんにちは"
+    const wide.utf16le = "こんにちは"
+    const legacy.ascii = "Hello"
+    const name.utf8z = "Welcome"
+    const letter = 'ÿ'
+    const signature.8[3] = [0x42, 0x00, 0xFF]
+}
+```
+
+| Declaration | Payload | Representation |
+|---|---|---|
+| `label` | 5 Unicode scalars | 15 UTF-8 bytes |
+| `wide` | 5 Unicode scalars | 10 bytes, little-endian UTF-16 without BOM |
+| `legacy` | 5 ASCII characters | 5 bytes, reject unrepresentable input |
+| `name` | 7 UTF-8 bytes | 8 stored bytes including the trailing zero |
+| `letter` | Scalar U+00FF, integer 255 | Encoding as UTF-8 would produce C3 BF |
+| `signature` | 3 literal bytes | Embedded zero is data |
+
+Proposed properties are `.addr` for the address, `.bytes` for payload bytes,
+`.size` for storage including terminator or padding, `.units` for code units
+and `.scalars` for Unicode scalar count. Decide whether `.len` is useful given
+those distinctions. Test an emoji requiring two UTF-16 units and a combining
+sequence before assigning any meaning to “character count”. Grapheme processing
+belongs in a text library. Decide how zero-terminated strings handle interior NULs.
+
+Keep source encoding separate from emitted ASCII, UTF-8, UTF-16 and UTF-32.
+Expose byte order, BOM, terminator and explicit LF or CRLF where required.
+Preserve embedded binary resources byte for byte. Track their contents as build
+dependencies so replacing a sprite invalidates the appropriate output.
+
+### Numbers, arrays and storage
+
+```asm
+const width = 1920
+const height = 1080
+const pixels = width * height
+const frame_bytes = pixels * 4
+
+data {
+    health.8 = 100
+    score.16 = 1000
+    population.32 = 500000
+    ticks.64 = 0
+    buffer.8[4096]
+    inventory.32[128]
+    const sprite = embed "sprite.bin"
+}
+```
+
+The suffix fixes the stored bit width. Array lengths count elements, so inventory
+occupies 512 bytes. Decimal 255, hexadecimal `0xFF` and binary `0b11111111`
+denote the same integer. Diagnose out-of-range initializers and layout overflow.
+Settle signed interpretation, floating-point forms, repeated initializers and
+a stable default for unsuffixed numbers. Changing a later use must never silently
+change an exported record layout.
+
+Distinguish a compile-time constant, addressable immutable data, initialized
+writable data, guaranteed zero fill and explicitly uninitialized reservation.
+For the sketches, assume bare arrays start zeroed. On bare metal the startup
+contract must say who clears them. A zero-fill section alone cannot guarantee
+zeroed RAM on reset. Define address identity before merging identical constants.
+
+### Records and effective addresses
+
+```asm
+struct Player {
+    x.32
+    y.32
+    health.16
+    armour.16
+}
+
+data {
+    player: Player
+}
+
+LOAD.16 R0, player.health
+SUB.16 R0, 10
+STORE.16 player.health, R0
+```
+
+Under natural 4/2-byte alignment, `Player.health.offset` is 8 and `Player.size`
+is 12. Expose field offsets, alignment, array stride and total size at compile
+time. Make native ABI layout, fixed packed records and endian-specific wire
+formats explicit. Diagnose unaligned accesses or lower them safely where legal.
+A device requiring one 32-bit transaction cannot accept four byte operations.
+
+```asm
+LOAD.32 R0, inventory[index]
+LOAD.32 R1, [base + index * 4 + 8]
+```
+
+Use a native addressing mode when legal, otherwise show address arithmetic
+and scratch registers in the ledger. Define address width, bounds behaviour
+and extension after loads. Distinguish taking an address from reading memory.
+
+### Sections, alignment and image construction
+
+Infer executable code, read-only data, writable data and zero fill where the
+image format supports them. Allow explicit sections for special placement,
+thread-local storage and initialization/finalization routines.
+
+```asm
+section ".graphics" {
+    align 64 {
+        framebuffer.32[pixels]
+    }
+}
+```
+
+Alignment here is in bytes. Aligning the base does not isolate adjacent array
+elements. Confirm the final address after linking. Keep virtual addresses,
+physical addresses, load addresses and file offsets separate.
+
+For a legacy BIOS sector, an image profile could set a load address of
+`0x7C00`. The final two bytes at file offsets 510 and 511 must be 55 AA.
+A possible spelling is `padto 510` then `emit.16le 0xAA55`. Reject an already
+oversized payload. Neither a load address nor a section alignment sets the
+file offset. Test the final image bytes, including any linker padding.
+
+### Who owns the rest of the assembly surface?
+
+| Programmer requirement | Proposed home and control |
+|---|---|
+| Constants, label differences, imports, macros, conditional assembly | Reuse Briev compile-time evaluation where possible. Distinguish relocatable expressions from known constants. Use hygienic inline definitions and explicit compile-time `repeat 16 { NOP }` versus a runtime loop. |
+| Symbols and linking | Source exports, externals, weak definitions, visibility and versioning express intent. The object writer and linker handle relocations, GOT/PLT, PIC and PIE. |
+| Functions and stacks | ABI lowering handles argument placement, alignment, saved registers, variadics, shadow space, red zones, frames, tail calls and unwind metadata. Allow explicit interrupt and stack-free contracts. |
+| Target environment | Profiles select ISA extensions, CPU mode, privilege, byte order, floating-point mode, vector-length assumptions, OS ABI and native assembler syntax for raw blocks. |
+| Libraries and resources | Standard libraries handle text conversion, maths, I/O, system calls and drivers. Compile-time embedding covers sprites, fonts and other assets. |
+| Output | Profiles and linkers select objects, static/shared libraries, ELF, PE/COFF, Mach-O, raw sectors and firmware images. Evaluate Wasm and GPU artifacts on their own execution models. |
+| Device and CPU access | Expose exact volatile/MMIO widths, port I/O, vectors, control registers, timers and counters with capability checks. Device protocols and DMA ownership belong in platform libraries. |
+| Concurrent execution | Specify atomicity, ordering, scope and barriers independently of volatile access. Require explicit permission before introducing locks or helper calls. |
+| Inspectability | Report final bytes, offsets, padding, relocations and generated startup work alongside instruction and register decisions. Let AssemBLOCK reveal these on demand. |
+
+### Next discussion — hints, required effects and hardware access
+
+The [ISA configuration](../../config/bad-isa.dbvl) already has `fence` and
+`tlbflush` recipes. Ordering memory accesses, invalidating address translations,
+writing back data and making new code executable are different obligations.
+Do not infer a single portable cache operation from those recipes.
+
+* **Hint.** Prefetch a future record. An unsupported hint can disappear if the
+  compiler preserves any required address evaluation. Report that choice.
+* **Required effect.** Publish modified code to instruction fetch or synchronize
+  a streaming DMA buffer for a specific owner. State the range, participants,
+  direction and completion point. Require a proven platform implementation or
+  a diagnostic. A coherent platform may already satisfy part of the obligation.
+* **Exact instruction.** Require the selected instruction and validate its
+  operands, feature and privilege requirements. Explain remaining caller duties.
+
+Compare a contiguous scan with and without prefetch, two writers sharing a cache
+line versus isolated counters, and a device buffer sharing a line with unrelated
+dirty data. The first two need measurements. The third can lose data and needs
+a correctness check before benchmarking.
+
+Primary references consulted 30 December 2026 were GCC's
+[built-in function documentation](https://gcc.gnu.org/onlinedocs/gcc/Other-Builtins.html)
+for prefetch and instruction-cache synchronization, and Linux's
+[DMA mapping guide](https://docs.kernel.org/core-api/dma-api-howto.html)
+for ownership transitions and shared-line hazards. These describe specific
+interfaces. Other runtimes and bare-metal boards need their own evidence.
+
 ## Decisions for the next discussion
 
 1. What can observe a register write? Compare a returned value, a dead temporary,
