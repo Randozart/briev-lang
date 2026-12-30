@@ -16,10 +16,10 @@ pub(crate) fn standalone(
     abi: &[String],
 ) -> Result<Option<BadProgram>, String> {
     let parser = Parser::new(source);
-    let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi)? else {
+    let family = target.split('-').next().unwrap_or_default();
+    let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi, family)? else {
         return Ok(None);
     };
-    let family = target.split('-').next().unwrap_or_default();
     let linux = matches!(
         target.strip_prefix(family),
         Some(
@@ -56,7 +56,7 @@ fn starts_script(line: &str) -> bool {
     if word.ends_with(':') {
         return false;
     }
-    let op = word.split('.').next().unwrap_or_default();
+    let op = word.split(['.', '(']).next().unwrap_or_default();
     matches!(
         op.to_ascii_lowercase().as_str(),
         "mov" | "add" | "sub" | "mul"
@@ -86,22 +86,65 @@ fn literal(text: &str, width: u32) -> Result<i64, String> {
     Ok(value as i64)
 }
 
-fn operation(word: &str) -> Result<(String, u32), String> {
-    let (op, width) = word.split_once('.').unwrap_or((word, "64"));
+fn width(text: &str) -> Result<u32, String> {
+    match text.trim() {
+        "8" => Ok(8),
+        "16" => Ok(16),
+        "32" => Ok(32),
+        "64" => Ok(64),
+        _ => Err(format!("invalid width `{text}`: choose 8, 16, 32 or 64")),
+    }
+}
+
+/// Validate every arm, even if it is inactive for this build.
+fn selected_width(list: &str, family: &str) -> Result<u32, String> {
+    let mut fields = list.split(',');
+    let mut selected = width(fields.next().unwrap_or_default())?;
+    let mut seen = std::collections::HashSet::new();
+    for field in fields {
+        let (key, bits) = field
+            .split_once(':')
+            .ok_or("expected family:width after the fallback width")?;
+        let key = key.trim();
+        if !matches!(key, "x86_64" | "aarch64" | "riscv64") {
+            return Err(format!(
+                "unknown script target `{key}`. Choose x86_64, aarch64 or riscv64"
+            ));
+        }
+        if !seen.insert(key) {
+            return Err(format!(
+                "duplicate width for `{key}`. Keep one override per family"
+            ));
+        }
+        let bits = width(bits)?;
+        if key == family {
+            selected = bits;
+        }
+    }
+    Ok(selected)
+}
+
+fn operation<'a>(piece: &'a str, family: &str) -> Result<(String, u32, &'a str), String> {
+    let (word, args) = split_ws(piece);
+    let (op, bits, args) = if let Some((op, _)) = word.split_once('(') {
+        let (list, tail) = piece[op.len() + 1..]
+            .split_once(')')
+            .ok_or("close the width list with )")?;
+        if !tail.starts_with(char::is_whitespace) {
+            return Err("put a space and operands after the width list".into());
+        }
+        (op, selected_width(list, family)?, tail.trim())
+    } else {
+        let (op, bits) = word.split_once('.').unwrap_or((word, "64"));
+        (op, width(bits)?, args)
+    };
     let op = op.to_ascii_lowercase();
     if !matches!(op.as_str(), "mov" | "add" | "sub" | "mul") {
         return Err(format!(
             "unsupported script instruction `{word}`: use MOV, ADD, SUB or MUL"
         ));
     }
-    let bits = match width {
-        "8" => 8,
-        "16" => 16,
-        "32" => 32,
-        "64" => 64,
-        _ => return Err(format!("invalid width `{width}`: choose 8, 16, 32 or 64")),
-    };
-    Ok((op, bits))
+    Ok((op, bits, args))
 }
 
 impl Script {
@@ -154,21 +197,20 @@ impl Script {
             .ok_or_else(|| format!("undefined value `{text}`: write it with MOV before reading it"))
     }
 
-    fn instruction(&mut self, word: &str, args: &str, span: Span) -> Result<(), String> {
-        let (op, width) = operation(word)?;
+    fn instruction(&mut self, op: &str, width: u32, args: &str, span: Span) -> Result<(), String> {
         let parts: Vec<_> = args.split(',').map(str::trim).collect();
-        let (dst, inputs) = match (op.as_str(), parts.as_slice()) {
+        let (dst, inputs) = match (op, parts.as_slice()) {
             ("mov", [dst, src]) => (*dst, vec![self.read(src, width)?]),
             ("mov", _) => return Err("MOV requires a destination and one source".into()),
             (_, [dst, rhs]) => (*dst, vec![self.read(dst, width)?, self.read(rhs, width)?]),
             (_, [dst, lhs, rhs]) => (*dst, vec![self.read(lhs, width)?, self.read(rhs, width)?]),
             _ => {
                 return Err(format!(
-                    "{word} requires a destination and one or two sources"
+                    "{op} requires a destination and one or two sources"
                 ));
             }
         };
-        self.write(dst, (&op, width), inputs, span)
+        self.write(dst, (op, width), inputs, span)
     }
 
     fn write(

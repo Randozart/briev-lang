@@ -6369,7 +6369,7 @@ counterexamples for each rule's excluded cases.
 span to selected rules, reasons, physical bindings, rejected alternatives,
 temporaries, clobbers and output. Distinguish pseudo-instructions, estimates
 and verified machine sequences. Do not promise cycles. Feature-qualified
-`targ` arms (candidate names `x86_64.avx2`, `x86_64.avx512`,
+`target` arms (candidate names `x86_64.avx2`, `x86_64.avx512`,
 `aarch64.neon`, `riscv64.v`) must match enabled capabilities before a
 generic fallback. Diagnose ambiguity and warn on demonstrably redundant arms.
 
@@ -6409,10 +6409,16 @@ throughout. Read only previously written values. Decimal and 0x literals
 follow BAD-004 rules 1 and 2. Completion accepts a literal or a defined
 value. Markers are lowercase and occupy their own lines.
 
-Private integer script definitions follow BAD-006 below. Control flow,
-extensions, pins and target overrides remain staged. Existing
-label-based assembly, imports and embedded bodies keep their strict parser.
-The Target blocks subsection below describes the pre-cutover language.
+Private integer script definitions follow BAD-006 below. Each of the four
+operations can replace its suffix with a parenthesized width list.
+For example, MOV(32, x86_64:64) selects 64 bits on x86-64 and 32 elsewhere.
+The first field is a required fallback width. Further fields use distinct
+x86_64, aarch64 or riscv64 keys and a colon. Validate every width and key,
+including inactive arms. The selection applies to this operation alone.
+
+Strict label-based assembly and definitions use the Target blocks grammar
+below. Script control flow, replacement blocks in scalar scripts, extensions
+and architecture-specific pinning remain staged.
 
 **BAD-001.** Compare executions for the same selected target, ABI, entry
 state, runtime assumptions and permitted inputs. Compare the selected source
@@ -6656,8 +6662,8 @@ a parenthesized parameter or an explicit block. Never attach a row backwards.
 Reserve selector headers in this position so they cannot silently become
 labels. Preserve ordinary labels such as `retry:`, operand colons, literals,
 comments and opaque native text. A raw block is an explicit native escape,
-not another way to attach an exception. Retire `targ`, `trg` and arrow
-rows at cutover. Other Briev dialects retain their own arrow grammar.
+not another way to attach an exception. Reject `targ`, `trg` and arrow
+rows in BAD. Other Briev dialects retain their own arrow grammar.
 
 **Code labels.** A code label may be followed on its line only by zero,
 one or two complete positional contract groups and a comment. Reject
@@ -6709,32 +6715,33 @@ endprogram cargo
 #### Target blocks
 
 A target block selects instructions at compile time inside a label or a
-sequence `defn`. The two forms below are equivalent. Execution continues
+`defn`. A definition with only a target block selects a whole body.
+The two forms below are equivalent. Execution continues
 with the instruction following the block unless the selected code transfers
 control.
 
 ```bad
 double_value:
-    targ
-        default => add r0, r0, r0
-        aarch64 => lsl r0, r0, #1
-    end targ
+    target
+        default: add r0, r0, r0
+        aarch64: lsl r0, r0, #1
+    end target
     ret
 
 double_again:
-    targ {
+    target {
         add r0, r0, r0
-        aarch64 => lsl r0, r0, #1
+        aarch64: lsl r0, r0, #1
     }
     ret
 ```
 
-- Open with `targ` and close with `end targ`, or open with `targ {`
+- Open with `target` and close with `end target`, or open with `target {`
   and close with `}`. Each closer occupies its own line. The unbraced
   opener may include the first row header and its instructions, as in
-  `targ aarch64 => nop`. The old `site … end site` spelling is invalid.
+  `target aarch64: nop`. The old `site … end site` spelling is invalid.
   Opening and closing forms must match.
-- A row begins with `family =>` or `default =>`. Subsequent instruction
+- A row begins with `family:` or `default:`. Subsequent instruction
   lines belong to that row until the next header or the closing line.
   Leading instructions without a header form the default row.
 - Exactly one row is selected. A matching family takes precedence over

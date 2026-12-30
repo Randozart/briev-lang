@@ -3,7 +3,7 @@
 
 **2026-09-21** (plan: `docs/plans/2026-09-21-bad-assembly-dialect.md`). A
 portable assembly dialect: a universal core ISA with zero source ceremony,
-`target =>` exception/default granularity for architectural optimization,
+`family:` exception/default granularity for architectural optimization,
 compile-time-inlined `defn`s, and Briev-style formal contracts.
 
 For proposed changes to allocation, entry points and target overrides, see the
@@ -37,6 +37,8 @@ can use .8, .16, .32 or .64. The default width is 64. Use symbolic names
 or numbered registers from the selected target, with one style per script.
 A first write defines a name. The two-operand arithmetic form reads the
 old destination. The three-operand form reads both sources first.
+Instead of a suffix, write `MOV(32, x86_64:64) sample, -1` for a 32-bit
+fallback with a 64-bit x86-64 override. All keys and widths are checked.
 A flat script may finish at EOF. An explicit `beginprogram` requires
 `endprogram`. Omit the result to request zero. Linux observes the low byte.
 
@@ -88,24 +90,26 @@ _start:
     mov r5, 0
     syscall
 
-// Target block: exactly one row lowers per family — the matching `target =>`
-// row, else the default (leading bare lines; `default =>` is the
+// Target block: exactly one row lowers per family — the matching `family:`
+// row, else the default (leading bare lines; `default:` is the
 // explicit spelling). No default row = no fallback: an unmatched family
 // is a loud capability error.
 // Both rows return r0 + r1 in r0. This block has a result-only contract.
 // A caller that observes arithmetic flags needs a different row.
 opt_add: [r0 valid]
-    targ {
+    target {
         add r0, r0, r1
-        x86_64 => leaq (r0,r1), r0
+        x86_64: leaq (r0,r1), r0
     }
     ret
 
 // Branch defn: default row = universal core syntax; rows are inlined as-is.
 defn store_pair x, addr
-    default => store x, addr; add r2, addr, 8; store x, r2
-    x86_64 => movq [addr], x
-    aarch64 => stp x, x, [addr]
+    target {
+        default: store x, addr; add r2, addr, 8; store x, r2
+        x86_64: movq x, (addr); movq x, 8(addr)
+        aarch64: stp x, x, [addr]
+    }
 
 section .data
 msg: .asciz "hello from .bad\n"
@@ -117,9 +121,9 @@ msg: .asciz "hello from .bad\n"
 |---|---|
 | `mnemonic operands` | instruction — belongs to nearest preceding label/defn |
 | `mnemonic a, b; mnemonic c` | `;` is the universal instruction separator — any instruction line is a sequence (label bodies, defn bodies, branch rows, exception rows, `.bv` bad bodies alike) |
-| `target => instr; instr` | target row — inside a `targ` block or a branch defn (2026-10-01: the attached-exception form was retired; `target =>` after an instruction is a parse error pointing at `targ`) |
-| `default => ...` | default row (universal core syntax) — in a target block or a branch defn |
-| `targ` ... `end targ` or `targ { … }` | target block — exactly one row lowers per family: the matching target row, else the default; leading bare lines are the default row; no default = loud capability error on unmatched families (see Target blocks) |
+| `family: instr; instr` | family row inside an explicit target block |
+| `default: ...` | default row (universal core syntax) — inside an explicit target block |
+| `target` ... `end target` or `target { … }` | target block — exactly one row lowers per family: the matching target row, else the default; leading bare lines are the default row; no default = loud capability error on unmatched families (see Target blocks) |
 | `name: [c] [c]` | code label — place instructions on the next line. Only complete contract groups may follow the colon. Groups are POSITIONAL: one group = postcondition, two groups = pre then post. No `pre:`/`post:` keywords (see Contracts). Bare labels remain global for compatibility. |
 | `local name:` | dot-free local label — scoped to the enclosing global label (or the enclosing defn expansion). References are plain names (`jmp name`); the compiler emits a hygienic symbol. `.name:` remains the legacy explicit local form. |
 | `bootstrap Name { … }` | authored machine entry — emits `global Name` + `Name:` + body; exactly one per image |
@@ -165,33 +169,33 @@ _start:
 - `DisableInterrupts` / `EnableInterrupts` — x86 `cli`/`sti`; riscv
   `csrc`/`csrs` on `mstatus`. No aarch64 row until verified DAIF
   encodings land: a loud capability error there, never a guess.
-- `Park` — x86 `cli; halt`; `default => halt` elsewhere.
+- `Park` — x86 `cli; halt`; `default: halt` elsewhere.
 - `ReadControlReg n, dst` / `WriteControlReg n, value` — the CR/CSR
   number is opcode-encoded; pass a literal or `.const`.
 - Aliases for no-sequence ops: `WaitForInterrupt`, `MemoryBarrier`,
   `InvalidateTlb`, `LoadGdt`, `FarJump`.
-- A verb is a `defn`: branch-shaped verbs pick the matching `target =>`
-  row (else `default =>`), sequence-shaped verbs inline directly. A defn
+- A verb is a `defn`: branch-shaped verbs pick the matching `family:`
+  row (else `default:`), sequence-shaped verbs inline directly. A defn
   with `ret` cannot inline; use a `raw` block or a callable label.
 - There is no Rust/config verb table: verbs are data in `engine.bad`, so
   adding one is editing stdlib, never the compiler.
 
 ## Target blocks
 
-Use `targ {` and close with `}` on its own line, or use `targ` and
-`end targ`. The latter can open directly with a row, as in `targ ptx =>`.
-Replace old `site … end site` pairs with `targ … end targ`. Mixing
+Use `target {` and close with `}` on its own line, or use `target` and
+`end target`. The latter can open directly with a row, as in `target ptx:`.
+Replace old `site … end site` pairs with `target … end target`. Mixing
 delimiters is an error. See SPEC §20.1.
 
 A target block is the
 branch-defn switch without the defn ceremony: exactly one row lowers
-per family — the matching `target =>` row, else the default row. The
+per family — the matching `family:` row, else the default row. The
 default row re-enters the core pipeline (contracts, register checks,
 ISA rows — validated like ordinary code); target rows are raw
 (target-owned text, register-token substitution, the `;`-split rule).
 
 - Rows dispatch by header in any order. Leading bare instruction lines
-  are the default row; `default =>` is the explicit spelling; duplicate
+  are the default row; `default:` is the explicit spelling; duplicate
   rows and nested target blocks are loud errors.
 - **No default row = no fallback, loudly**: on a family with no row the
   compile fails naming the family and the available targets — the
@@ -200,8 +204,8 @@ ISA rows — validated like ordinary code); target rows are raw
 - Legal in label bodies and defn sequence bodies (defn-param bindings
   flow into target rows). Not in branch-defn rows (those are raw text);
   target blocks do not nest. Contract lines inside them are invalid.
-- The attached-exception syntax this replaces is GONE: `target =>`
-  after an instruction parses as an error with a pointer to `targ`.
+- The attached-exception syntax this replaces is GONE: `family:`
+  after an instruction parses as an error with a pointer to `target`.
   The old form anchored backwards on the nearest preceding instruction
   — invisible coupling, and a second same-target row on the same anchor
   was silently dead.
@@ -211,7 +215,7 @@ ISA rows — validated like ordinary code); target rows are raw
 | Need | Form |
 |---|---|
 | One reusable sequence, portable with per-target overrides | branch defn (named, parameterized) |
-| Inline per-target dispatch at one point | `targ` |
+| Inline per-target dispatch at one point | `target` |
 | A whole verbatim section for one target (top level), optionally callable | `raw <target> [name] ... end raw` |
 | A reusable op that exists on ONE family | a data row in `bad-isa.dbvl` with only that family's field (loud capability error elsewhere) |
 
@@ -698,11 +702,10 @@ div:  "3"; …; "roles d1,u2,u3"; "clobbers r0, r1, r2";
 
 ## defn — two shapes, inlined as-is
 
-1. **Sequence defn** — universal body lines (+ per-instruction
-   exceptions). The body IS the default.
-2. **Branch defn** — only `default?/target => instr; instr` rows; the
-   `default` row re-enters the core pipeline (validates like ordinary
-   code), a target row emits raw on match.
+1. **Sequence defn** — portable lines may include target blocks.
+2. **Branch defn** — a single target block supplies the entire body.
+   The default row goes through portable validation. A matching native
+   row emits target instructions with register substitution.
 
 Params bind positionally; recursion is cycle-guarded (depth 64). Local
 labels (`local name:` or the legacy `.name:`) are legal inside defn bodies with **hygienic per-call-
@@ -797,12 +800,12 @@ raw x86_64
     ...
     ljmp $0x08, $_start64
     .code64
-end
+end raw
 _start64:
     // portable 64-bit core ops
 ```
 
-The alternative — one `x86_64 => <line>` exception per line — cannot
+The alternative — a target block for each instruction — cannot
 carry directives (`.code32` in an exception row is an unknown-mnemonic
 error) and is unergonomic for whole preambles. Raw blocks fix both.
 Used by the x86 real-mode MBR body (`examples/bad/boot_mbr.bad`, with
@@ -1023,7 +1026,7 @@ toolchain is absent — never a silent pass. aarch64 `addr` rides
 
 Every failure is loud with what/why/fix: unknown mnemonic (names the core
 set), arity mismatch, missing target lowering (points at the config row or
-the `target =>` gate), no free immediate-materialization scratch, unmapped register (lists
+the `family:` gate), no free immediate-materialization scratch, unmapped register (lists
 the targets that have it), unprovable contract (states the property that
 blocks it). No silent remaps, no silent substitutions.
 
@@ -1071,10 +1074,10 @@ start:
     mul r4, r2, 4
     add r5, r1, 4144        // res base + i*4
     add r6, r1, 0          // a base + i*4
-targ ptx =>
+target ptx:
     ld.global.f32 %fs1, [%rd6]
     st.global.f32 [%rd5], %fs1
-end targ
+end target
 done:
     ret
 }
@@ -1101,7 +1104,7 @@ done:
 - Geometry: `.blockthreads <N>` / `.sharedbytes <N>` directives
   (defaults 64 / 0); the bridge carries them into the kernel desc.
 - Portable core ops are `bad-isa.dbvl` `ptx:` data rows (D26: adding a
-  primitive is a data row); anything beyond is a `ptx =>` row inside a
-  `targ ... end targ` block — the raw escape, author owns fallout.
+  primitive is a data row); anything beyond is a `ptx:` row inside a
+  `target ... end target` block — the raw escape, author owns fallout.
   Target blocks need no default row: a ptx-only block is a loud capability
   error on every other family, which is the point.

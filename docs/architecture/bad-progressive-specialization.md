@@ -13,7 +13,7 @@ output, measure it and remove the constraint if it made things worse.
 and [portability ledger](bad-portability-ledger.md) describe what ships.
 The [backend](../../src/backend/bad/mod.rs) already supports symbolic operands,
 portable registers, explicit bindings such as `let p = pin r5`, inline definitions,
-ABI calls, `bootstrap` and `targ` rows with `=>`. Today's strict recipes give
+ABI calls, bootstrap and target blocks with colon rows. Today's strict recipes give
 us a baseline. The optimizer, syntax and reports described here are design goals.
 
 ## One program, progressively more control
@@ -230,9 +230,8 @@ target {
 These native sketches assume legal register classes, matching widths and dead
 flags. Define symbolic operand substitution, clobbers and live outputs before
 accepting them. Distinguish portable rows with target constraints from native
-assembly. A future syntax change should migrate both `targ` and `=>`
-in examples, libraries, generators and editor support
-together. Reserve selector headers while preserving ordinary local labels.
+assembly. The CORE-03 grammar reserves selector headers while preserving
+ordinary local labels. Grouped selectors remain a proposal.
 
 ### Selecting an implementation
 

@@ -18,6 +18,7 @@ struct Definition<'a> {
 pub(super) struct Functions<'a> {
     defs: BTreeMap<&'a str, Definition<'a>>,
     abi: &'a [String],
+    family: &'a str,
     called: BTreeSet<String>,
     active: Vec<String>,
     budget: usize,
@@ -68,10 +69,12 @@ impl<'a> Functions<'a> {
     pub(super) fn collect(
         lines: &'a [Line<'a>],
         abi: &'a [String],
+        family: &'a str,
     ) -> Result<Option<(Self, &'a [Line<'a>])>, String> {
         let mut this = Self {
             defs: BTreeMap::new(),
             abi,
+            family,
             called: BTreeSet::new(),
             active: Vec::new(),
             budget: 65536,
@@ -171,18 +174,18 @@ impl<'a> Functions<'a> {
     }
 
     fn statement(&mut self, script: &mut Script, piece: &str, span: Span) -> Result<(), String> {
-        let (word, args) = split_ws(piece);
+        let (word, _) = split_ws(piece);
         if word.is_empty() {
             return Err("empty instruction. Remove the extra separator".into());
         }
-        if invocation(piece) {
+        if !starts_script(piece) && invocation(piece) {
             self.invoke(script, piece, span)?;
             return Ok(());
         }
+        let (op, width, args) = operation(piece, self.family)?;
         if !args.contains('(') {
-            return script.instruction(word, args, span);
+            return script.instruction(&op, width, args, span);
         }
-        let (op, width) = operation(word)?;
         let Some((dst, source)) = args.split_once(',').filter(|_| op == "mov") else {
             return Err("bind a call result with MOV destination, name(arguments)".into());
         };

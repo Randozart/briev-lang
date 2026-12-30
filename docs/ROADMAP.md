@@ -8,8 +8,7 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 ## Current position
 
 **[BAD 2.0 delivery plan](plans/2026-12-30-100347-bad-v2-implementation.md) · baseline recorded.**
-BAD-000 at fa4e5d1c1 covers three CPU targets. The park example fails on
-retired syntax. BAD-001 observability, [BAD-002–004 entry, registers and widths](plans/2026-12-30-124534-bad-script-register-width.md)
+BAD-000 at fa4e5d1c1 covers three CPU targets. The original park example failed on retired syntax. BAD-001 observability, [BAD-002–004 entry, registers and widths](plans/2026-12-30-124534-bad-script-register-width.md)
 and BAD-005 exception ownership are staged in SPEC §20.1. The [label guard](plans/2026-12-30-101006-bad-label-tail-guard.md)
 rejects ignored code-label suffixes. [CORE-01](plans/2026-12-30-124821-bad-scalar-reference.md)
 compares full-width results and Linux exit codes with the reference model.
@@ -18,7 +17,9 @@ integer scripts on x86-64, AArch64 and RV64. [BAD-006 and CORE-02](plans/2026-12
 add private integer definitions, default inline expansion, INLINE and explicit
 CALL to a leaf. Namespaces, exports, non-leaf machine calls and spill-safe
 callable frames remain open.
-The target grammar migration still requires coordinated consumer changes.
+[CORE-03](plans/2026-12-30-154236-bad-target-cutover.md) requires explicit target
+blocks and colon rows in strict assembly. Scalar Linux scripts accept inline
+width lists. Integrate the matching AssemBLOCK and Briev-Site revisions together.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

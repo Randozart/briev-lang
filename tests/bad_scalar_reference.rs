@@ -196,6 +196,17 @@ fn compare_target(family: &str, cc: &str, emulator: Option<&str>) {
     driver.push_str("extern uint64_t probe_diff(uint64_t,uint64_t);\n");
     driver
         .push_str("if (probe_diff(UINT64_C(4294967303), 5) != UINT64_C(4294967298)) return 200;\n");
+    let overrides = "MOV(32, x86_64:64, riscv64:16) n, -1\nendprogram n";
+    let asm = bad::generate(overrides, family).unwrap();
+    let (body, _) = asm.split_once("__bad_script_exit:").unwrap();
+    assembly.push_str(&body.replace("_start", "probe_width"));
+    assembly.push_str("ret\n");
+    let expected = match family {
+        "x86_64" => u64::MAX,
+        "riscv64" => u64::from(u16::MAX),
+        _ => u64::from(u32::MAX),
+    };
+    driver.push_str(&format!("extern uint64_t probe_width(void); if (probe_width() != UINT64_C({expected})) return 201;\n"));
     driver.push_str("return 0; }\n");
     std::fs::write(dir.path().join("probe.s"), assembly).unwrap();
     std::fs::write(dir.path().join("driver.c"), driver).unwrap();
@@ -584,4 +595,26 @@ fn branching_inline_graph_has_a_work_limit() {
             .unwrap_err()
             .contains("too large")
     );
+}
+
+#[test]
+fn inline_widths_validate_even_inactive_arms() {
+    for selector in [
+        "(32, aarch64:9)",
+        "(32, riscv64:16, riscv64:32)",
+        "(x86_64:64)",
+        "(8, typo:16)",
+        "(32, x86_64 => 64)",
+        "(32, x86_64:64,)",
+        ".32(8, x86_64:64)",
+        "(32, :16)",
+        "(32, aarch64:16:8)",
+        "(32, x86_64:64",
+    ] {
+        let source = format!("MOV{selector} cargo, 1");
+        assert!(bad::generate(&source, "x86_64").is_err(), "{selector}");
+    }
+    let source = "MOV value,1\nADD(8, aarch64:16) value, 256\nendprogram value";
+    assert!(bad::generate(source, "x86_64").is_err());
+    assert!(bad::generate(source, "aarch64").is_ok());
 }

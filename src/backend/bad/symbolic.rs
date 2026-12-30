@@ -577,7 +577,7 @@ impl Builder<'_, '_> {
                     None => {
                         return Err(format!(
                             "engine verb `{}` (line {}) has no row for target `{}` - \
-                             add a target row (`x86_64 => ...`) or a `default => ...` row \
+                             add a target row (`x86_64: ...`) or a `default: ...` row \
                              to `std/bad/engine.bad`",
                             d.name, span.line, self.ctx.family
                         ));
@@ -833,7 +833,7 @@ impl Builder<'_, '_> {
             }
             BadBodyItem::Site(_) => {
                 return Err(
-                    "`targ` inside a symbolic body - put the target-dispatch block in a raw \
+                    "`target` inside a symbolic body - put the target-dispatch block in a raw \
                      label, or use structured control"
                         .to_string(),
                 );

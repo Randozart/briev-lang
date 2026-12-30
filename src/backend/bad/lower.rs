@@ -1009,7 +1009,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// 2026-10-01 (plan `2026-10-01-bad-site-blocks.md`): lower a site —
-    /// exactly one row: the matching `target =>` row (raw emission), else
+    /// exactly one row: the matching `target:` row (raw emission), else
     /// the default row (core pipeline, validated like ordinary code).
     /// Neither = a loud capability error naming the family AND the
     /// available targets. This is the branch-defn row-pick, anonymous.
@@ -1019,8 +1019,8 @@ impl<'a> Lowerer<'a> {
             targets.sort();
             targets.dedup();
             return Err(format!(
-                "target block (line {}) has no `{} =>` row and no default - the block lowers only \
-                 on: {} - add a `{} =>` row or a default row",
+                "target block (line {}) has no `{}:` row and no default - the block lowers only \
+                 on: {} - add a `{}:` row or a default row",
                 site.span.line,
                 self.family,
                 targets.join(", "),
@@ -1498,7 +1498,7 @@ impl<'a> Lowerer<'a> {
 
         // 2. Universal core lowering. (The attached-exception step was
         // retired 2026-10-01 — plan `2026-10-01-bad-site-blocks.md`;
-        // target dispatch now lives in `targ` blocks and branch defns.)
+        // target dispatch now lives in `target` blocks and branch defns.)
         self.check_call_shape(instr)?;
 
         let lowering = match self.isa.lookup(&instr.mnemonic, &self.family).cloned() {
@@ -1506,7 +1506,7 @@ impl<'a> Lowerer<'a> {
             None => {
                 return Err(format!(
                     "core op `{}` has no `{}` lowering - add a row to config/bad-isa.dbvl \
-                     or gate the use site with an exception ({} => ...)",
+                     or gate the use site with an exception ({}: ...)",
                     instr.mnemonic, self.family, self.family
                 ));
             }
@@ -1625,7 +1625,7 @@ impl<'a> Lowerer<'a> {
                     .or_else(|| rows.iter().find(|r| r.is_default));
                 let Some(row) = row else {
                     return Err(format!(
-                        "defn `{}` has neither a `{} =>` row nor a `default =>` row - \
+                        "defn `{}` has neither a `{}:` row nor a `default:` row - \
                          add the missing row",
                         d.name, self.family
                     ));
@@ -1709,8 +1709,8 @@ impl<'a> Lowerer<'a> {
             targets.sort();
             targets.dedup();
             return Err(format!(
-                "target block (line {}) has no `{} =>` row and no default - the block lowers only \
-                 on: {} - add a `{} =>` row or a default row",
+                "target block (line {}) has no `{}:` row and no default - the block lowers only \
+                 on: {} - add a `{}:` row or a default row",
                 site.span.line,
                 self.family,
                 targets.join(", "),

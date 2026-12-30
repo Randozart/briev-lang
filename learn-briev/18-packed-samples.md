@@ -63,17 +63,33 @@ for x86-64 and which it will choose for AArch64.
 
 ```bad
 double_value:
-    targ {
+    target {
         add r0, r0, r0
-        aarch64 => lsl r0, r0, #1
+        aarch64: lsl r0, r0, #1
     }
     ret
 ```
 
 On x86-64 the portable default adds the sample to itself. On AArch64
 the selected row shifts it left by one bit. Both turn −1 into −2.
-Only one row runs. Try replacing `targ {` with `targ` and `}` with
-`end targ`. The generated instructions should stay the same.
+Only one row runs. Try replacing `target {` with `target` and `}` with
+`end target`. The generated instructions should stay the same.
+
+## Change one width
+
+In a separate Linux script, try this before looking at the assembly.
+
+```bad
+MOV(32, x86_64:64) sample, -1
+endprogram sample
+```
+
+The first number is the fallback. On AArch64 and RV64 the low 32 bits
+are ones and the top 32 bits are zero. On x86-64 all 64 bits are ones.
+Both results exit with status 255 because Linux exposes only the low byte.
+Use the assembly output to see the difference. A width list belongs to
+one operation. Use a target block in a label or definition to replace a
+whole instruction sequence.
 
 ## Try a width on its own
 

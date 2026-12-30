@@ -110,9 +110,9 @@ pub struct BadLabel {
 pub enum BadBodyItem {
     Instr(BadInstr),
     Local(BadLocal),
-    /// `targ … end targ` or `targ { … }` — an inline target dispatch (2026-10-01,
+    /// `target … end target` or `target { … }` — an inline target dispatch (2026-10-01,
     /// plan `2026-10-01-bad-site-blocks.md`): exactly one row lowers per
-    /// family — the matching `target =>` row, else the default row. The
+    /// family — the matching `target:` row, else the default row. The
     /// replacement for the retired attached-exception syntax.
     Site(BadSite),
     /// `let name[: Type] = expr;` — a symbolic value binding.
@@ -266,10 +266,10 @@ pub struct BadStack {
 #[derive(Debug, Clone)]
 pub enum BadDefnShape {
     /// Universal body lines (+ optional per-instruction exceptions). The
-    /// body IS the default; no `default =>` row present. Local labels
+    /// body IS the default; no `default:` row present. Local labels
     /// (`.name:`) are legal — every expansion hygienically renames them.
     Sequence(Vec<BadBodyItem>),
-    /// Pure target table: `default? => instr; instr` rows. A `default`
+    /// Pure target table: `default: instr; instr` rows. A `default`
     /// row must use universal core syntax; a target row replaces the
     /// whole defn on match.
     Branch(Vec<BadBranch>),
@@ -321,7 +321,7 @@ pub struct Ack {
     pub span: Span,
 }
 
-/// A `target => body` row. In a site or a branch defn, the body is
+/// A `target: body` row. In a site or a branch defn, the body is
 /// target-owned assembly (the mnemonic need not be core ISA); the
 /// `default` row re-enters the core pipeline. `target == "default"` with
 /// `is_default` marks the universal row.
@@ -333,15 +333,15 @@ pub struct BadBranch {
     pub span: Span,
 }
 
-/// `targ … end targ` or `targ { … }` (original plan
+/// `target … end target` or `target { … }` (original plan
 /// `2026-10-01-bad-site-blocks.md`) — an anonymous branch site: the
 /// branch-defn switch without the defn ceremony. Rows dispatch by
 /// target header in any order; leading bare instruction lines (before
-/// any header) are the default row, `default =>` is the explicit
+/// any header) are the default row, `default:` is the explicit
 /// spelling. Exactly one row lowers per family — the matching target
 /// row, else the default; neither = a loud capability error naming the
 /// family and the available targets. This replaces the retired
-/// attached-exception syntax (`target =>` after an instruction), whose
+/// attached-exception syntax (`target:` after an instruction), whose
 /// backwards attachment read as unrelated lines and silently stacked
 /// same-target rows on one anchor.
 #[derive(Debug, Clone)]
