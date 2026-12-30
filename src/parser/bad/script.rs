@@ -3,20 +3,22 @@
 //! Linux process scripts share the ordinary .bad instruction and allocation pipeline.
 //! Only a standalone root may supply an implicit entry. Imports use parse_bad.
 
+mod functions;
 use super::{Parser, is_ident, split_ws};
 use crate::ast::bad::*;
 use crate::errors::Span;
+use functions::Functions;
 use std::collections::HashMap;
 
-pub(crate) fn standalone(source: &str, target: &str) -> Result<Option<BadProgram>, String> {
+pub(crate) fn standalone(
+    source: &str,
+    target: &str,
+    abi: &[String],
+) -> Result<Option<BadProgram>, String> {
     let parser = Parser::new(source);
-    if !parser
-        .lines
-        .first()
-        .is_some_and(|(_, line, _)| starts_script(line))
-    {
+    let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi)? else {
         return Ok(None);
-    }
+    };
     let family = target.split('-').next().unwrap_or_default();
     let linux = matches!(
         target.strip_prefix(family),
@@ -33,19 +35,20 @@ pub(crate) fn standalone(source: &str, target: &str) -> Result<Option<BadProgram
             "scripts require Linux on x86_64, aarch64 or riscv64, got {target}. Use an explicit machine entry for this profile"
         ));
     }
-    let paired = parser.lines[0].1 == "beginprogram";
+    let paired = lines[0].1 == "beginprogram";
     let mut script = Script::default();
-    for &(offset, text, line) in parser.lines.iter().skip(usize::from(paired)) {
+    functions.validate()?;
+    for &(offset, text, line) in lines.iter().skip(usize::from(paired)) {
         let span = Span::new(offset, offset + text.len(), line, 0);
-        script
-            .line(text, span)
+        functions
+            .line(&mut script, text, span)
             .map_err(|e| format!("bad: line {line}: {e}"))?;
     }
     if paired && script.status.is_none() {
         return Err("unclosed beginprogram: add endprogram on its own line".into());
     }
     let span = Span::new(0, source.len(), parser.lines[0].2, 0);
-    Ok(Some(script.finish(span)))
+    Ok(Some(functions.finish(script, span)?))
 }
 
 fn starts_script(line: &str) -> bool {
@@ -102,32 +105,6 @@ fn operation(word: &str) -> Result<(String, u32), String> {
 }
 
 impl Script {
-    fn line(&mut self, text: &str, span: Span) -> Result<(), String> {
-        if self.status.is_some() {
-            return Err("script already ended. Move instructions before endprogram".into());
-        }
-        let (word, args) = split_ws(text);
-        if word == "endprogram" {
-            self.status = Some((
-                if args.is_empty() {
-                    BadOperand::Int(0)
-                } else {
-                    self.read(args, 64)?
-                },
-                span,
-            ));
-            return Ok(());
-        }
-        for piece in text.split(';') {
-            let (word, args) = split_ws(piece.trim());
-            if word.is_empty() {
-                return Err("empty instruction. Remove the extra separator".into());
-            }
-            self.instruction(word, args, span)?;
-        }
-        Ok(())
-    }
-
     fn name(&mut self, text: &str) -> Result<String, String> {
         if !is_ident(text) || text.contains('.') || !text.is_ascii() {
             return Err(format!(
@@ -180,7 +157,7 @@ impl Script {
     fn instruction(&mut self, word: &str, args: &str, span: Span) -> Result<(), String> {
         let (op, width) = operation(word)?;
         let parts: Vec<_> = args.split(',').map(str::trim).collect();
-        let (dst, mut inputs) = match (op.as_str(), parts.as_slice()) {
+        let (dst, inputs) = match (op.as_str(), parts.as_slice()) {
             ("mov", [dst, src]) => (*dst, vec![self.read(src, width)?]),
             ("mov", _) => return Err("MOV requires a destination and one source".into()),
             (_, [dst, rhs]) => (*dst, vec![self.read(dst, width)?, self.read(rhs, width)?]),
@@ -191,6 +168,16 @@ impl Script {
                 ));
             }
         };
+        self.write(dst, (&op, width), inputs, span)
+    }
+
+    fn write(
+        &mut self,
+        dst: &str,
+        (op, width): (&str, u32),
+        mut inputs: Vec<BadOperand>,
+        span: Span,
+    ) -> Result<(), String> {
         let name = self.name(dst)?;
         // A fresh result keeps old operands live, including SUB a, b, a.
         let numbered = self.numbered == Some(true);
@@ -198,11 +185,11 @@ impl Script {
         self.defined.insert(name, result.clone());
         let dest = BadOperand::Name(result);
         if op != "mov" {
-            self.prepare_inputs(&op, &dest, &mut inputs, span);
+            self.prepare_inputs(op, &dest, &mut inputs, span);
         }
         let mut operands = vec![dest.clone()];
         operands.extend(inputs);
-        self.body.push(instr(&op, operands, span));
+        self.body.push(instr(op, operands, span));
         // Low-product and wrapping arithmetic commute with truncation. Logical
         // shifts avoid a 32-bit mask that some targets cannot encode inline.
         if width < 64 {
@@ -240,12 +227,11 @@ impl Script {
         }
     }
 
-    fn finish(mut self, span: Span) -> BadProgram {
+    fn finish(mut self, span: Span, mut reserved_regs: Vec<String>) -> BadProgram {
         let (status, end) = self.status.unwrap_or((BadOperand::Int(0), span));
         let r0 = BadOperand::Name("r0".into());
         self.body.push(instr("mov", vec![r0.clone(), status], end));
         // Never allocate a temporary over an explicitly addressed location.
-        let mut reserved_regs = Vec::new();
         if self.numbered == Some(true) {
             reserved_regs.extend(self.defined.into_keys());
             reserved_regs.sort();
@@ -269,7 +255,7 @@ impl Script {
                 contracts: Vec::new(),
                 body,
                 reserved_regs,
-                symbolic: false,
+                symbolic: self.numbered == Some(false) && name == "_start",
                 span,
             })
         };

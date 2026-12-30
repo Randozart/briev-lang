@@ -41,11 +41,31 @@ fn standalone(
     isa: &registry::BadIsa,
     regs: &registry::BadRegisters,
 ) -> Result<BadProgram, String> {
-    if let Some(script) = crate::parser::bad::script::standalone(source, target)? {
-        let family = target.split('-').next().unwrap_or(target);
-        return crate::backend::bld::alloc::allocate(script, isa, regs, family);
+    let family = target.split('-').next().unwrap_or(target);
+    let abi = regs.abi_args(family);
+    if let Some(script) = crate::parser::bad::script::standalone(source, target, &abi)? {
+        let allocated = crate::backend::bld::alloc::allocate(script, isa, regs, family)?;
+        check_script_leaves(&allocated)?;
+        return Ok(allocated);
     }
     parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))
+}
+
+/// A spilled leaf could use a callee-saved scratch without preserving it.
+/// Keep such bodies inline until the allocator saves its reload scratches.
+fn check_script_leaves(program: &BadProgram) -> Result<(), String> {
+    use crate::ast::bad::{BadBodyItem, BadTopLevel};
+    for item in &program.items {
+        let BadTopLevel::Label(label) = item else { continue };
+        let Some(name) = label.name.strip_prefix("__bad_fn_") else { continue };
+        let spilled = label.body.iter().any(|op| {
+            matches!(op, BadBodyItem::Instr(i) if matches!(i.mnemonic.as_str(), "storeoff" | "loadoff"))
+        });
+        if spilled {
+            return Err(format!("CALL to {name} needs a spill frame. Reduce live values or use INLINE"));
+        }
+    }
+    Ok(())
 }
 
 /// Lower a .bad source to target assembly text.

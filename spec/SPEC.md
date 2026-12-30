@@ -6409,8 +6409,8 @@ throughout. Read only previously written values. Decimal and 0x literals
 follow BAD-004 rules 1 and 2. Completion accepts a literal or a defined
 value. Markers are lowercase and occupy their own lines.
 
-The remaining proposals are staged, including declarations alongside a
-script, control flow, extensions, pins and target overrides. Existing
+Private integer script definitions follow BAD-006 below. Control flow,
+extensions, pins and target overrides remain staged. Existing
 label-based assembly, imports and embedded bodies keep their strict parser.
 The Target blocks subsection below describes the pre-cutover language.
 
@@ -6663,6 +6663,48 @@ rows at cutover. Other Briev dialects retain their own arrow grammar.
 one or two complete positional contract groups and a comment. Reject
 trailing instructions, intervening text and unterminated groups. Start
 instructions on the next line. Data labels retain their directive syntax.
+
+**BAD-006 · definitions and calls.** Standalone Linux scripts may place
+private, case-sensitive definitions before the first instruction or after
+a paired region. Write the opening brace on the header line and the closing
+brace on its own line. Each body ends with one RET and a scalar value.
+
+```bad
+defn triple(value) {
+    MUL value, 3
+    RET value
+}
+MOV cargo, triple(6)
+endprogram cargo
+```
+
+* Resolve a definition in the source unit. Bind arguments by value in
+  declaration order. Each invocation gets fresh symbolic parameters and
+  locals. There is no implicit access to the caller's names. Check all
+  definitions, even unused ones. Reject duplicate parameters, undefined
+  reads, missing returns, wrong arity and recursion.
+* A call can supply a MOV source or an endprogram result. A standalone
+  invocation discards the result. Arguments and RET operands are literals
+  or defined names. Use a temporary for nested expressions. Script calls
+  use symbolic names. Existing numbered-register scripts stay available.
+* Ordinary invocations expand inline in this subset. INLINE requires
+  expansion. Neither introduces a call or return-address save. Register
+  pressure can still require spills. Reject expansion beyond 64 active
+  bodies or the compiler's expansion budget. Never silently introduce a
+  machine call to resolve a cycle or resource limit.
+* CALL requires a real machine call even if the result is unused. Only
+  the script entry can issue one in this subset. Use the target integer
+  ABI argument registers in order and R0 for the result. Preserve live
+  caller values across the boundary. Reject excess arguments and unsupported
+  frames. A private body may itself inline helpers. A CALL at a site such
+  as `MOV cargo, CALL triple(6)` has the same arithmetic result as above.
+* Staged extensions include qualified namespace lookup, explicit export
+  for foreign linkage, fresh local labels per expansion and callable
+  non-leaf definitions. Reject ambiguous imports and duplicate exports.
+  Recursive edges require an actual permitted boundary, a preserved link
+  and a stack-capable profile. An enforced stack-free profile must refuse
+  any remaining stack use after allocation. Ordinary calls may eventually
+  choose an ABI boundary only with permission for its effects.
 
 #### Target blocks
 

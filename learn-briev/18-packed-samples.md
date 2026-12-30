@@ -109,3 +109,32 @@ which ADD.8 discards. The register now holds zero. Change only ADD.8
 to ADD and the register holds 256. Why does the shell still print zero?
 Linux reports just the low eight bits. Use `--emit-asm` to inspect where
 the narrow version clears the upper bits before handing off to Linux.
+
+## Turn the calculation into a function
+
+What should the final value be if you triple six and then add the original
+six? Try this in a fresh script.
+
+```bad
+defn triple(value) {
+    MUL value, 3
+    RET value
+}
+
+MOV cargo, 6
+MOV total, triple(cargo)
+ADD total, cargo
+endprogram total
+```
+
+The result is 24. The parameter holds a copy of six. MUL changes that copy
+to eighteen, RET supplies it to MOV, and the original cargo still holds six.
+
+Open [the smaller example](../examples/bad/triple_function.bad) and run
+`brievc bad triple_function.bad --target x86_64-unknown-linux-gnu --emit-asm`
+from its directory. Find the multiplication in the entry code. With
+`MOV cargo, INLINE triple(6)` the compiler must keep the calculation there.
+Change that line to `MOV cargo, CALL triple(6)` and inspect the output again.
+Now find the call, the multiplication inside a separate function and the
+return instruction. All three versions deliver eighteen. On AArch64 the
+call instruction is spelled `bl`.

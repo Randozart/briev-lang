@@ -187,6 +187,15 @@ fn compare_target(family: &str, cc: &str, emulator: Option<&str>) {
             100 + i
         ));
     }
+    // Export only in this test object. A foreign caller independently checks
+    // both argument order and high result bits of the private machine leaf.
+    let real = bad::generate(MIXED, family).unwrap();
+    let (_, leaf) = real.split_once("__bad_fn_diff:").unwrap();
+    assembly.push_str(".global probe_diff\nprobe_diff:\n");
+    assembly.push_str(leaf);
+    driver.push_str("extern uint64_t probe_diff(uint64_t,uint64_t);\n");
+    driver
+        .push_str("if (probe_diff(UINT64_C(4294967303), 5) != UINT64_C(4294967298)) return 200;\n");
     driver.push_str("return 0; }\n");
     std::fs::write(dir.path().join("probe.s"), assembly).unwrap();
     std::fs::write(dir.path().join("driver.c"), driver).unwrap();
@@ -271,6 +280,8 @@ fn script_result(body: &str) -> Result<u64, String> {
 
 // Source, equivalent three-operand reference, full result.
 const SCRIPTS: &[(&str, &str, u64)] = &[
+    (TRIPLE, "mov r0,6; mul r0,r0,3\nendprogram r0", 18),
+    (PAIRED, "mov r0,6; mul r0,r0,3\nendprogram r0", 18),
     (
         "MOV cargo, 6\nMUL cargo, 3\nendprogram cargo",
         "mov r0,6\nmul r0,r0,3\nendprogram r0",
@@ -417,6 +428,27 @@ fn run_script(target: &str, dir: &std::path::Path, name: &str, source: &str, exp
 fn run_scripts(target: &str) {
     let dir = tempfile::tempdir().unwrap();
     check_pressure(target, dir.path());
+    for (name, source, expected) in [
+        ("direct", EXPLICIT, 18),
+        ("mixed", MIXED, 42),
+        (
+            "discard",
+            "defn id(x) {\nRET x\n}\nCALL id(9)\nendprogram 7",
+            7,
+        ),
+        (
+            "repeat",
+            "defn bump(x) {\nADD x,1\nRET x\n}\nMOV x,4\nMOV a,bump(x)\nMOV b,bump(x)\nADD a,b\nADD a,x\nendprogram a",
+            14,
+        ),
+        (
+            "nested",
+            "defn six(x) {\nMOV y, triple(x)\nADD y,y\nRET y\n}\ndefn triple(x) {\nMUL x,3\nRET x\n}\nendprogram CALL six(3)",
+            18,
+        ),
+    ] {
+        run_script(target, dir.path(), name, source, expected);
+    }
     for (i, &(source, reference, _)) in SCRIPTS.iter().enumerate() {
         run_script(
             target,
@@ -439,4 +471,117 @@ fn native_script_completion() {
 fn cross_script_completion() {
     run_scripts("aarch64-unknown-linux-gnu");
     run_scripts("riscv64-unknown-linux-gnu");
+}
+
+const TRIPLE: &str = include_str!("../examples/bad/triple_function.bad");
+const PAIRED: &str = "beginprogram\nMOV cargo, INLINE triple(6)\nendprogram cargo\ndefn triple(value) {\nMUL value, 3\nRET value\n}";
+const EXPLICIT: &str =
+    "defn triple(value) {\nMUL value, 3\nRET value\n}\nendprogram CALL triple(6)";
+const MIXED: &str = "defn diff(a,b) {\nSUB a,b\nRET a\n}\ndefn twice(x) {\nADD x,x\nRET x\n}\nMOV a, 21\nMOV b, twice(a)\nMOV result, CALL diff(b,a)\nADD result,a\nendprogram result";
+
+fn check_stack_free(source: &str, family: &str, call: &str) {
+    let asm = bad::generate(source, family).unwrap();
+    assert!(
+        !asm.contains(call) && !asm.contains("ret") && !asm.contains("push") && !asm.contains("sp"),
+        "{asm}"
+    );
+}
+
+#[test]
+fn script_expansion_is_bounded() {
+    let mut source = String::new();
+    for i in 0..65 {
+        source.push_str(&format!(
+            "defn f{i}(x) {{\nMOV x,f{}(x)\nRET x\n}}\n",
+            i + 1
+        ));
+    }
+    source.push_str("defn f65(x) {\nRET x\n}\nendprogram f0(1)");
+    assert!(
+        bad::generate(&source, "x86_64")
+            .unwrap_err()
+            .contains("depth")
+    );
+}
+
+#[test]
+fn script_leaf_spills_require_inline() {
+    let mut source = String::from("defn many(x) {\n");
+    for i in 1..=16 {
+        source.push_str(&format!("MOV n{i},{i}\n"));
+    }
+    for i in 1..=16 {
+        source.push_str(&format!("ADD x,n{i}\n"));
+    }
+    source.push_str("RET x\n}\nendprogram CALL many(0)");
+    assert!(
+        bad::generate(&source, "x86_64")
+            .unwrap_err()
+            .contains("spill frame")
+    );
+    assert!(bad::generate(&source.replace("CALL", "INLINE"), "x86_64").is_ok());
+}
+
+#[test]
+fn script_expansion_and_machine_boundaries() {
+    for (family, call) in [
+        ("x86_64", "call "),
+        ("aarch64", "bl "),
+        ("riscv64", "call "),
+    ] {
+        check_stack_free(TRIPLE, family, call);
+        check_stack_free(PAIRED, family, call);
+        let (asm, notices) =
+            bad::generate_with_notices(EXPLICIT, family, false, None, true).unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(asm.matches(call).count(), 1, "{asm}");
+        assert!(
+            asm.contains("ret") && !asm.contains(".global __bad_fn"),
+            "{asm}"
+        );
+    }
+}
+
+#[test]
+fn script_calls_reject_invalid_bindings_and_cycles() {
+    for source in [
+        "defn f(x) {\nRET x\n}\nendprogram f()",
+        "defn f(x,x) {\nRET x\n}\nendprogram 0",
+        "defn f(x) {\nRET outer\n}\nMOV outer, 6\nendprogram f(1)",
+        "defn f(x) {\nMOV x,2\n}\nendprogram f(1)",
+        "defn f(x) {\nMOV y, f(x)\nRET y\n}\nendprogram f(1)",
+        "defn f(x) {\nMOV y,g(x)\nRET y\n}\ndefn g(x) {\nMOV y,f(x)\nRET y\n}\nendprogram 0",
+        "defn f(x) {\nRET x\n}\ndefn f(x) {\nRET x\n}\nendprogram 0",
+        "defn f(x) {\nRET x\n}\nMOV a, f(1) trailing",
+        "defn f(x) {\nRET x\n}\nMOV r0, f(1)",
+        "defn f(x) {\nRET x\n}\nMOV a, CALL f(missing)",
+        "defn f(x) {\nCALL g(x)\nRET x\n}\ndefn g(a) {\nRET a\n}\nendprogram f(1)",
+        "defn f(a,b,c,d,e,f,g) {\nRET a\n}\nendprogram CALL f(1,2,3,4,5,6,7)",
+        "endprogram missing(2)",
+    ] {
+        assert!(bad::generate(source, "x86_64").is_err(), "{source}");
+    }
+}
+
+#[test]
+fn legacy_zero_parameter_macro_stays_in_its_module() {
+    let source = "defn stop() {\n    halt\n}\nbootstrap Entry {\n    stop()\n}\n";
+    assert!(bad::generate(source, "x86_64").unwrap().contains("hlt"));
+}
+
+#[test]
+fn branching_inline_graph_has_a_work_limit() {
+    let mut source = String::new();
+    for i in 0..18 {
+        source.push_str(&format!(
+            "defn f{i}(x) {{\nMOV x,f{0}(x)\nMOV x,f{0}(x)\nRET x\n}}\n",
+            i + 1
+        ));
+    }
+    source.push_str("defn f18(x) {\nRET x\n}\nendprogram f0(1)");
+    assert!(
+        bad::generate(&source, "x86_64")
+            .unwrap_err()
+            .contains("too large")
+    );
 }

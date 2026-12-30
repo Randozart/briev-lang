@@ -47,7 +47,30 @@ are reserved throughout the body. Narrow operations clear the upper bits.
 The allocator can use the Linux stack under register pressure. The
 symbolic unused-value lint above applies to authored label bodies.
 Imports and embedded bodies retain their existing parser. Use authored
-labels for definitions, branches, data or a freestanding machine entry.
+labels for branches, data or a freestanding machine entry.
+
+### Private integer functions
+
+[triple_function.bad](../../examples/bad/triple_function.bad) puts a private
+definition before a flat entry. A paired entry can also precede definitions.
+Use a symbolic script and pass integer values by copy. RET ends a definition.
+A call can be a MOV source, the final status, or a statement with a discarded
+result. Arguments are single values. Bind a nested result to a temporary.
+
+The adapter checks every definition, including unused bodies, with a fresh
+name table per invocation. It expands ordinary calls and INLINE in place.
+A unit allows 64 active expansions and 65,536 units of expansion work.
+Each expansion costs one plus the parameter count and the total trimmed
+instruction bytes before RET, including validation and emitted leaves.
+
+CALL emits a private machine function. Only the script entry can issue it.
+The allocator reserves the argument registers from the target registry
+before staging any inputs. Values live across CALL need preserved homes.
+The callee can inline helpers. It returns through R0 and must fit without
+spill slots because reload temporaries currently lack a callee-save guarantee.
+The compiler rejects a spilled real leaf. Use INLINE or reduce live values.
+The script entry can use its Linux stack. The existing typed assembly
+`call defn` syntax in authored modules is separate.
 
 ## The one-page program
 

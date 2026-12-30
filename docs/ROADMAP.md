@@ -14,8 +14,10 @@ and BAD-005 exception ownership are staged in SPEC §20.1. The [label guard](pla
 rejects ignored code-label suffixes. [CORE-01](plans/2026-12-30-124821-bad-scalar-reference.md)
 compares full-width results and Linux exit codes with the reference model.
 [CORE-02, first slice](plans/2026-12-30-125652-bad-linux-script.md) runs flat and paired
-integer scripts on x86-64, AArch64 and RV64. Definitions, calls and inlining
-still require BAD-006. No optimization pass is enabled by this change.
+integer scripts on x86-64, AArch64 and RV64. [BAD-006 and CORE-02](plans/2026-12-30-140155-bad-script-functions.md)
+add private integer definitions, default inline expansion, INLINE and explicit
+CALL to a leaf. Namespaces, exports, non-leaf machine calls and spill-safe
+callable frames remain open.
 The target grammar migration still requires coordinated consumer changes.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
