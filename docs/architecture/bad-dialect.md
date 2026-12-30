@@ -949,6 +949,21 @@ under `--trace-lowering` (never silent).
 
 ## Cross-target verification
 
+The [scalar reference tests](../../tests/bad_scalar_reference.rs) decode the
+same parsed source independently of the lowering recipes. They cover one
+straight-line leaf with r0–r2, integer literals, mov, add, sub, mul and ret.
+Only the 64-bit result in r0 is observed. Undefined reads and unsupported
+effects fail. This test model cannot verify flags, arbitrary register
+preservation, memory effects or script semantics.
+
+Run `cargo test --locked -p briev-compiler --test bad_scalar_reference` for
+model checks and the native Linux x86-64 comparison. Add `-- --include-ignored`
+to require AArch64 and RV64 Linux cross GCC, static sysroots and QEMU user
+emulation. The C caller compares all 64 bits. In particular 256 and zero
+would be indistinguishable as process exit statuses. Direct subtraction
+over the right operand is checked as a strict refusal on x86-64 and executed
+on the other two targets. A version using a spare register runs on all three.
+
 `brievc bad --run` executes the linked binary — natively on the host
 family, under `qemu-<family>` (with the gnu sysroot when present)
 otherwise. The cross toolchains come from the `cross_as`/`cross_ld`

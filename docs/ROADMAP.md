@@ -11,8 +11,10 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 BAD-000 at fa4e5d1c1 covers three CPU targets. The park example fails on
 retired syntax. BAD-001 observability, [BAD-002–004 entry, registers and widths](plans/2026-12-30-124534-bad-script-register-width.md)
 and BAD-005 exception ownership are staged in SPEC §20.1. The [label guard](plans/2026-12-30-101006-bad-label-tail-guard.md)
-rejects ignored code-label suffixes. Next coordinate the grammar migration
-across definitions, examples and consumers.
+rejects ignored code-label suffixes. [CORE-01](plans/2026-12-30-124821-bad-scalar-reference.md)
+now compares a straight-line integer subset with emitted binaries. Extend
+that model to script completion and width semantics before enabling rewrites.
+The target grammar migration still requires coordinated consumer changes.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers
