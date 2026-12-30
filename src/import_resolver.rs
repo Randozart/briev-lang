@@ -2032,6 +2032,54 @@ impl ImportResolver {
         renames
     }
 
+    /// 2026-12-30: selection grows monotonically. Each declaration's
+    /// references are fixed until rewriting, so remove it from the pending
+    /// list once scanned. Keep entries per declaration, not per spelling:
+    /// a type and its impl may both contribute dependencies. Recompute if
+    /// rewriting ever moves inside the closure.
+    fn expand_selection(items: &[TopLevel], origins: &[Option<u32>], keep: &mut HashSet<String>) {
+        let mut pending: Vec<_> = items
+            .iter()
+            .filter_map(|item| Self::item_name(item).map(|name| (name, item)))
+            .collect();
+        let has_traits = items.iter().any(|item| matches!(item, TopLevel::Trait(_)));
+        let mut refs = HashSet::new();
+        loop {
+            // 2026-11-13 (stdlib constants): a kept trait's DEFAULT method
+            // bodies reference the module's own imports (`& U8_MAX` inside
+            // `put_u32_be`). Retain same-module traits BEFORE the ref walk so
+            // their bodies join the closure — running retention only after
+            // the loop dropped every constant (and transitively every name)
+            // the defaults read: the trait item is reachable only through
+            // `retain_module_traits`, never through `item_name(keep)`, so
+            // its refs never entered the fixpoint and the typechecker saw
+            // `undefined variable 'U8_MAX'` in every named-import unit.
+            if has_traits {
+                retain_module_traits(items, origins, keep);
+            }
+            refs.clear();
+            pending.retain(|&(name, item)| {
+                if !keep.contains(name) {
+                    return true;
+                }
+                refs.extend(referenced_type_names(item));
+                refs.extend(referenced_function_names(item));
+                // Keep state read or written by a retained body at splice.
+                refs.extend(referenced_state_names(item));
+                false
+            });
+            let before = keep.len();
+            for &(name, _) in &pending {
+                if let Some(dependency) = refs.take(name) {
+                    keep.insert(dependency);
+                }
+            }
+            if keep.len() == before {
+                break;
+            }
+        }
+    }
+
     /// 2026-08-06 (Phase 11): filter imported items by the EXPORTED names and
     /// apply selective renames (`{ Local: Exported }`). Preserves the D3
     /// transitive-referenced-type closure and the file-private (sed) filter.
@@ -2081,46 +2129,8 @@ impl ImportResolver {
         // 2026-12-30: an unrestricted path import already retains every
         // selectable name. Always-imported items survive independently.
         // Restore the walk if filtering gains another exclusion mechanism.
-        let mut changed = !keep_all || !sed_names.is_empty();
-        while changed {
-            changed = false;
-            // 2026-11-13 (stdlib constants): a kept trait's DEFAULT method
-            // bodies reference the module's own imports (`& U8_MAX` inside
-            // `put_u32_be`). Retain same-module traits BEFORE the ref walk so
-            // their bodies join the closure — running retention only after
-            // the loop dropped every constant (and transitively every name)
-            // the defaults read: the trait item is reachable only through
-            // `retain_module_traits`, never through `item_name(keep)`, so
-            // its refs never entered the fixpoint and the typechecker saw
-            // `undefined variable 'U8_MAX'` in every named-import unit.
-            retain_module_traits(items, origins, &mut keep);
-            let mut refs: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for item in items {
-                if Self::item_name(item).map_or(false, |n| keep.contains(n)) {
-                    for r in referenced_type_names(item) {
-                        refs.insert(r);
-                    }
-                    for r in referenced_function_names(item) {
-                        refs.insert(r);
-                    }
-                    // A kept defn's reads/writes of module `let`/`const` state
-                    // must keep that state, or the body loses it at splice.
-                    for r in referenced_state_names(item) {
-                        refs.insert(r);
-                    }
-                }
-            }
-            for item in items {
-                if Self::item_name(item).map_or(false, |n| keep.contains(n)) {
-                    continue;
-                }
-                if Self::item_name(item).map_or(false, |n| refs.contains(n)) {
-                    if let Some(n) = Self::item_name(item) {
-                        keep.insert(n.to_string());
-                        changed = true;
-                    }
-                }
-            }
+        if !keep_all || !sed_names.is_empty() {
+            Self::expand_selection(items, origins, &mut keep);
         }
         retain_module_traits(items, origins, &mut keep);
 
@@ -4500,6 +4510,67 @@ mod tests {
             "module state read by a kept defn must be pulled in by the \
              state-closure pass: {names:?}"
         );
+    }
+
+    #[test]
+    fn newly_reached_module_contributes_trait_default_dependencies() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("inner.bv"),
+            "trait Tag { defn tag(s: Self) -> Int { term tagValue(); }; };
+             defn tagValue() -> Int { term 42; };
+             defn helper() -> Int { term 0; };",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("outer.bv"),
+            "import \"./inner.bv\"; defn exposed() -> Int { term helper(); };",
+        )
+        .unwrap();
+        let mut resolver = ImportResolver::new();
+        let input = import_program("./outer.bv", vec!["exposed".into()]);
+        let items = resolver
+            .resolve_imports(input, &dir.path().join("main.bv"))
+            .unwrap();
+        let names = source_names(&items);
+        assert_eq!(names, ["Tag", "tagValue", "helper", "exposed"]);
+        let origins = &resolver.item_origins;
+        assert!(origins[0].is_some());
+        assert_eq!(origins[..3], [origins[0]; 3]);
+        assert_ne!(origins[0], origins[3]);
+    }
+
+    fn source_names(items: &[TopLevel]) -> Vec<String> {
+        let aliases = PublicAliases::new();
+        items
+            .iter()
+            .filter_map(ImportResolver::item_name)
+            .map(|name| ImportResolver::original_item_name(name, None, &aliases))
+            .collect()
+    }
+
+    #[test]
+    fn selective_cycle_keeps_late_state_and_excludes_unrelated_declarations() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("main.bv");
+        fs::write(
+            dir.path().join("cycle.bv"),
+            "const terminalValue: Int = 7;
+             defn unrelated() -> Int { term 8; };
+             defn rightSide() -> Int { term leftSide() + terminalValue; };
+             defn leftSide() -> Int { term rightSide(); };
+             defn exposed() -> Int { term leftSide(); };",
+        )
+        .unwrap();
+        let mut resolver = ImportResolver::new().with_parse_cache();
+        for hits in [0, 1] {
+            let input = import_program("./cycle.bv", vec!["exposed".into()]);
+            let items = resolver.resolve_imports(input, &root).unwrap();
+            assert_eq!(resolver.reused_modules(), hits);
+            let names = source_names(&items);
+            assert_eq!(names, ["terminalValue", "rightSide", "leftSide", "exposed"]);
+            assert_eq!(resolver.item_origins, [Some(0); 4]);
+        }
     }
 
     #[test]

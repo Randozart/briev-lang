@@ -29,6 +29,21 @@ path import already includes every selectable name. Selective imports
 and imports with exclusions still walk references to a fixed point.
 Both paths retain traits, rewrite references and propagate aliases.
 
+[Selective dependency closure](../plans/2026-12-30-161647-selective-import-closure.md)
+keeps one pending entry per named declaration. A type and its implementation
+can share a name and contribute different references. Each round first
+retains traits for the selected origins, then collects type, call and state
+references from every newly selected declaration, including those traits.
+Scan the remaining names to add dependencies for the next round.
+
+This works because selection only grows, reference rewriting happens later
+and every name present in the module was eligible for the earlier round.
+An earlier reference cannot acquire a new target during the walk. Cycles
+stop when a round adds no referenced name. Keep the final trait pass.
+Each site still makes its own selection and applies its own aliases.
+Deep chains can still require quadratic name comparisons, even though
+each selected body contributes its references once per site.
+
 Collision and duplicate keys borrow from the current declaration list.
 A merged public name has a single original per module. Conflicting
 aliases are diagnosed during the merge. Only matching keys from different

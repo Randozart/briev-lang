@@ -12,9 +12,14 @@ The resolver now compares declaration dumps only for cross-origin name
 matches, borrows keys and skips reference closure for unrestricted imports.
 [Module publication and splicing](plans/2026-12-30-154128-module-publication-and-splicing.md)
 now move the full module into the per-root cache and replace each import
-in one splice per vector. Next measure how much repeated projection costs
-in selective and diamond imports before changing the cache boundary.
-Keep policy identity and edge reconstruction explicit for HIR reuse.
+in one splice per vector. [Selective imports](plans/2026-12-30-161647-selective-import-closure.md)
+now collect dependencies once per reached declaration per selection.
+The cache boundary is unchanged. Swapping two of 32 equal-sized
+imports reused 480 of 512 callable annotations. Adding one function at
+either end invalidated all annotations. Even full hits were slower
+than fresh checked lowering on this small-body graph. Keep replay opt-in.
+Next profile entry creation, comparison and type transfer across body
+sizes before investing in narrower invalidation keys.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
