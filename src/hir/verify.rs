@@ -302,7 +302,8 @@ pub fn verify_typed(
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
 ) -> Result<(), String> {
-    let base = super::typing::collect_binding_types(program);
+    let globals = super::typing::collect_binding_types(program);
+    let base = super::typing::Env::new(&globals);
     let mut facts = super::typing::build_type_facts(program, universe);
     for global in &program.globals {
         if let Some(expr) = &global.expr {
@@ -321,7 +322,7 @@ pub fn verify_typed(
     }
     for callable in &program.callables {
         facts.cast_parameters = super::cast_paths::cast_parameters(callable, &program.type_defs);
-        let mut env = super::typing::seeded_env(&base, callable, &facts);
+        let mut env = super::typing::seeded_env(&globals, callable, &facts);
         callable
             .contract
             .iter()
@@ -334,7 +335,7 @@ pub fn verify_typed(
 
 fn verify_stmt_types(
     stmts: &[HirStmt],
-    env: &mut std::collections::HashMap<String, crate::ast::Type>,
+    env: &mut super::typing::Env<'_>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
     facts: &super::typing::TypeFacts,
@@ -347,7 +348,7 @@ fn verify_stmt_types(
 
 fn verify_one_stmt_types(
     stmt: &HirStmt,
-    env: &mut std::collections::HashMap<String, crate::ast::Type>,
+    env: &mut super::typing::Env<'_>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
     facts: &super::typing::TypeFacts,
@@ -421,7 +422,7 @@ fn verify_one_stmt_types(
 
 fn verify_expr_types(
     expr: &HirExpr,
-    env: &std::collections::HashMap<String, crate::ast::Type>,
+    env: &super::typing::Env<'_>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
     facts: &super::typing::TypeFacts,
@@ -508,7 +509,7 @@ fn verify_cast_path(
 
 fn verify_expr_types_in(
     exprs: &[HirExpr],
-    env: &std::collections::HashMap<String, crate::ast::Type>,
+    env: &super::typing::Env<'_>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
     facts: &super::typing::TypeFacts,
@@ -521,7 +522,7 @@ fn verify_expr_types_in(
 
 fn verify_container_types(
     expr: &HirExpr,
-    env: &std::collections::HashMap<String, crate::ast::Type>,
+    env: &super::typing::Env<'_>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
     facts: &super::typing::TypeFacts,
@@ -575,7 +576,7 @@ fn verify_container_types(
         HirExprKind::Lambda { params, body, .. } => {
             let mut scoped = env.clone();
             for param in params {
-                scoped.remove(param);
+                scoped.bind(param, None);
             }
             verify_expr_types(body, &scoped, universe, graph, facts)
         }

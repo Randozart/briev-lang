@@ -73,6 +73,26 @@ candidates, reapplies preludes on private copies, and recomputes origins
 and aliases. Other extensions bypass this cache. The default resolver
 keeps no parses across roots. The CLI has no resident session.
 
+## Lexical typing environments · 30 December 2026
+
+[Borrowed program bindings](../plans/2026-12-30-174017-borrowed-hir-bindings.md)
+apply to fresh annotation, session misses and typed verification. Each pass
+collects its own immutable table of globals and constants. A scope borrows
+that table and owns its local declarations. Members seed implicit fields
+where permitted, then parameters. Contracts see those bindings before
+body declarations. A nested scope copies only the local map. An initializer
+reads the enclosing binding before its own declaration takes effect.
+
+Lookup consults the program table only when the name is absent locally.
+A local entry with an unknown type masks the outer binding. This includes
+lambda parameters, unknown iteration elements and inconsistent pattern
+alternatives. Leaving the scope restores the previous lookup. Initializer
+bodies each start with independent locals.
+
+The session still owns and compares the complete program binding table.
+No scope reference escapes a pass, and typed verification still runs on
+every replay. This changes neither cache eligibility nor source semantics.
+
 ## Session boundary · 30 December 2026
 
 Callers run resolution, frontend transformations and type checking before

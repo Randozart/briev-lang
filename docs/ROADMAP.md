@@ -21,9 +21,10 @@ than fresh checked lowering on this small-body graph. Keep replay opt-in.
 The [HIR replay profile](plans/2026-12-30-165137-hir-replay-cost.md)
 measures comparison, transfer and invalidation across body sizes.
 On shared changes, equal raw callables now reuse storage while every
-annotation is recomputed. Next measure the cost of copying global
-bindings into each callable environment on both fresh and session paths.
-Preserve shadowing, unknown bindings and member scope.
+annotation is recomputed. [Annotation and typed verification](plans/2026-12-30-174017-borrowed-hir-bindings.md)
+now borrow program bindings and copy only locals when entering a nested
+scope. Reassess replay on real edits against the faster fresh path before
+changing defaults. Measure local-heavy nested scopes separately.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
