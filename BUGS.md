@@ -1,3 +1,15 @@
+## 2026-12-30 — Spilled moves stored an uninitialized scratch value
+
+The shared BLD allocator folded a spilled MOV into a store using operand
+zero, the destination. That discarded literal loads and copied stale bits
+for register sources. During Linux script work, summing sixteen live values
+from 1 through 16 produced 45 on x86-64 and 66 on AArch64 and RV64.
+Only a register source in operand one can feed the direct store. Materialize
+literal sources before storing them. The [pressure regression](tests/bad_scalar_reference.rs)
+checks both paths. It also subtracts a spilled right operand while all
+locations are occupied. A single reload and a spilled destination need
+separate scratch registers for destructive x86 subtraction.
+
 ## 2026-12-30 — .bad silently discarded instructions after code labels
 
 At fa4e5d1c1, `retry: mov r0, 42` emitted just the label. The same

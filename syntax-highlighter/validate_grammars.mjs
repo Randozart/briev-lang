@@ -102,6 +102,8 @@ const positive = [
   // bad dialect — real files under examples/bad/, bad-dialect.md §Grammar
   ["bad", "raw x86_64 boot_name\n", "meta.block.raw.bad", "bad: raw head + target + name"],
   ["bad", "end raw\n", "keyword.control.block.bad", "bad: end raw terminator"],
+  ["bad", "beginprogram\n", "keyword.control.bad", "bad: script entry"],
+  ["bad", "endprogram cargo\n", "keyword.control.bad", "bad: script result"],
   ["bad", "    targ\n", "keyword.control.block.bad", "bad: targ"],
   ["bad", "    targ {\n", "keyword.control.block.bad", "bad: targ {"],
   ["bad", "    end targ\n", "keyword.control.block.bad", "bad: end targ"],

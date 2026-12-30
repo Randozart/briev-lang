@@ -21,6 +21,8 @@
 // To undo: remove this file and src/ast/bad.rs, revert the ast/mod.rs
 // `pub mod bad;` line, and drop the backend (src/backend/bad/).
 
+pub(crate) mod script;
+
 use crate::ast::bad::*;
 use crate::errors::Span;
 

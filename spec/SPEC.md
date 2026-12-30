@@ -6399,8 +6399,20 @@ AssemBLOCK explanations from the same contracts.
 #### BAD 2.0 observable behavior and specialization (staged)
 
 This contract governs the [progressive specialization rollout](../docs/plans/2026-12-30-100347-bad-v2-implementation.md).
-It does not enable new syntax or change today's strict default. The current
-Target blocks subsection below describes the pre-cutover language.
+**Implemented subset.** A standalone Linux process on x86-64, AArch64
+or RV64 can use the two script forms below. Begin the file with a script
+instruction or a marker. Use case-insensitive MOV, ADD, SUB and MUL with
+the default 64 bits or an explicit .8, .16, .32 or .64 suffix. MOV takes
+one source. Arithmetic takes one or two sources after the destination.
+Use either case-sensitive symbolic names or available numbered registers
+throughout. Read only previously written values. Decimal and 0x literals
+follow BAD-004 rules 1 and 2. Completion accepts a literal or a defined
+value. Markers are lowercase and occupy their own lines.
+
+The remaining proposals are staged, including declarations alongside a
+script, control flow, extensions, pins and target overrides. Existing
+label-based assembly, imports and embedded bodies keep their strict parser.
+The Target blocks subsection below describes the pre-cutover language.
 
 **BAD-001.** Compare executions for the same selected target, ABI, entry
 state, runtime assumptions and permitted inputs. Compare the selected source

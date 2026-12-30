@@ -74,3 +74,38 @@ On x86-64 the portable default adds the sample to itself. On AArch64
 the selected row shifts it left by one bit. Both turn −1 into −2.
 Only one row runs. Try replacing `targ {` with `targ` and `}` with
 `end targ`. The generated instructions should stay the same.
+
+## Try a width on its own
+
+Save [triple.bad](../examples/bad/triple.bad) in a scratch directory.
+On Linux x86-64, run the following commands there.
+
+```bad
+MOV cargo, 6
+MUL cargo, 3
+endprogram cargo
+```
+
+```sh
+brievc bad triple.bad --target x86_64-unknown-linux-gnu --run
+echo "$?"
+```
+
+MOV gives the name `cargo` its first value. MUL reads that six, multiplies
+it by three and writes eighteen back to the same name. The last line
+chooses the result. Remove it and the script finishes with status zero.
+
+Now replace the body with these lines. Predict the value of `cargo` first.
+
+```bad
+beginprogram
+    MOV.8 cargo, 255
+    ADD.8 cargo, 1
+endprogram cargo
+```
+
+Eight bits hold 0 through 255. Adding one carries into the ninth bit,
+which ADD.8 discards. The register now holds zero. Change only ADD.8
+to ADD and the register holds 256. Why does the shell still print zero?
+Linux reports just the low eight bits. Use `--emit-asm` to inspect where
+the narrow version clears the upper bits before handing off to Linux.

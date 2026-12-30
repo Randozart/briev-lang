@@ -872,9 +872,8 @@ fn rewrite_instr(
     };
     let mut ops = ins.operands.clone();
     // Per-instruction scratch assignment: distinct spilled slots load
-    // into distinct scratches; a def reuses scratch 0 (a destination
-    // may overlap a source — the instruction reads its sources before
-    // writing the destination).
+    // into distinct scratches. Tie the destination to the left input
+    // when both sources spill. A destructive op may overwrite only that input.
     let mut ctx = SpillCtx {
         homes: &plan.homes,
         scratches,
@@ -886,9 +885,17 @@ fn rewrite_instr(
         ctx.resolve_operand(op, roles.defs.contains(&idx), span, out);
     }
     let dst_spill = ctx.dst_spill;
+    // If only the right input reloaded, scratch 0 holds its live value.
+    // Keep it intact until the instruction consumes both sources.
+    let mut output = &scratches[0];
+    let right_reloaded = matches!(ops.as_slice(), [_, _, BadOperand::Name(r)] if r == output);
+    if dst_spill.is_some() && roles.defs == [0] && ctx.scratch_next == 1 && right_reloaded {
+        output = &scratches[1];
+        ops[0] = BadOperand::Name(output.clone());
+    }
     // A spilled `mov dst, src_reg` folds to a direct store.
     let folded = match (dst_spill, ops.as_slice()) {
-        (Some(slot), [src @ BadOperand::Name(_), _])
+        (Some(slot), [_, src @ BadOperand::Name(_)])
             if ins.mnemonic == "mov" || ins.mnemonic == "fmov" =>
         {
             out.push(instr(
@@ -916,7 +923,7 @@ fn rewrite_instr(
             out.push(instr(
                 "storeoff",
                 vec![
-                    BadOperand::Name(scratches[0].clone()),
+                    BadOperand::Name(output.clone()),
                     BadOperand::Name("sp".to_string()),
                     BadOperand::Int(slot as i64 * 8),
                 ],

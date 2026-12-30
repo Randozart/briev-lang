@@ -33,6 +33,21 @@ pub fn registries() -> (registry::BadIsa, registry::BadRegisters) {
     (registry::BadIsa::load(), registry::BadRegisters::load())
 }
 
+/// Allocate script temporaries before the ordinary assembler sees the program.
+/// Authored labels keep the strict parser and existing symbolic lowering.
+fn standalone(
+    source: &str,
+    target: &str,
+    isa: &registry::BadIsa,
+    regs: &registry::BadRegisters,
+) -> Result<BadProgram, String> {
+    if let Some(script) = crate::parser::bad::script::standalone(source, target)? {
+        let family = target.split('-').next().unwrap_or(target);
+        return crate::backend::bld::alloc::allocate(script, isa, regs, family);
+    }
+    parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))
+}
+
 /// Lower a .bad source to target assembly text.
 ///
 /// `family` is the target-triple first component (x86_64, aarch64,
@@ -65,9 +80,8 @@ pub fn generate_with_notices(
     base_dir: Option<&std::path::Path>,
     friendly: bool,
 ) -> Result<(String, Vec<notices::Notice>), String> {
-    let program: BadProgram =
-        parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))?;
     let (isa, regs) = registries();
+    let program = standalone(source, target_triple, &isa, &regs)?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)
@@ -126,9 +140,8 @@ pub fn generate_configured(
         scratch,
         reserve,
     } = options;
-    let program: BadProgram =
-        parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))?;
     let (isa, regs) = registries();
+    let program = standalone(source, target_triple, &isa, &regs)?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)

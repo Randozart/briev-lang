@@ -12,8 +12,10 @@ BAD-000 at fa4e5d1c1 covers three CPU targets. The park example fails on
 retired syntax. BAD-001 observability, [BAD-002–004 entry, registers and widths](plans/2026-12-30-124534-bad-script-register-width.md)
 and BAD-005 exception ownership are staged in SPEC §20.1. The [label guard](plans/2026-12-30-101006-bad-label-tail-guard.md)
 rejects ignored code-label suffixes. [CORE-01](plans/2026-12-30-124821-bad-scalar-reference.md)
-now compares a straight-line integer subset with emitted binaries. Extend
-that model to script completion and width semantics before enabling rewrites.
+compares full-width results and Linux exit codes with the reference model.
+[CORE-02, first slice](plans/2026-12-30-125652-bad-linux-script.md) runs flat and paired
+integer scripts on x86-64, AArch64 and RV64. Definitions, calls and inlining
+still require BAD-006. No optimization pass is enabled by this change.
 The target grammar migration still requires coordinated consumer changes.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**

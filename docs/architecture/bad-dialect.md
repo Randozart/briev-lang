@@ -25,6 +25,30 @@ read (a probable typo like `vga` vs `vgaa`). It is advisory and never
 blocks compilation; prefix a name with `_` to mark it intentionally
 unused. Pins and physical-register bindings are not flagged.
 
+## Standalone Linux scripts
+
+Run [triple.bad](../../examples/bad/triple.bad) with
+`brievc bad examples/bad/triple.bad --target x86_64-unknown-linux-gnu --run`.
+The shell receives status 18. The same source runs on AArch64 and RV64 Linux.
+Use `--emit-asm` in place of `--run` to inspect the generated entry and exit.
+
+Start with MOV, ADD, SUB, MUL or a lowercase script marker. Each instruction
+can use .8, .16, .32 or .64. The default width is 64. Use symbolic names
+or numbered registers from the selected target, with one style per script.
+A first write defines a name. The two-operand arithmetic form reads the
+old destination. The three-operand form reads both sources first.
+A flat script may finish at EOF. An explicit `beginprogram` requires
+`endprogram`. Omit the result to request zero. Linux observes the low byte.
+
+The standalone adapter emits virtual registers for successive symbolic
+writes. The existing linear-scan allocator handles those values and
+temporary inputs before normal ISA lowering. Explicit numbered locations
+are reserved throughout the body. Narrow operations clear the upper bits.
+The allocator can use the Linux stack under register pressure. The
+symbolic unused-value lint above applies to authored label bodies.
+Imports and embedded bodies retain their existing parser. Use authored
+labels for definitions, branches, data or a freestanding machine entry.
+
 ## The one-page program
 
 ```bad
@@ -98,8 +122,9 @@ msg: .asciz "hello from .bad\n"
 Friendly mnemonic aliases (`Move`, `Add`, `JumpIfGreaterOrEqual`, …) load
 by default from `std/bad/friendly.bad` (the prelude); `brievc bad --raw`
 opts out. Raw core names always work — aliases are additive and
-self-describing. `_start` is the one genuinely universal name and has NO
-alias.
+self-describing. Standalone Linux scripts supply the entry symbol.
+Authored machine programs retain control of their entry point.
+
 ## Engine verbs — `std/bad/engine.bad`
 
 Named hardware verbs are ordinary `.bad` defns, loaded as a prelude (like

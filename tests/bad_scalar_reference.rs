@@ -170,8 +170,24 @@ fn compare_target(family: &str, cc: &str, emulator: Option<&str>) {
             i + 1
         ));
     }
+    let mut assembly = bad::generate(&source, family).unwrap();
+    // Replace only the process handoff with an ABI return. The CLI tests
+    // below separately exercise the real syscall, which discards high bits.
+    for (i, &(script, reference, _)) in SCRIPTS.iter().enumerate() {
+        let name = format!("script_{i}");
+        let asm = bad::generate(script, family).unwrap();
+        let (body, _) = asm
+            .split_once("__bad_script_exit:")
+            .expect("script handoff");
+        assembly.push_str(&body.replace("_start", &name));
+        assembly.push_str("ret\n");
+        let expected = script_result(reference).unwrap();
+        driver.push_str(&format!(
+            "extern uint64_t {name}(void); if ({name}() != UINT64_C({expected})) return {};\n",
+            100 + i
+        ));
+    }
     driver.push_str("return 0; }\n");
-    let assembly = bad::generate(&source, family).unwrap();
     std::fs::write(dir.path().join("probe.s"), assembly).unwrap();
     std::fs::write(dir.path().join("driver.c"), driver).unwrap();
     let mut link = Command::new(cc);
@@ -211,4 +227,216 @@ fn strict_x86_64_matches_reference() {
 fn strict_cross_cpu_matches_reference() {
     compare_target("aarch64", "aarch64-linux-gnu-gcc", Some("qemu-aarch64"));
     compare_target("riscv64", "riscv64-linux-gnu-gcc", Some("qemu-riscv64"));
+}
+
+// A process exposes the low byte, while the reference keeps the full value.
+// Use the strict leaf decoder for the operations and independent width masks.
+fn script_result(body: &str) -> Result<u64, String> {
+    let source = format!("leaf:\n{body}");
+    let program = parse_bad(&source).map_err(|error| error.to_string())?;
+    let [BadTopLevel::Label(label)] = program.items.as_slice() else {
+        return Err("expected one script body".into());
+    };
+    let mut registers = [None; 3];
+    for (index, item) in label.body.iter().enumerate() {
+        let BadBodyItem::Instr(instruction) = item else {
+            return Err("expected scalar instruction".into());
+        };
+        if instruction.mnemonic == "endprogram" {
+            return match (
+                index + 1 == label.body.len(),
+                instruction.operands.as_slice(),
+            ) {
+                (true, []) => Ok(0),
+                (true, [code]) => Input::decode(code)?.read(&registers),
+                _ => Err("invalid completion".into()),
+            };
+        }
+        let mut op = instruction.clone();
+        let mask = match op.mnemonic.split_once('.') {
+            None | Some((_, "64")) => u64::MAX,
+            Some((_, "32")) => u32::MAX.into(),
+            Some((_, "16")) => u16::MAX.into(),
+            Some((_, "8")) => u8::MAX.into(),
+            _ => return Err("unknown width".into()),
+        };
+        op.mnemonic = op.mnemonic.split('.').next().unwrap().into();
+        let Effect::Write(dst, value) = decode(&op)? else {
+            return Err("unexpected return".into());
+        };
+        registers[dst] = Some(value.evaluate(&registers)? & mask);
+    }
+    Ok(0)
+}
+
+// Source, equivalent three-operand reference, full result.
+const SCRIPTS: &[(&str, &str, u64)] = &[
+    (
+        "MOV cargo, 6\nMUL cargo, 3\nendprogram cargo",
+        "mov r0,6\nmul r0,r0,3\nendprogram r0",
+        18,
+    ),
+    (
+        "beginprogram\nMOV R0, 6\nMUL R0, 3\nendprogram R0",
+        "mov r0,6\nmul r0,r0,3\nendprogram r0",
+        18,
+    ),
+    ("MOV R0, 42", "mov r0,42", 0),
+    ("beginprogram\nendprogram", "endprogram", 0),
+    (
+        "MOV.8 n, 255\nADD.8 n, 1\nendprogram n",
+        "mov.8 r0,255\nadd.8 r0,r0,1\nendprogram r0",
+        0,
+    ),
+    (
+        "MOV.8 n, 255\nADD n, 1\nendprogram n",
+        "mov.8 r0,255\nadd r0,r0,1\nendprogram r0",
+        256,
+    ),
+    (
+        "MOV.16 a, -1\nMOV b, 2\nMUL.16 c, a, b\nendprogram c",
+        "mov.16 r0,-1\nmov r1,2\nmul.16 r2,r0,r1\nendprogram r2",
+        65534,
+    ),
+    (
+        "MOV.32 R0, 0\nSUB.32 R0, 1\nendprogram R0",
+        "mov.32 r0,0\nsub.32 r0,r0,1\nendprogram r0",
+        4294967295,
+    ),
+    (
+        "// sample\r\nbeginprogram\r\nMoV\tprice, 0x2a // ticket\r\nendprogram price",
+        "mov r0,42\nendprogram r0",
+        42,
+    ),
+    (
+        "MOV cargo,6; MOV price,2; SUB price,cargo,price\nendprogram price",
+        "mov r0,6; mov r1,2; sub r1,r0,r1\nendprogram r1",
+        4,
+    ),
+    (
+        "MOV R0,3; MOV R1,10; SUB R0,R1,R0\nendprogram R0",
+        "mov r0,3; mov r1,10; sub r0,r1,r0\nendprogram r0",
+        7,
+    ),
+    (
+        "MOV cargo,42\nADD cargo,4294967296\nendprogram cargo",
+        "mov r0,42; add r0,r0,4294967296\nendprogram r0",
+        4294967338,
+    ),
+    (
+        "MOV cargo,6\nendprogram -9223372036854775808",
+        "mov r0,4294967296; mul r0,r0,2147483648\nendprogram r0",
+        1 << 63,
+    ),
+    (
+        "MOV.64 a,0xffffffffffffffff; ADD a,2\nendprogram a",
+        "mov r0,-1; add r0,r0,2\nendprogram r0",
+        1,
+    ),
+    ("endprogram 255", "endprogram 255", 255),
+];
+
+#[test]
+fn script_reference_preserves_the_value_until_process_completion() {
+    for &(_, reference, expected) in SCRIPTS {
+        assert_eq!(script_result(reference).unwrap(), expected, "{reference}");
+    }
+    assert!(script_result("endprogram r0").is_err());
+    assert!(script_result("endprogram 1\nmov r0,2").is_err());
+}
+
+#[test]
+fn script_errors_are_reported_before_emission() {
+    for source in [
+        "beginprogram\nMOV a, 1",
+        "beginprogram\nbeginprogram\nendprogram",
+        "MOV a, 1\nendprogram a\nMOV a, 2",
+        "MOV a, 1\nendprogram a, a",
+        "MOV a, 1\nendprogram a\nendprogram",
+        "MOV r0, r1",
+        "ADD cargo, 1",
+        "MOV cargo, 1\nendprogram carog",
+        "MOV.8 cargo, 256",
+        "MOV.0 r0, 1",
+        "MOV cargo,, 1",
+        "MOV cargo 6",
+        "MOV R0,0x-1",
+        "MOV R0,1; MOV n,2",
+        "MOV R15,1",
+        "MOV SP,1",
+        "MOV R1,1; endprogram R1",
+        "MOV cargo, 1,",
+        "MOV cargo, 1\nx86_64: nop",
+        "MOV cargo, 1\nx86_64 => nop",
+        "beginprogram\nbootstrap Start {\n}\nendprogram",
+    ] {
+        assert!(bad::generate(source, "x86_64").is_err(), "{source}");
+    }
+    for target in [
+        "thumbv7m-none-eabi",
+        "x86_64-pc-windows-msvc",
+        "riscv64-unknown-none",
+    ] {
+        assert!(bad::generate("MOV cargo, 6", target).is_err(), "{target}");
+    }
+}
+
+// Keep sixteen values live across the copies, forcing both forms of spilled MOV.
+fn check_pressure(target: &str, dir: &std::path::Path) {
+    let mut source = String::new();
+    for i in 1..=16 {
+        source.push_str(&format!("MOV val{i}, {i}\n"));
+    }
+    source.push_str("MOV extra, val1\nSUB delta, val1, val16\n");
+    for i in 2..=16 {
+        source.push_str(&format!("ADD val1, val{i}\n"));
+    }
+    source.push_str("ADD val1, extra\nSUB val1, delta\nendprogram val1");
+    run_script(target, dir, "pressure", &source, 152);
+}
+
+fn run_script(target: &str, dir: &std::path::Path, name: &str, source: &str, expected: u8) {
+    let file = dir.join(format!("{name}.bad"));
+    std::fs::write(&file, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .current_dir(dir)
+        .arg("bad")
+        .arg(&file)
+        .args(["--target", target, "--run"])
+        .output()
+        .unwrap();
+    assert!(dir.join(name).is_file(), "{target}: {source} {output:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(expected)),
+        "{target}: {source}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn run_scripts(target: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    check_pressure(target, dir.path());
+    for (i, &(source, reference, _)) in SCRIPTS.iter().enumerate() {
+        run_script(
+            target,
+            dir.path(),
+            &format!("case{i}"),
+            source,
+            script_result(reference).unwrap() as u8,
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn native_script_completion() {
+    run_scripts("x86_64-unknown-linux-gnu");
+}
+
+#[test]
+#[ignore = "requires Linux cross binutils and QEMU user emulation"]
+fn cross_script_completion() {
+    run_scripts("aarch64-unknown-linux-gnu");
+    run_scripts("riscv64-unknown-linux-gnu");
 }
