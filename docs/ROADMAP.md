@@ -1,11 +1,19 @@
 # Briev compiler roadmap
 
 **Current delivery status and priorities · 30 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
-Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
+Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
 
 ## Current position
+
+**[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
+The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers
+declaration and header policies, including policies defined in Briev
+itself and external DBV defaults. The compiler at `d63c9d8b5` does not
+implement this surface. The [documentation decision](plans/2026-12-30-092330-policy-annotations.md)
+records the scope. GitHub showed no open issues or pull requests on
+30 December at review.
 
 **[F4 checked annotation sessions](plans/2026-12-30-064249-incremental-hir-annotations.md).**
 An opt-in library session reuses expression types for unchanged callables
@@ -87,6 +95,14 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
+**Policy delivery alongside the HIR work.** Start T11 and T12 in
+parallel. Agree on the source policy value and constructor API against
+§18.1 before implementing T13. T14 can test import graphs against
+normalized settings while T13 implements compile-time composition.
+Integrate both before T15. Add T16 explanations and invalidation tests
+as each consumer lands. Keep the existing F4 cold-build comparison and
+native qualification work active. No annotation grants proof authority.
+
 **29 December · [Full HIR migration](architecture/hir-authority.md#full-hir-migration).**
 Track completeness, authority and exclusivity separately. Start H1 with
 [declaration coverage inside expression blocks](plans/2026-12-29-002220-full-hir-declaration-coverage.md).
@@ -155,6 +171,9 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | 14 | P2, P7 | Isolate allocation and synchronization costs in linked code using 12’s controls. |
 | 15 | E1, E2 | Exercise registry resolution, missing and ambiguous providers and environment aliases. |
 | 16 | S5, V1–V6 | Large-string stack overflow repaired. Eight AST regressions pass locally. The [nightly freshness check](plans/2026-12-27-143034-optout-proof-and-artifact-parity.md) now follows a local build. Confirm hosted results. Continue ledger and device checks. |
+| 17 | T11, T12 | Validate a project-defined DBV vocabulary and round-trip both annotation forms. Preserve existing intrinsic and hashword parsing. |
+| 18 | T13, T14 | Use 17 for source-defined policies, typed arguments and order-independent import resolution. |
+| 19 | T15, T16, F4, F5 | Compare effective HIR settings, evidence, interface artifacts and diagnostics after edits against fresh builds. |
 
 ## I. Correctness and native stability
 
@@ -216,6 +235,12 @@ The [worked language examples](architecture/semantic-transparency.md) distinguis
 | T8 | Staged | Resource upper bounds | Cover nested calls and concurrent lifetimes. Unknown usage cannot certify a limit |
 | T9 | Staged | `$when`, `$foreach` and `$hold` | Changed membership and specialization invalidate affected checks and maintained laws |
 | T10 | Staged | Explanations and structured output | Text and JSON report the actual proof, refusal and selected implementation |
+| T11 | Staged | [Typed policy registry](../spec/SPEC.md#229-policy-registry-staged) and project defaults | Rename a policy without rebuilding the compiler. Reject unknown settings, invalid ranges, conflicting combinations and hidden transformation requests. |
+| T12 | Staged | [Policy syntax](../spec/SPEC.md#45-policy-annotation-syntax-staged) on all declaration kinds | Round-trip `#name(args)` and `#!name` through parser, formatter, vocabulary, highlighting, tutorial and LSP. Reject dangling and inapplicable annotations. |
+| T13 | Staged | [Source-defined policies](../spec/SPEC.md#source-defined-policies-staged) and compile-time composition | Source and DBV equivalents normalize alike. Test visibility, defaults, binding hygiene, work limits, mixed cycles and requests for unavailable facts. |
+| T14 | Staged | [Root, module and declaration inheritance](../spec/SPEC.md#77-policy-inheritance-staged) | Reversed diamonds, re-exports, aliases and provider instances yield the same decisions or conflicts. Overrides cannot weaken requirements. |
+| T15 | Staged | [Checked consumers](../spec/SPEC.md#26-policy-annotations-staged) for preferences, reports, additional proofs and interfaces | Show distinct legal tradeoffs, reject unknown required bounds and unauthorized providers, verify ABI wrappers and preserve private layout freedom and policy-free behavior. |
+| T16 | Staged | [Policy evidence and reuse](../spec/SPEC.md#236-explanations-and-verified-reuse-staged) | Text and JSON explain origins, conflicts and outcomes. Compare edits to definitions, defaults, arguments, imports, targets and providers against cold HIR, diagnostics, native output and artifacts. |
 
 ## V. Environments and task lifetime
 

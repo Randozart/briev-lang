@@ -1,6 +1,6 @@
 # Briev Language Specification
 
-**Version:** Draft 2026-12-27
+**Version:** Draft 2026-12-30
 **Status:** Normative target specification; implementation conformance is staged
 **Authority:** This document is the language contract. Architecture documents explain implementation. Tutorials teach only this syntax.
 
@@ -213,6 +213,50 @@ Infer properties established by bindings, operations, contracts and observable b
 When intent determines otherwise ambiguous observable behavior, require the applicable declaration. For equivalent representations select an efficient correct realization automatically. In particular, a safe copy can resolve a representation choice (§2.1) but cannot decide whether a foreign callee takes ownership. Preserve every pinned property. Inspecting the result must never silently introduce a pin.
 
 **Staged evidence requirements.** Preserve declaration identities, value versions, path conditions, origins and trust dependencies. Distinguish a declared obligation, a proven fact, an explicitly assumed premise, a refutation and an unknown. A conditional fact is usable only under its established condition. Preserve assumption dependencies even after deriving consequences. A recursive chain of promises cannot prove itself. Recheck facts after writes, alias changes, control-flow joins, suspension and lowering. A loop entry fact must hold on carried paths before it can justify an optimization on every iteration.
+
+### 2.6 Policy annotations (staged)
+
+A policy directs compilation. A preference ranks legal alternatives, a
+requirement adds an acceptance condition, a reporting request selects
+evidence and an explicit interface request selects a checked external
+boundary. The [design and examples](../docs/architecture/policy-annotations.md)
+illustrate the distinction. The syntax, registry and explanation view are
+staged. Example names are user vocabulary and carry no built-in meaning.
+
+A policy must preserve observable Briev behavior, contracts, ownership,
+termination, arithmetic, required diagnostics, reactor classification,
+strategy constraints and representation freedom (§2.1). It cannot settle
+an ambiguity requiring programmer intent. It cannot grant an assumption,
+suppress a proof, relax a mandatory check or select an implementation
+mechanism. This prohibition includes forced vectorization, inlining,
+unrolling, target dispatch, storage placement and implicit strategy
+keywords, even through aliases, combinations and providers.
+
+Preferences may rank size, throughput, latency, reproducibility or runtime
+variability. A preference for predictability grants no guarantee of timing,
+execution order, address stability or layout. A policy-free program must
+retain the efficient default under its existing constraints. A policy
+cannot be required to recover a generally superior implementation.
+
+A requirement such as a resource upper bound must declare its quantity,
+unit, measurement scope, target assumptions and required evidence. Include
+reachable work, generated helpers and concurrent lifetimes where the scope
+requires them. Distinguish logical effects from physical allocation after
+lowering. Insufficient evidence, refutation or exhausted search cannot
+satisfy a mandatory requirement. A proof budget controls effort. The
+request itself confers no fact on a caller. Actual evidence remains
+subject to §2.5. Recheck affected obligations after specialization and
+lowering. A later physical obligation must be discharged before the build
+can be reported successful.
+
+A report must not create storage, pin layout or change execution. An
+explicit external interface request may select an authorized provider
+to generate a compatible entry point, wrapper or header. Check target
+support, visibility, symbol identity, calling convention, representability,
+ownership and failure behavior. Reject incompatible boundaries. An
+interface default over exports cannot silently expose private declarations,
+rewrite an existing ABI or impose a type-wide internal layout. An imported
+module cannot grant provider privileges. See §§4.5, 7.7, 18.1 and 22.9.
 
 ## 3. Source files and target profiles
 
@@ -816,7 +860,7 @@ Compiler-known hashwords, intrinsics, and syntactic operation identities also re
 User-declared casing is advisory:
 
 - `PascalCase`: types, traits, structs, enums, objs, cells, protocol variants, and operation identities;
-- `snake_case`: functions, fields, nodes, variables, and macros;
+- `snake_case`: functions, fields, nodes, variables, macros and user-defined policies (§4.5);
 - `PascalCase#`: intrinsics.
 
 Violations for user-defined names produce informational diagnostics or warnings, not errors.
@@ -849,6 +893,8 @@ values are available through `brievc vocab`.
 
 | Form | Meaning |
 |---|---|
+| `#name`, `#name(...)` | Declaration policy, staged (§4.5). |
+| `#!name`, `#!name(...)` | Root or module policy default, staged (§§4.5, 7.7). |
 | `#Link<name>` | explicit linker dependency. Environment namespaces use `env` (§7.6). `#Web` stays retired and §19.2 records the transition from `#System`. |
 | `Intrinsic#` | Compiler-known operations use PascalCase followed by `#` and a call, for example `ClockMonotonicNs#()`. They need no source declaration or environment registration. |
 | `$name` | compile-time-only declaration/binding |
@@ -856,7 +902,7 @@ values are available through `brievc vocab`.
 | `$(Stage)` | staged compile-time execution |
 | `value::Field`, `::Field` | frame or descriptor access (§17), including staged semantic and physical properties. Omission selects the enclosing callable. |
 
-`#` may occur only in recognized prefix hashwords or as the terminal intrinsic suffix. Embedded forms such as `foo#bar` are invalid.
+Identifier sigils using `#` are limited to recognized prefix hashwords, the terminal intrinsic suffix and the staged policy positions in §4.5. Embedded forms such as `foo#bar` are invalid.
 
 > **2026-09-11 (fundamentals doctrine):** the category hashwords
 > (`#Float`, `#Int`, `#String`, …) are RETIRED. The fundamental name is
@@ -874,12 +920,59 @@ The following are not Briev syntax:
 - `rstruct`, `uni`, `like`, `is`, `prop`, `sig`, `state`, `meld`, `syscall`;
 - `term!`, `trg!`, `cell!`, `sync!`, `frgn!`, `frgn?`, `frgn?!`, `syscall!`;
 - `Ptr!`, `<:`, `:>`, `|>`, `++`;
-- legacy pragma/attribute forms `#[`, `#![`, `#pragma`, `#!pragma`, `#?`, `#!`;
+- legacy pragma/attribute forms `#[`, `#![`, `#pragma`, `#!pragma`, `#?` and bare `#!` (the staged `#!name` form requires a policy identifier);
 - `Ok`, `Err`, `Some`, and `None` as reserved tokens;
 - adjacent tagged literals such as `sql"..."`;
 - `@`-quoted raw literals;
 - import aliases using `as`;
 - explicit `[true][true]` contracts.
+
+### 4.5 Policy annotation syntax (staged)
+
+```text
+header-policy      ::= "#!" policy-name arguments?
+declaration-policy ::= "#" policy-name arguments?
+arguments          ::= "(" (argument ("," argument)*)? ")"
+argument           ::= compile-time-expression | registered-category
+policy-name        ::= identifier
+```
+
+The sigil and name are contiguous. Policy identifiers are case-sensitive.
+The advisory style is `snake_case`. A spelling such as `camelCase` is legal.
+Existing hashwords, reserved markers, the removed pragma spellings and
+intrinsic names retain their meanings. No policy can redefine them.
+A registered category is a symbolic argument only where the parameter
+schema requests one. Other arguments follow ordinary compile-time
+expression and constant rules (§18.1).
+
+Header policies precede ordinary imports and declarations in a compilation
+unit. Local policies precede the declaration they govern, including any
+modifiers. Neither annotation takes a terminating semicolon. Multiple
+annotations can be stacked. A local annotation applies to exactly the next
+declaration. It cannot float across a scope boundary. A header may refer
+to a policy resolved from the unit's declarations or imports where this
+introduces no dependency cycle.
+
+```briev
+#!predictable
+#!compact
+
+#throughput
+#proof_budget(1024 * 4)
+defn decode(x: Int) -> Int {
+    x * 2
+}
+```
+
+All declaration kinds admit the prefix, including imports, types, members,
+bindings, constants, fields, functions, nodes and compile-time declarations.
+Check each policy against the actual declaration kind, target and applicable
+consumer. Defaults govern eligible descendants. A binding annotation covers
+the declared binding, including an array binding. An enclosing declaration
+can supply defaults to its members. Expressions and ordinary statements
+do not acquire a general annotation position. Reject misplaced, dangling,
+unknown, ambiguous, unsupported and inapplicable annotations. An unknown
+name cannot be ignored.
 
 ## 5. Delimiters and arrows
 
@@ -1157,6 +1250,56 @@ $hold realtime {
 
 An unavailable or unregistered namespace is an error at the declaration. Name the namespace, target and missing registration, and explain how to supply a matching record. For ambiguity identify the competing records. For a rejected substitution identify the binding, required interface and failing obligation. Never guess a provider from a filename or silently switch to a different interface.
 
+### 7.7 Policy inheritance (staged)
+
+The build selects the compilation root. No callable name has this role.
+Root `#!` defaults extend through the resolved import closure. A dependency's
+`#!` defaults govern its own module instance and outgoing imports. They
+cannot change the importer or a sibling. Follow resolved instances and
+lexical containment independently of dynamic calls, import order, aliases
+and re-exports. Each declaration in a module instance has one effective
+policy. Separate environment instances retain their own identities (§7.6).
+
+Resolve per category and setting. Language and target invariants and
+mandatory build restrictions bind every level. For adjustable preferences,
+start with project defaults, then invocation preferences, root defaults,
+module defaults, enclosing declarations and local declarations. More local
+preferences normally take precedence. Coalesce identical assignments,
+retaining their origins. Combine compatible settings. Conflicting choices
+of equal precedence require explicit resolution. Mandatory requirements
+always accumulate by conjunction. A contradiction is an error.
+
+A registered resolution rule may prefer the importing default, defer to
+the imported default or require an explicit choice on disagreement.
+Apply it only to the named category. An import-local resolution instruction
+takes precedence over the importing header's rule. If only one side
+supplies a value, preserve it. Such a rule controls the module default
+at that edge. It does not erase unrelated settings or prevent a nested
+declaration refining an adjustable preference.
+
+```briev
+#!compact
+
+#defer_to_flag(optimization)
+import "./graphics.bv";
+
+#override_flag(optimization)
+import "./storage.bv";
+```
+
+With those illustrative registrations, a `#!throughput` default in
+graphics wins its conflict. The importing compact default wins at the
+storage edge. Both modules retain additional proof requirements. The
+names and category are registry entries (§22.9).
+
+For a shared dependency collect all incoming decisions before selecting
+defaults. A common local decision may settle a difference only where
+every relevant edge permits it. Otherwise report unresolved conflicts
+with both paths and a concrete resolution. Never select by traversal order
+or silently duplicate module state. Reject conflicting instructions on
+one edge. Optimization across a boundary must preserve all applicable
+requirements and external interfaces regardless of specialization.
+
 ## 8. Declarations
 
 ### 8.1 `let`, `const`, and `init`
@@ -1264,7 +1407,9 @@ proof and leaves decisions to the programmer where no single option is best:
 This underpins concurrency classification (`async`/`sync<group>`), lifetime
 management, capacity proofs, and layout selection alike.
 
-**Strategy keywords.** All compiler strategy is expressed in keywords.
+**Strategy keywords.** Author-specified behavioral strategy is expressed
+in keywords. Compilation policies (§2.6) may rank legal implementations or
+request evidence. They cannot supply strategy semantics.
 Collectively these are **strategy keywords** — what pragmas are in other
 languages, but transparent: ordinary words in the program, not hidden
 directives, so they carry little to no knowledge tax. They are the inverse of
@@ -5532,6 +5677,32 @@ $hold accelerated {
 }
 ```
 
+#### Source-defined policies (staged)
+
+Programmers may define, parameterize, compose and explicitly share policy
+values using Briev's compile-time facilities. The external DBV registry
+provides setting descriptors, registered capabilities, named policies and
+defaults (§22.9). A source definition computes typed policy data under
+the same validation and authority limits. It cannot add a compiler
+setting, register a privileged consumer or install a provider. The
+[worked source definition](../docs/architecture/policy-annotations.md#5-policies-defined-in-briev)
+illustrates a possible constructor API. Its helper names and result-type
+spelling are provisional.
+
+Use normal visibility and hygienic binding. Resolve a source policy's
+helpers in its defining environment and evaluate each argument once in
+the caller's compile-time environment. Validate arity, types, defaults,
+ranges and declared inputs. Reject runtime dependencies, ambiguous names
+and cycles, including cycles through registry entries or conditions that
+depend on the implementation being selected. A policy cannot alter its
+own evaluation limits, parsing, import search or authorization.
+
+Use §18.3 milestones. Bind names once resolution permits it and evaluate a
+setting before its first affected decision. A policy cannot retroactively
+change a completed prerequisite. A physical measurement needed to check
+a requirement may become available later. Record and enforce the pending
+obligation at the appropriate milestone. No new milestone is introduced.
+
 ### 18.2 Expansion
 
 ```briev
@@ -6821,6 +6992,32 @@ Clock: std/interfaces/clock.bv; std/providers/web-clock.bv; wasm;
 
 A provider supplied directly by the compiler, such as a platform linkage capability, must be identified explicitly as compiler-backed by its registered provider metadata. An ordinary file cannot acquire compiler privileges through its name. Registration supplies a checked interface and selection mechanism. It cannot register a new intrinsic, grant unchecked effects or override a target restriction.
 
+### 22.9 Policy registry (staged)
+
+The external registry uses structured Data Briev, conventionally
+`config/policies.dbv`. A generated DBVL index must preserve the same
+validated data. The registry defines policy names and combinations.
+Implementations validate underlying settings against typed descriptors
+from the compiler or explicitly authorized providers. No backend may
+derive behavior from a user policy's spelling.
+
+| Record | Required semantics |
+|---|---|
+| Setting | Stable identity, type and domain, category, authority, applicability, target support, combination rule, consumer and decision deadline |
+| Policy | Unique visible name, parameter schema, applicable scopes, included policies, assignments and resolution rules |
+| Parameter | Position, type, optional default, constraints and binding to settings |
+| Provider | Registered identity, version, capabilities and permitted outputs |
+| Build selection | Authorized registry inputs, defaults, mandatory restrictions and provenance |
+
+Validate serialized values against the consumer's type. Reject unknown
+settings, invalid defaults, duplicate or ambiguous bindings, conflicting
+compositions and cycles across source and registry definitions. Compose
+only within the authority of each constituent setting. Policy data cannot
+inject command lines, select arbitrary executables, load unregistered
+extensions or evade the restrictions in §2.6. A policy may group several
+settings without requiring a new compiler release. See the [illustrative
+DBV registry](../docs/architecture/policy-annotations.md#4-a-registry-that-projects-can-maintain).
+
 ## 23. Diagnostics, tooling, and documentation
 
 ### 23.1 Shared language manifest
@@ -6850,13 +7047,28 @@ Excluded legacy material belongs under `archive/`.
 
 ### 23.6 Explanations and verified reuse (staged)
 
-Expose the evidence actually consumed by analysis and lowering, including source locations, trust boundaries, remaining uncertainty, selected target and specialization. Distinguish eligibility from the chosen implementation. The tooling design is `brievc explain program.bv` with `--ownership`, `--effects`, `--proofs`, `--allocation`, `--parallelism`, `--layout` and `--optimization` views and structured JSON. See the [worked explanations](../docs/architecture/semantic-transparency.md#11-asking-the-compiler-for-evidence) for proposed flags.
+Expose the evidence actually consumed by analysis and lowering, including source locations, trust boundaries, remaining uncertainty, selected target and specialization. Distinguish eligibility from the chosen implementation. The tooling design is `brievc explain program.bv` with `--ownership`, `--effects`, `--proofs`, `--allocation`, `--parallelism`, `--layout`, `--optimization` and `--policies` views and structured JSON. See the [worked explanations](../docs/architecture/semantic-transparency.md#11-asking-the-compiler-for-evidence) for proposed flags.
 
 A separately compiled summary must preserve contracts, conditional facts, provenance, effects, ownership and relevant dependencies. Revalidate a changed implementation before reusing its promises. Reuse dependent proofs only when their premises remain valid. Generated callers containing inlined code also depend on the body. Track unsuccessful lookups, provider identity, compile-time inputs, tools, ABI, target and policy where relevant. Cached and cold compilation must agree on semantics and obligations.
 
 Resolved, typed HIR is the semantic authority. Preserve syntax provenance through binding resolution. Derive shared value, region, effect, ownership, initialization and progress facts before target selection. Keep the emitted representation attached to each value through physical verification. Explanations and proof consumers must use the same decisions. Reuse may cover parsed modules, typed HIR, summaries, evaluation, proofs and generated artifacts only with evidence appropriate to each layer.
 
 Proof consumers may eliminate checks, temporary storage and redundant work, select direct destinations, or license bulk transfers, vectorization and parallel execution. Each transformation must preserve observable failure, termination, arithmetic, aliasing, explicit strategies and reactor classification. Retain the source guard. No source algorithm or provider spelling grants an optimization.
+
+For policies, preserve the effective normalized settings on checked HIR
+declarations and module instances. Report evaluated arguments, sources,
+overridden settings, merge rules, provider and consumer identity, selected
+implementation and evidence separately in text and JSON. For a conflict
+name the competing sites. For an unmet requirement state the quantity,
+limit, witness or unknown premise and a remedy.
+
+Track changes to resolved registry inputs, source definitions, failed
+lookups, arguments, imports and provider versions. Recompute affected
+settings and invalidate consumers of changed outputs, including inlined
+callers, physical checks, verdicts and generated interfaces where relevant.
+Equivalent normalized settings may share otherwise valid semantic work.
+Keep explanations and source attribution current even on reuse. A policy
+hit supplies no proof. Policy explanations grant no runtime reflection.
 
 ### 23.7 Verification evidence (staged)
 
