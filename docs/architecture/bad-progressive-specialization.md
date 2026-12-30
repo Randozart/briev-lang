@@ -45,7 +45,7 @@ external storage. A misspelling must never silently become an external address.
 | `MUL.32! total, price` | A real multiply instruction of that width or a diagnostic |
 | `pin total = R3` | The target's documented binding of portable R3 |
 | `pin total(R3, aarch64:x19)` | That binding except on AArch64 |
-| `targ` | A selected implementation for a whole sequence |
+| `target` | A selected implementation for a whole sequence |
 | `raw` | Native instructions with declared inputs, outputs and clobbers |
 
 The portable version should optimize by default for a stated target and goal.
@@ -183,11 +183,21 @@ Prefer persistent exceptions on declarations. A one-use spelling such as
 
 ## Target exceptions at the smallest useful scale
 
+Use `target { … }` or `target … end target` as the canonical spelling. The
+full word reads naturally beside `beginprogram` and `endprogram` and gives
+readers one keyword to search for in code, the Academy and the manual.
+
+An open alternative is to accept `trg` as shorthand, including `trg … end trg`.
+It saves three keystrokes per keyword but adds a second spelling for readers
+to recognize. If adopted, both forms should parse identically, require matching
+closers and produce the same diagnostics. Formatters and AssemBLOCK would
+emit `target` in either case. The current spelling `targ` would be retired.
+
 Use `:` consistently in inline exceptions and target rows. Keep the existing
 bare fallback at the top. Support grouped selectors, single lines and blocks.
 
 ```asm
-targ {
+target {
     MUL cargo, 2
     x86_64, x86: SHL cargo, 1
     aarch64: LSL cargo, 1
@@ -200,7 +210,7 @@ only works here for matching widths and compatible observable effects.
 A multi-instruction alternative can also declare scratch requirements.
 
 ```asm
-targ {
+target {
     MUL cargo, 3
     x86_64: {
         LEA cargo, [cargo + cargo * 2]
@@ -214,14 +224,14 @@ targ {
 These native sketches assume legal register classes, matching widths and dead
 flags. Define symbolic operand substitution, clobbers and live outputs before
 accepting them. Distinguish portable rows with target constraints from native
-assembly. Keep the existing long form ending in `end targ`. A future syntax
-change should migrate `=>` examples, libraries, generators and editor support
+assembly. A future syntax change should migrate both `targ` and `=>`
+in examples, libraries, generators and editor support
 together. Decide how the parser distinguishes a target row from a local label.
 
 ### Selecting an implementation
 
 ```asm
-targ {
+target {
     compute_scalar()
     x86_64.avx2: compute_avx2()
     x86_64.avx512f: compute_avx512()
