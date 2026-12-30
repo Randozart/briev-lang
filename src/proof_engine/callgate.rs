@@ -14,9 +14,8 @@
 //! The prover is heuristic-first and SOUND: it only answers Proven/Refuted
 //! when the derivation is exact (literal evaluation, a same-term linear
 //! implication, or a conservative interval bound). Everything else is
-//! `Unproven`. Z3 is consulted when available for the same queries (exactness
-//! with deeper arithmetic); its Sat/Unsat maps to Refuted/Proven, Unknown
-//! stays Unproven.
+//! `Unproven`. The separate contract satisfiability checker can consult Z3.
+//! This call-site search uses only local reasoning.
 //!
 //! 2026-10-20 (bucket 2): the first version only consumed the caller's own
 //! facts. Bucket 2 exposed the missing half of every recursive proof:
@@ -26,6 +25,7 @@
 //! unknown shapes return no bound rather than a guessed one.
 
 use crate::ast::{BinaryOpKind, Expr};
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,38 @@ struct LinC {
     terms: Vec<(String, i128)>,
     const_: i128,
     op: BinaryOpKind,
+}
+
+/// 2026-12-31: each proof owns a fixed sequence of simplified facts.
+/// Share linear forms across conjuncts, retries and reasoning passes.
+/// Keep raw expressions for structural checks. Drop this index when
+/// resolved proof inputs carry their own normalized representation.
+struct ProofFacts<'a> {
+    raw: &'a [Expr],
+    forms: OnceCell<Vec<OnceCell<Option<LinC>>>>,
+}
+
+impl<'a> ProofFacts<'a> {
+    fn new(raw: &'a [Expr]) -> Self {
+        Self {
+            raw,
+            forms: OnceCell::new(),
+        }
+    }
+
+    /// Preserve source order and short-circuiting. A failed normalization
+    /// is final for this fact, just like a successful one.
+    fn linear(&self) -> impl Iterator<Item = &LinC> {
+        let forms = self
+            .forms
+            .get_or_init(|| self.raw.iter().map(|_| OnceCell::new()).collect());
+        self.raw.iter().zip(forms).filter_map(|(fact, slot)| {
+            let Expr::BinaryOp(op, l, r) = fact else {
+                return None;
+            };
+            slot.get_or_init(|| normalize(l, *op, r)).as_ref()
+        })
+    }
 }
 
 /// Inclusive bound. `None` means unbounded in that direction.
@@ -463,7 +495,7 @@ fn diff_edges(lc: &LinC) -> Vec<(String, String, i128)> {
     out
 }
 
-fn difference_proves(goal: &LinC, facts: &[Expr]) -> bool {
+fn difference_proves(goal: &LinC, facts: &ProofFacts<'_>) -> bool {
     let Some((x, y, c, op)) = lin_to_diff(goal) else {
         return false;
     };
@@ -492,13 +524,8 @@ fn difference_proves(goal: &LinC, facts: &[Expr]) -> bool {
         return false;
     }
     let mut edges: Vec<(String, String, i128)> = Vec::new();
-    for f in facts {
-        let Expr::BinaryOp(op, l, r) = f else {
-            continue;
-        };
-        if let Some(lc) = normalize(l, *op, r) {
-            edges.extend(diff_edges(&lc));
-        }
+    for lc in facts.linear() {
+        edges.extend(diff_edges(lc));
     }
     if edges.is_empty() {
         return false;
@@ -667,7 +694,7 @@ fn fourier_motzkin_infeasible(mut cons: Vec<(Vec<i128>, i128)>, nvars: usize) ->
     cons.iter().any(|(_, rhs)| *rhs < 0)
 }
 
-fn linear_goal_proven(goal: &LinC, facts: &[Expr]) -> bool {
+fn linear_goal_proven(goal: &LinC, facts: &ProofFacts<'_>) -> bool {
     if goal.terms.len() > FM_MAX_VARS {
         return false;
     }
@@ -675,24 +702,18 @@ fn linear_goal_proven(goal: &LinC, facts: &[Expr]) -> bool {
         return false;
     };
     let mut all_terms: Vec<String> = goal.terms.iter().map(|(a, _)| a.clone()).collect();
-    let mut fact_lin: Vec<LinC> = Vec::new();
+    let forms: Vec<_> = facts.linear().collect();
     // Keep only facts transitively connected to the goal's atoms. The app's
     // contexts are large; feeding every fact to Fourier-Motzkin hits the cap
     // and loses otherwise simple counter/length proofs.
     let mut relevant: std::collections::HashSet<String> = all_terms.iter().cloned().collect();
-    let mut picked: Vec<bool> = vec![false; facts.len()];
+    let mut picked: Vec<bool> = vec![false; forms.len()];
     loop {
         let mut changed = false;
-        for (i, f) in facts.iter().enumerate() {
+        for (i, lc) in forms.iter().enumerate() {
             if picked[i] {
                 continue;
             }
-            let Expr::BinaryOp(op, l, r) = f else {
-                continue;
-            };
-            let Some(lc) = normalize(l, *op, r) else {
-                continue;
-            };
             if lc.terms.iter().any(|(a, _)| a.contains("Call(")) {
                 continue;
             }
@@ -710,21 +731,6 @@ fn linear_goal_proven(goal: &LinC, facts: &[Expr]) -> bool {
         if !changed {
             break;
         }
-    }
-    for (i, f) in facts.iter().enumerate() {
-        if !picked[i] {
-            continue;
-        }
-        let Expr::BinaryOp(op, l, r) = f else {
-            continue;
-        };
-        let Some(lc) = normalize(l, *op, r) else {
-            continue;
-        };
-        if lc.op == BinaryOpKind::Neq {
-            continue;
-        }
-        fact_lin.push(lc);
     }
     for (a, _) in &goal.terms {
         if !all_terms.contains(a) {
@@ -749,7 +755,10 @@ fn linear_goal_proven(goal: &LinC, facts: &[Expr]) -> bool {
         v
     };
     let mut base: Vec<(Vec<i128>, i128)> = Vec::new();
-    for lc in &fact_lin {
+    for (lc, selected) in forms.into_iter().zip(picked) {
+        if !selected || lc.op == BinaryOpKind::Neq {
+            continue;
+        }
         for (terms, rhs) in lin_le_constraints(lc) {
             base.push((align(&terms), rhs));
         }
@@ -769,16 +778,10 @@ fn linear_goal_proven(goal: &LinC, facts: &[Expr]) -> bool {
 
 /// Collect atom bounds from simple one-atom facts. Facts with two atoms
 /// (`x <= y`, `x != y`) are handled by the linear same-term core instead.
-fn bounds_map(facts: &[Expr]) -> HashMap<String, Bounds> {
+fn bounds_map(facts: &ProofFacts<'_>) -> HashMap<String, Bounds> {
     let mut map: HashMap<String, Bounds> = HashMap::new();
     let mut neqs: Vec<(String, i128)> = Vec::new();
-    for f in facts {
-        let Expr::BinaryOp(op, l, r) = f else {
-            continue;
-        };
-        let Some(lc) = normalize(l, *op, r) else {
-            continue;
-        };
+    for lc in facts.linear() {
         if lc.terms.len() != 1 {
             continue;
         }
@@ -1098,7 +1101,12 @@ fn single(b: Bounds) -> Option<i128> {
 
 /// Interval verdict for one comparison. `None` = cannot tell. Strictness is
 /// handled on the integer lattice via inclusive bounds.
-fn interval_verdict(l: &Expr, op: BinaryOpKind, r: &Expr, facts: &[Expr]) -> Option<Verdict> {
+fn interval_verdict(
+    l: &Expr,
+    op: BinaryOpKind,
+    r: &Expr,
+    facts: &ProofFacts<'_>,
+) -> Option<Verdict> {
     if contains_float(l) || contains_float(r) {
         return None;
     }
@@ -1206,7 +1214,7 @@ fn is_complement(a: &Expr, b: &Expr) -> bool {
     }
 }
 
-fn prove_disjunction(goal: &Expr, facts: &[Expr]) -> Verdict {
+fn prove_disjunction(goal: &Expr, facts: &ProofFacts<'_>) -> Verdict {
     let mut parts = Vec::new();
     fn split<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
         if let Expr::BinaryOp(BinaryOpKind::Or, l, r) = e {
@@ -1217,12 +1225,9 @@ fn prove_disjunction(goal: &Expr, facts: &[Expr]) -> Verdict {
         }
     }
     split(goal, &mut parts);
-    if parts
-        .iter()
-        .any(|p| facts.iter().any(|f| is_complement(p, f)))
-    {
-        return Verdict::Proven;
-    }
+    // 2026-12-31: only complementary alternatives within the goal
+    // form a tautology. A complementary path fact rules out one arm.
+    // Keep this distinction if disjunctions move to resolved HIR.
     for i in 0..parts.len() {
         for j in (i + 1)..parts.len() {
             if is_complement(parts[i], parts[j]) {
@@ -1230,23 +1235,15 @@ fn prove_disjunction(goal: &Expr, facts: &[Expr]) -> Verdict {
             }
         }
     }
-    let mut any_refuted = false;
-    for p in &parts {
-        match prove_conjunct(p, facts) {
+    let mut verdict = Verdict::Refuted;
+    for part in parts {
+        match prove_conjunct(part, facts) {
             Verdict::Proven => return Verdict::Proven,
-            Verdict::Refuted => any_refuted = true,
-            Verdict::Unproven => any_refuted = false,
+            Verdict::Unproven => verdict = Verdict::Unproven,
+            Verdict::Refuted => {}
         }
     }
-    if any_refuted
-        && parts
-            .iter()
-            .all(|p| prove_conjunct(p, facts) == Verdict::Refuted)
-    {
-        Verdict::Refuted
-    } else {
-        Verdict::Unproven
-    }
+    verdict
 }
 
 /// Prove one goal conjunct against the fact list.
@@ -1297,7 +1294,7 @@ fn expand_defs(e: &Expr, defs: &[(String, Expr)]) -> Expr {
     out
 }
 
-fn prove_conjunct(goal: &Expr, facts: &[Expr]) -> Verdict {
+fn prove_conjunct(goal: &Expr, facts: &ProofFacts<'_>) -> Verdict {
     let direct = prove_conjunct_core(goal, facts);
     if direct != Verdict::Unproven {
         return direct;
@@ -1305,7 +1302,7 @@ fn prove_conjunct(goal: &Expr, facts: &[Expr]) -> Verdict {
     // Field equalities (`b.len == 0`, `r.cap >= n`) are atom definitions.
     // Expand the whole atom, never just the base, so `r.len` cannot turn into
     // `(a + b).len`.
-    let atom_defs = atom_defs_from_facts(facts);
+    let atom_defs = atom_defs_from_facts(facts.raw);
     let mut current = if atom_defs.is_empty() {
         goal.clone()
     } else {
@@ -1320,7 +1317,7 @@ fn prove_conjunct(goal: &Expr, facts: &[Expr]) -> Verdict {
     // `let` definitions are equalities. Try the defining expression only as a
     // fallback: direct facts about the bound name (e.g. a guard's `x >= 1e18`)
     // are stronger than their expanded form.
-    let defs = defs_from_facts(facts);
+    let defs = defs_from_facts(facts.raw);
     if defs.is_empty() {
         return direct;
     }
@@ -1403,11 +1400,11 @@ fn replace_atoms(e: &Expr, defs: &[(Expr, Expr)]) -> Expr {
     }
 }
 
-fn prove_conjunct_core(goal: &Expr, facts: &[Expr]) -> Verdict {
+fn prove_conjunct_core(goal: &Expr, facts: &ProofFacts<'_>) -> Verdict {
     // Structural facts (reflection `::Length`, opaque predicates, field
     // chains) are not linear/interval expressions; an identical fact is the
     // proof.
-    if facts.iter().any(|f| f == goal) {
+    if facts.raw.iter().any(|f| f == goal) {
         return Verdict::Proven;
     }
     // A stored length (`::Length`) is a non-negative header slot. This is an
@@ -1446,10 +1443,7 @@ fn prove_conjunct_core(goal: &Expr, facts: &[Expr]) -> Verdict {
     // Predicate atoms (`is_digit(c)`, `in_range(...)`) are opaque Boolean
     // facts. Identical structure proves; the literal negation refutes.
     if !matches!(goal, Expr::BinaryOp(_, _, _)) {
-        if facts.iter().any(|f| f == goal) {
-            return Verdict::Proven;
-        }
-        if facts.iter().any(|f| {
+        if facts.raw.iter().any(|f| {
             matches!(f, Expr::UnaryOp(crate::ast::UnaryOpKind::Not, inner) if inner.as_ref() == goal)
         }) {
             return Verdict::Refuted;
@@ -1506,23 +1500,7 @@ fn prove_conjunct_core(goal: &Expr, facts: &[Expr]) -> Verdict {
         };
     }
 
-    let mut proven = false;
-    for f in facts {
-        let Some((op, l, r)) = (match f {
-            Expr::BinaryOp(op, l, r) => Some((*op, l, r)),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let Some(fc) = normalize(l, op, r) else {
-            continue;
-        };
-        if fact_entails(&fc, &g) {
-            proven = true;
-            break;
-        }
-    }
-    if proven {
+    if facts.linear().any(|fc| fact_entails(fc, &g)) {
         return Verdict::Proven;
     }
 
@@ -1534,21 +1512,10 @@ fn prove_conjunct_core(goal: &Expr, facts: &[Expr]) -> Verdict {
         return Verdict::Proven;
     }
 
-    if let Some(negated) = negate_canonical(&g) {
-        for f in facts {
-            let Some((op, l, r)) = (match f {
-                Expr::BinaryOp(op, l, r) => Some((*op, l, r)),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let Some(fc) = normalize(l, op, r) else {
-                continue;
-            };
-            if fact_entails(&fc, &negated) {
-                return Verdict::Refuted;
-            }
-        }
+    if let Some(negated) = negate_canonical(&g)
+        && facts.linear().any(|fc| fact_entails(fc, &negated))
+    {
+        return Verdict::Refuted;
     }
 
     if let Expr::BinaryOp(op, l, r) = goal {
@@ -1700,12 +1667,12 @@ pub fn prove_precondition(goal: &Expr, facts: &[Expr]) -> Verdict {
     }
     facts.append(&mut length_facts);
     let goal = &goal;
-    let facts = facts.as_slice();
+    let facts = ProofFacts::new(&facts);
     let mut split: Vec<Expr> = Vec::new();
     conjuncts(goal, &mut split);
     let mut any_refuted = false;
     for c in &split {
-        match prove_conjunct(c, facts) {
+        match prove_conjunct(c, &facts) {
             Verdict::Proven => {}
             Verdict::Refuted => any_refuted = true,
             Verdict::Unproven => return Verdict::Unproven,
@@ -2673,6 +2640,44 @@ mod tests {
             prove_precondition(&e("!is_digit(c)"), &facts),
             Verdict::Refuted
         );
+    }
+
+    #[test]
+    fn linear_search_keeps_structural_facts_and_transitive_order() {
+        let facts = [
+            e("ready"),
+            e("z <= 4"),
+            e("x * y > 1"),
+            e("y <= z"),
+            e("x <= y"),
+        ];
+        let goal = e("x <= 4 && ready && x * y > 1 && y <= 4");
+        assert_eq!(prove_precondition(&goal, &facts), Verdict::Proven);
+        assert_eq!(prove_precondition(&goal, &facts[1..]), Verdict::Unproven);
+        assert_eq!(prove_precondition(&e("z > 4"), &facts), Verdict::Refuted);
+        assert_eq!(prove_precondition(&goal, &facts), Verdict::Proven);
+    }
+
+    #[test]
+    fn disjunction_needs_a_true_alternative() {
+        let goal = e("x < 0 || y > 0");
+        for (facts, expected) in [
+            (vec![e("x >= 0")], Verdict::Unproven),
+            (vec![e("y <= 0")], Verdict::Unproven),
+            (vec![e("x >= 0"), e("y <= 0")], Verdict::Refuted),
+            (vec![e("x >= 0"), e("y > 0")], Verdict::Proven),
+        ] {
+            assert_eq!(prove_precondition(&goal, &facts), expected, "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn negated_predicates_cannot_prove_their_disjunction() {
+        let goal = e("a || b");
+        let facts = [e("!a"), e("!b")];
+        assert_eq!(prove_precondition(&goal, &facts), Verdict::Refuted);
+        assert_eq!(prove_precondition(&goal, &facts[..1]), Verdict::Unproven);
+        assert_eq!(prove_precondition(&e("a || !a"), &[]), Verdict::Proven);
     }
 
     #[test]

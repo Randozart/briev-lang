@@ -1,6 +1,6 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 30 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
+**Current delivery status and priorities · 31 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
 Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
@@ -42,8 +42,14 @@ now classifies globals once per revision and gives members the same
 read-only rules for hardware inputs and initialized globals. Literal
 Boolean contract pairs skip temporary scope setup. Together these changes
 reduced median time through checked HIR by 3.0–9.1% on the four edits.
-Next measure proof decomposition, fact search and solver handoff separately.
-Keep the no-stdlib first-compile control alongside repository workloads.
+[Call-site proof search](plans/2026-12-31-001102-proof-search-cost.md)
+now reuses normalized facts within a query and no longer treats a
+contradicted alternative as proof of a disjunction. Normalization calls
+fell 76%. No SMT handoffs occurred on these four workloads. The lower-load
+repeat reduced edit time through checked HIR by 7.2–7.8%. Earlier runs
+varied. The no-stdlib first compile regressed by 0.022 ms even though
+it made no call-site proof queries. Investigate that control separately
+and split difference graph construction from traversal.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level

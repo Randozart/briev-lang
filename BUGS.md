@@ -1,3 +1,13 @@
+## 2026-12-31 — Contradicting one alternative could prove a whole disjunction
+
+At 5825410a6 the [call-site checker](src/proof_engine/callgate.rs)
+proved `x < 0 || y > 0` given only `x >= 0`. It also proved `a || b`
+given both `!a` and `!b`. A complement among the alternatives proves
+a tautology. A complementary path fact only rules out one alternative.
+[The regression tests](docs/plans/2026-12-31-001102-proof-search-cost.md)
+distinguish unknown, refuted and proven results. A program that relied
+on the invalid proof may now require a guard or a stronger contract.
+
 ## 2026-12-30 — Member bodies missed global read-only bindings
 
 At 70cb42c9d the checker accepted a member transaction writing an

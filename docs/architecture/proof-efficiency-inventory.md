@@ -1752,3 +1752,24 @@ to parameters or the result. The checker and elaborator omit that
 temporary scope. They leave the expressions intact for declaration
 validation, path assumptions and proof. Either nonliteral condition
 retains the full scope, including implicit size parameters.
+
+## Call-site fact search · 31 December 2026
+
+[Proof search measurements](../plans/2026-12-31-001102-proof-search-cost.md)
+separate the local call-site prover from the SMT entry used by other
+checks. Each precondition query finishes simplification and appends
+derived length facts before creating its fact index. The index borrows
+that fixed sequence for one query. Structural matches and definition
+expansion still read the expressions. The first linear search creates
+slots in source order. A slot records a normalized comparison or a
+failed conversion only when reached. Subsequent conjuncts, retries,
+difference constraints, linear elimination, refutation and interval
+reasoning reuse those results. Neither verdicts nor facts survive the
+query. Relevance selection and elimination limits remain local to each
+goal.
+
+A disjunction succeeds with a proven alternative or complementary
+alternatives within the goal. A fact contradicting one alternative
+does not establish the others. When every alternative is refuted the
+disjunction is refuted. Otherwise an unresolved alternative keeps
+the result unproven unless another alternative succeeds.
