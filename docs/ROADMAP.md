@@ -39,8 +39,10 @@ and Briev-Site revisions together.
 Linux scripts now support typed static arrays, encoded text, explicit
 alignment, address properties, narrow memory access and single-transfer
 stdin and stdout calls. [upper.bad](../examples/bad/upper.bad) handles
-multiple chunks and short writes. Next cover records, indexed addressing,
-embedded resources and the remaining system and hardware library layers.
+multiple chunks and short writes. [Structured memory](plans/2026-12-30-230610-bad-structured-memory.md)
+adds naturally aligned records, field offsets, scalar and record indexing
+and scaled byte addressing. Next cover embedded resources, native address
+selection and the remaining system and hardware library layers.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set
 of whole-program lowerings per target. Explicit CALL and INLINE remain fixed.

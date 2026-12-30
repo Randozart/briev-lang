@@ -3,19 +3,31 @@
 //===----------------------------------------------------------------------===//
 
 //! Static Linux script storage. Only compiler-built numeric directives reach GAS.
+mod address;
+mod layout;
 use super::{
     BadDataLabel, BadDirective, BadOperand, BadTopLevel, Script, Span, instr, is_ident, literal,
     width,
 };
+use layout::{Layout, array, identifier};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub(super) type Objects = Arc<BTreeMap<String, Object>>;
+pub(super) type Objects = Arc<Storage>;
+
+#[derive(Default, Clone)]
+pub(super) struct Storage {
+    values: BTreeMap<String, Object>,
+    types: BTreeMap<String, Arc<Layout>>,
+}
 type Line<'a> = (usize, &'a str, usize);
 
 #[derive(Clone)]
 pub(super) struct Object {
     constant: bool,
+    stride: usize,
+    align: usize,
+    record: Option<Arc<Layout>>,
     span: Span,
     bytes: usize,
     size: usize,
@@ -69,17 +81,8 @@ fn text(kind: &str, value: &str) -> Result<Image, String> {
 }
 
 fn numbers(kind: &str, value: Option<&str>) -> Result<Image, String> {
-    let (bits, count) = match kind.split_once('[') {
-        Some((bits, n)) => {
-            let count = n
-                .strip_suffix(']')
-                .and_then(|s| s.parse::<usize>().ok())
-                .filter(|&n| n > 0)
-                .ok_or("expected a positive array length such as .8[16]")?;
-            (width(bits)?, Some(count))
-        }
-        None => (width(kind)?, None),
-    };
+    let (base, count) = array(kind)?;
+    let bits = width(base)?;
     let align = bits as usize / 8;
     let size = count
         .unwrap_or(1)
@@ -139,11 +142,19 @@ impl Data {
     // Strict modules also start with data blocks. Defer interpreting the rows
     // until the following code has established script ownership.
     pub(super) fn split<'a>(lines: &'a [Line<'a>]) -> (&'a [Line<'a>], &'a [Line<'a>]) {
-        let start = usize::from(lines.first().is_some_and(|l| l.1 == "import std.io"));
-        if lines.get(start).is_some_and(|l| l.1 == "data {")
-            && let Some(end) = lines.iter().position(|l| l.1 == "}")
-        {
-            return lines.split_at(end + 1);
+        let mut start = usize::from(lines.first().is_some_and(|l| l.1 == "import std.io"));
+        while let Some(&(_, head, _)) = lines.get(start) {
+            let data = head == "data {";
+            if !data && !head.starts_with("struct ") {
+                break;
+            }
+            let Some(end) = lines[start..].iter().position(|l| l.1 == "}") else {
+                break;
+            };
+            start += end + 1;
+            if data {
+                break;
+            }
         }
         lines.split_at(start)
     }
@@ -154,16 +165,77 @@ impl Data {
             io,
             ..Self::default()
         };
-        let rows = &prefix[usize::from(io)..];
-        if rows.len() == 2 {
-            return Err("empty data block. Remove it or declare storage".into());
-        }
-        for &(offset, row, line) in rows.iter().skip(1).take(rows.len().saturating_sub(2)) {
-            let span = Span::new(offset, offset + row.len(), line, 0);
-            data.declare(row, span)
-                .map_err(|e| format!("bad: line {line}: {e}"))?;
+        let mut rows = &prefix[usize::from(io)..];
+        while let Some(&(_, head, _)) = rows.first() {
+            let end = rows
+                .iter()
+                .position(|l| l.1 == "}")
+                .ok_or("close the block with }")?;
+            let body = &rows[1..end];
+            if head == "data {" {
+                data.declarations(body)?;
+            } else {
+                data.define(head, body)?;
+            }
+            rows = &rows[end + 1..];
         }
         Ok(data)
+    }
+
+    fn define(&mut self, head: &str, body: &[Line<'_>]) -> Result<(), String> {
+        let name = head
+            .strip_prefix("struct ")
+            .and_then(|s| s.strip_suffix('{'))
+            .map(str::trim)
+            .ok_or("use struct Name {")?;
+        if !identifier(name) || self.objects.types.contains_key(name) {
+            return Err(format!(
+                "invalid or duplicate struct {name}. Choose a unique ASCII name"
+            ));
+        }
+        let layout = Layout::parse(body)?;
+        Arc::make_mut(&mut self.objects)
+            .types
+            .insert(name.into(), Arc::new(layout));
+        Ok(())
+    }
+
+    fn declarations(&mut self, rows: &[Line<'_>]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Err("empty data block. Remove it or declare storage".into());
+        }
+        for &(offset, row, line) in rows {
+            let span = Span::new(offset, offset + row.len(), line, 0);
+            self.declare(row, span)
+                .map_err(|e| format!("bad: line {line}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn record(&self, kind: &str, initialized: bool) -> Result<(Image, Arc<Layout>), String> {
+        if initialized {
+            return Err("record storage starts zeroed. Use a mutable declaration and STORE to initialize fields".into());
+        }
+        let (name, count) = array(kind)?;
+        let record = self
+            .objects
+            .types
+            .get(name)
+            .ok_or_else(|| format!("unknown struct {name}. Define it before data"))?;
+        let size = record
+            .size
+            .checked_mul(count.unwrap_or(1))
+            .ok_or("record array too large. Reduce its length")?;
+        Ok((
+            Image {
+                align: record.align,
+                content: Vec::new(),
+                size,
+                terminated: false,
+                scalars: None,
+            },
+            record.clone(),
+        ))
     }
 
     fn declare(&mut self, row: &str, span: Span) -> Result<(), String> {
@@ -174,29 +246,38 @@ impl Data {
         let (head, value) = declaration
             .split_once('=')
             .map_or((declaration, None), |(h, v)| (h.trim(), Some(v.trim())));
-        let (name, kind) = head.split_once('.').unwrap_or((head, "utf8"));
-        if !is_ident(name)
-            || !name.is_ascii()
-            || name.contains('.')
-            || self.objects.contains_key(name)
+        let (name, mut img, record) = if let Some((name, kind)) = head.split_once(':') {
+            let (img, layout) = self.record(kind.trim(), constant || value.is_some())?;
+            (name.trim(), img, Some(layout))
+        } else {
+            let (name, kind) = head.split_once('.').unwrap_or((head, "utf8"));
+            (name, image(kind, value, constant)?, None)
+        };
+        if !identifier(name)
+            || self.objects.values.contains_key(name)
+            || self.objects.types.contains_key(name)
         {
             return Err(format!(
                 "invalid or duplicate data name {name}. Choose a unique ASCII identifier"
             ));
         }
-        let img = image(kind, value, constant)?;
+        let stride = record.as_ref().map_or(img.align, |r| r.size);
+        img.align = align.max(img.align);
         if img.size > 16 * 1024 * 1024 {
             return Err("object too large. Limit storage to 16 MiB".into());
         }
         let bytes = img.size - usize::from(img.terminated);
-        Arc::make_mut(&mut self.objects).insert(
+        Arc::make_mut(&mut self.objects).values.insert(
             name.into(),
             Object {
                 constant,
                 span,
                 bytes,
                 size: img.size,
-                units: bytes / img.align,
+                units: bytes / stride,
+                stride,
+                record,
+                align: img.align,
                 scalars: img.scalars,
             },
         );
@@ -205,6 +286,11 @@ impl Data {
             (false, true) => ".data",
             _ => ".bss",
         };
+        self.emit(name, section, img, span);
+        Ok(())
+    }
+
+    fn emit(&mut self, name: &str, section: &str, img: Image, span: Span) {
         let directive = |op: &str, args: String| BadDirective {
             name: op.into(),
             args,
@@ -214,7 +300,7 @@ impl Data {
             .push(BadTopLevel::Directive(directive("section", section.into())));
         self.items.push(BadTopLevel::Directive(directive(
             ".balign",
-            align.max(img.align).to_string(),
+            img.align.to_string(),
         )));
         let body = if img.content.is_empty() {
             directive(".zero", img.size.to_string())
@@ -233,7 +319,6 @@ impl Data {
             directive: body,
             span,
         }));
-        Ok(())
     }
 }
 
@@ -244,11 +329,17 @@ impl Script {
         field: &str,
         width: u32,
     ) -> Result<BadOperand, String> {
+        if let Some(layout) = self.objects.types.get(name) {
+            return literal(&layout.property(field)?.to_string(), width).map(BadOperand::Int);
+        }
         let obj = self
             .objects
+            .values
             .get(name)
             .ok_or_else(|| format!("unknown data {name}. Declare it in data {{ }}"))?;
         let n = match field {
+            "stride" => obj.stride,
+            "align" => obj.align,
             "bytes" => obj.bytes,
             "size" => obj.size,
             "units" => obj.units,
@@ -287,7 +378,7 @@ impl Script {
         let Some(name) = address.strip_suffix(".addr") else {
             return Ok(());
         };
-        let Some(obj) = self.objects.get(name) else {
+        let Some(obj) = self.objects.values.get(name) else {
             return Ok(());
         };
         if writable && obj.constant {
@@ -304,19 +395,22 @@ impl Script {
         Ok(())
     }
 
-    pub(super) fn check_io(&self, op: &str, address: &str, count: &str) -> Result<(), String> {
+    pub(super) fn check_io(&mut self, op: &str, address: &str, count: &str) -> Result<(), String> {
         if literal(address, 64).is_ok() || (address.contains('.') && !address.ends_with(".addr")) {
             return Err("use a register or data.addr for the I/O address".into());
         }
-        let length = match count.split_once('.') {
-            Some((name, "size")) => self.objects.get(name).map(|o| o.size),
-            Some((name, "bytes")) => self.objects.get(name).map(|o| o.bytes),
-            Some((name, "units")) => self.objects.get(name).map(|o| o.units),
-            Some((name, "scalars")) => self.objects.get(name).and_then(|o| o.scalars),
-            Some((_, "addr")) => return Err("use a byte count instead of an address".into()),
-            _ => literal(count, 64)
+        let length = if let Some((name, field)) = count.split_once('.') {
+            if field == "addr" {
+                return Err("use a byte count instead of an address".into());
+            }
+            let BadOperand::Int(n) = self.property(name, field, 64)? else {
+                return Err("expected byte count".into());
+            };
+            Some(n as usize)
+        } else {
+            literal(count, 64)
                 .ok()
-                .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
         };
         self.check_range(address, op == "read", length)
     }
@@ -336,17 +430,7 @@ impl Script {
         } else {
             (right, left)
         };
-        let address = address
-            .trim()
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .ok_or("put the address in brackets")?
-            .trim();
-        self.check_range(address, op == "store", Some((bits / 8) as usize))?;
-        let base = self.read(address, 64)?;
-        if !matches!(base, BadOperand::Name(_)) {
-            return Err("use a register or data.addr as the base".into());
-        }
+        let base = self.address(address.trim(), op == "store", bits as usize / 8, span)?;
         let (load, store) = match bits {
             8 => ("ldub", "stb"),
             16 => ("lduh", "sth"),

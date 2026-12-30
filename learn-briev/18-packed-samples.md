@@ -373,3 +373,46 @@ write use the count returned by read instead of the full buffer size?
 Try changing the two comparison limits to 65 and 90 and replacing SUB
 with ADD on the byte. You now have a lowercase filter. Keep the loop that
 retries the unwritten suffix when a write returns a short count.
+
+### Find a price in memory
+
+In [inventory.bad](../examples/bad/inventory.bad), a stock line has an
+8-bit aisle, a 32-bit price and a 16-bit quantity. How many bytes do you
+skip to reach the next line?
+
+| Byte offsets | Contents |
+| --- | --- |
+| 0 | Aisle |
+| 1–3 | Padding before the four-byte price |
+| 4–7 | Price |
+| 8–9 | Quantity |
+| 10–11 | Padding before the next record |
+
+The fields contain seven bytes of information. The processor can read the
+price at a multiple of four because every line starts on a four-byte
+boundary. Each record occupies 12 bytes. That distance is its *stride*.
+
+```bad
+struct Stock {
+    aisle.8
+    price.32
+    quantity.16
+}
+data {
+    inventory: Stock[3]
+}
+MOV index, 1
+STORE.32 inventory[index].price, 5
+LOAD.32 result, inventory[index].price
+endprogram result
+```
+
+The second price lives at byte 16. Start at `inventory.addr`, skip one
+`inventory.stride`, then add `Stock.price.offset`. Try returning the
+offset or `Stock.size` instead of result. Now move price to the first
+field and predict both answers before running it again.
+
+The full program uses an unsigned JHS before each iteration. A register
+can hold any bit pattern. An index of 3 would already be past the last
+line. Guard it before reading or writing. Try changing the third price
+from 7 to 8. Why does the total rise by three?

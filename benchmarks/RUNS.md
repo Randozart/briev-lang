@@ -203,3 +203,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-30T21:17:43+01:00 | 549211030-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261230T201329Z-6201882d4807/manifest.json |
 | 2026-12-30T22:48:49+01:00 | 9adfcf548-dirty | gate:quick | fail | 4792/5133 tests, runner=nextest | target/gate-results/20261230T214645Z-26645d80af3e/manifest.json |
 | 2026-12-30T23:02:49+01:00 | 9adfcf548-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261230T215807Z-6333d01c6fd7/manifest.json |
+| 2026-12-30T23:24:48+01:00 | 4b286c9d8-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261230T222003Z-73fe980628a4/manifest.json |

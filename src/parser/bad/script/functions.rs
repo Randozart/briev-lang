@@ -259,7 +259,7 @@ impl<'a> Functions<'a> {
         name: &str,
         params: &[&str],
         real: bool,
-        script: &Script,
+        script: &mut Script,
     ) -> Result<(), String> {
         if self.io && matches!(name, "read" | "write") {
             if !real || params.len() != 2 {

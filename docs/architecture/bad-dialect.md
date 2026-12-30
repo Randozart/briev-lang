@@ -70,6 +70,22 @@ Normal ABI call lowering protects live values. Users handle errors and short
 transfers. An address copied to a register loses static extent information.
 Never give a read or write a larger count than the accessible range.
 
+### Record layout and addresses
+
+[inventory.bad](../../examples/bad/inventory.bad) reads a price array and
+updates a sequence of Stock records. The script prefix collects natural
+integer layouts before assigning storage. Entry code and private helpers
+share immutable field offsets, type sizes and object extents. A stronger
+base alignment leaves element stride unchanged.
+
+The location resolver checks typed widths, literal indices and direct const
+writes. It folds constant byte offsets and emits ordinary address, multiply
+and add instructions for dynamic terms. The existing register allocator
+handles these temporaries, so the call ledger includes their instruction
+cost. Inspect the emitted assembly for the exact sequence. Target-specific
+address fusion is still pending. Explicit pointer arithmetic and register
+indices require caller-supplied bounds and alignment checks.
+
 ### Forward branches
 
 [branch-cargo.bad](../../examples/bad/branch-cargo.bad) uses

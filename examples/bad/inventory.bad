@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Three stock lines. Multiply quantities by unit prices and return the total.
+struct Stock {
+    aisle.8
+    price.32
+    quantity.16
+}
+data {
+    inventory: Stock[3]
+    const prices.32[3] = [3, 5, 7]
+}
+beginprogram
+    MOV index, 0
+    MOV total, 0
+next:
+    JHS index, inventory.units, done
+    LOAD.32 price, prices[index]
+    STORE.32 inventory[index].price, price
+    ADD count, index, 1
+    STORE.16 inventory[index].quantity, count
+    LOAD.32 price, inventory[index].price
+    LOAD.16 count, inventory[index].quantity
+    MUL price, count
+    ADD total, price
+    ADD index, 1
+    JMP next
+done:
+endprogram total

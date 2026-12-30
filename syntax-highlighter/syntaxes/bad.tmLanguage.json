@@ -71,11 +71,11 @@
         },
         {
           "name": "variable.other.property.bad",
-          "match": "\\.(?:addr|bytes|size|units|scalars)\\b"
+          "match": "\\.(?:addr|bytes|size|units|scalars|align|stride|offset)\\b"
         },
         {
           "name": "storage.type.bad",
-          "match": "^\\s*(defn|alias|import|export|declarations|data|align|const|bootstrap)\\b"
+          "match": "^\\s*(defn|alias|import|export|declarations|data|struct|align|const|bootstrap)\\b"
         },
         {
           "name": "storage.type.bad",

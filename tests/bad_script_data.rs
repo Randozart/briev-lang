@@ -83,6 +83,7 @@ fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
 }
 
 fn exercise(cpu: &str) {
+    records(cpu);
     let mut expected = "こんにちは、世界！\n".as_bytes().to_vec();
     expected.extend([61, 216, 0, 222, 101, 0, 1, 3, 66, 0, 255, 34, 47, 47]);
     expected.extend([255, 255, 255, 255, 0, 0, 0, 0, 205, 171, 0, 0, 255, 0, 0, 0]);
@@ -177,5 +178,108 @@ fn check_symbols(path: &std::path::Path) {
             .unwrap_or_else(|| panic!("{symbols}"));
         let addr = u64::from_str_radix(line.split_whitespace().next().unwrap(), 16).unwrap();
         assert_eq!(addr % alignment, 0, "{name}");
+    }
+}
+
+const RECORDS: &str = r#"import std.io
+struct Stock {
+    aisle.8
+    price.32
+    quantity.16
+}
+struct Marker {
+    flag.8
+}
+data {
+    align 64 lines: Stock[2]
+    single: Marker
+    values.32[4]
+}
+defn lookup(i) {
+    LOAD.32 n, lines[i].price
+    RET n
+}
+beginprogram
+    STORE.8 single.flag, 7
+    LOAD.8 i, single.flag
+    SUB i, 6
+    STORE.8 lines[0].aisle, 3
+    STORE.32 lines[i].price, 0x12345678
+    STORE.16 lines[i].quantity, 0xabcd
+    MOV p, values.addr
+    STORE.32 [p + i * 4 + 8], 9
+    LOAD.32 j, values[3]
+    MOV n, CALL lookup(i)
+    STORE.32 values[i], n
+    LOAD.32 m, [values.addr + i * 4]
+    STORE.32 values[0], m
+    CALL write(lines.addr, lines.size)
+    CALL write(values.addr, values.size)
+    ADD n, Stock.price.offset, Stock.quantity.offset
+    ADD n, Stock.size
+    ADD n, Stock.align
+    ADD n, lines.stride
+    ADD n, lines.align
+    ADD n, lines.units
+    ADD n, j
+endprogram n"#;
+
+fn records(cpu: &str) {
+    run(
+        cpu,
+        include_str!("../examples/bad/inventory.bad"),
+        b"",
+        b"",
+        34,
+    );
+    let mut image = [0u8; 40];
+    image[0] = 3;
+    image[16..22].copy_from_slice(&[0x78, 0x56, 0x34, 0x12, 0xcd, 0xab]);
+    image[24..32].copy_from_slice(&[0x78, 0x56, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+    image[36] = 9;
+    run(cpu, RECORDS, b"", &image, 115);
+    run(
+        cpu,
+        &RECORDS.replace("CALL lookup", "INLINE lookup"),
+        b"",
+        &image,
+        115,
+    );
+}
+
+#[test]
+fn rejects_invalid_layouts_and_accesses() {
+    for src in [
+        "struct T {\n}",
+        "struct T {\nx.8\nx.16\n}",
+        "struct T {\nx.24\n}",
+        "struct T {\nx.8\n}\nstruct T {\ny.8\n}",
+        "data {\nx: Missing\n}",
+        "struct T {\nx.64\n}\ndata {\nx: T[99999999]\n}",
+        "struct T {\nx.64\n}\ndata {\nT: T\n}",
+    ] {
+        assert!(
+            bad::generate(&format!("{src}\nendprogram 0"), "x86_64").is_err(),
+            "{src}"
+        );
+    }
+    for op in [
+        "LOAD.32 x, rows[2].id",
+        "LOAD.32 x, rows[-1].id",
+        "LOAD.16 x, rows[0].id",
+        "LOAD.32 x, rows.id",
+        "LOAD.32 x, rows[0].missing",
+        "STORE.8 frozen[0], 1",
+        "STORE.8 [frozen.addr + i], 1",
+        "MOV x, Row.missing.offset",
+        "LOAD.8 x, [rows.addr + 8]",
+        "LOAD.8 x, [rows.addr + i * 3]",
+        "LOAD.8 x, frozen[missing]",
+        "LOAD.32 x, rows[1].id.extra",
+    ] {
+        let src = format!(
+            "struct Row {{\nid.32\n}}\ndata {{\nrows: Row[2]\nconst frozen.8[1] = [3]\n}}\nMOV i, 0\n{op}\nendprogram 0"
+        );
+        assert!(bad::generate(&src, "x86_64").is_err(), "{op}");
     }
 }

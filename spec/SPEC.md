@@ -6859,7 +6859,8 @@ endprogram cargo
   respect any enforced profile constraints.
 
 **BAD-007 · static data and Linux I/O.** The standalone Linux script
-prefix accepts an optional `import std.io`, then one optional `data {`
+prefix accepts an optional `import std.io`, zero or more struct definitions,
+then one optional `data {`
 block closed by `}` on its own line, before private definitions and entry.
 Names are unique case-sensitive ASCII identifiers within the data block.
 Properties distinguish storage names from script registers.
@@ -6910,6 +6911,53 @@ endprogram 0
   request indicates EOF. Handle short transfers explicitly. Reject known
   oversized counts on direct object addresses. The compiler inserts no
   dynamic bounds check, scan, buffering or retry.
+
+**BAD-007 · natural records and indexed memory.** Declare a record before
+the data block. Put each integer field on its own line. Field names are
+unique within a type. Type and object names share a namespace.
+
+```bad
+struct Stock {
+    aisle.8
+    price.32
+    quantity.16
+}
+data {
+    sample: Stock
+    inventory: Stock[3]
+}
+MOV i, 1
+STORE.32 inventory[i].price, 42
+LOAD.32 price, inventory[1].price
+STORE.32 sample.price, price
+endprogram price
+```
+
+* Align each field to its byte width in declaration order. Round the
+  record size up to the largest field alignment. Here `Stock.align` is 4,
+  `Stock.price.offset` is 4, `Stock.quantity.offset` is 8 and `Stock.size`
+  and `Stock.stride` are 12. Objects start zeroed including padding.
+  `inventory.units` is 3, `inventory.stride` is 12 and `inventory.size` is 36.
+  An explicit object alignment raises base alignment without changing
+  stride. Use `inventory.align` for the resulting minimum alignment.
+* A typed memory location is a field on one record, an indexed element
+  of scalar storage or a field on an indexed record. Indices start at zero.
+  The selected LOAD or STORE width must match the declared field or element.
+  Numeric elements and text code units use their storage stride. The trailing
+  zero in UTF-8Z lies outside the payload index range. Use byte addressing
+  to access it. Record storage accepts no initializer or const qualifier yet.
+* Compute base plus index times stride plus field offset. Reject literal
+  indices outside the element count and writes to named constant storage.
+  A register index uses wrapping 64-bit arithmetic with no implicit check.
+  Use an unsigned comparison against `.units` before accepting external indices.
+* Explicit byte addressing also accepts `[base + index * 4 + 8]`. Base is
+  a register or an object's address. The index can be a register or a
+  nonnegative literal. The optional scale is 1, 2, 4 or 8. The optional
+  final displacement is a nonnegative literal in bytes. Check constant
+  ranges against a named object's full extent. The author remains
+  responsible for dynamic bounds and alignment. The layout here covers
+  ordinary integer storage. Foreign ABI, packed and device layouts require
+  separate contracts.
 
 #### Target blocks
 
