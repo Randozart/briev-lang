@@ -137,6 +137,9 @@ impl Script {
     ) -> Result<(), String> {
         let (word, args) = split_ws(piece);
         if word == "unpin" {
+            if self.resolve_join(args)? {
+                return Ok(());
+            }
             if self.placement.automatic.remove(args) {
                 return Ok(());
             }
@@ -153,6 +156,9 @@ impl Script {
         let name = self.name(name)?;
         if self.numbered == Some(true) {
             return Err("pin a symbolic name, such as pin cargo = R0".into());
+        }
+        if self.resolve_join(&name)? && scoped.is_some() {
+            return Err("resolve the join with an unscoped pin first".into());
         }
         if scoped.is_some() {
             self.placement.scopes.push(Scope {
@@ -179,7 +185,25 @@ impl Script {
         self.bind(scope.name, scope.previous, span)
     }
 
-    fn bind(&mut self, name: String, target: Option<String>, span: Span) -> Result<(), String> {
+    fn resolve_join(&mut self, name: &str) -> Result<bool, String> {
+        if !self.conflicts.contains_key(name) {
+            return Ok(false);
+        }
+        if !self.resolving || self.late.contains(name) {
+            return Err(format!(
+                "move the resolving pin or unpin for {name} to the start of the join"
+            ));
+        }
+        self.conflicts.remove(name);
+        Ok(true)
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        name: String,
+        target: Option<String>,
+        span: Span,
+    ) -> Result<(), String> {
         let Some(reg) = target else {
             self.release(&name, span);
             self.placement.automatic.insert(name);
@@ -258,5 +282,31 @@ impl Script {
             }
         }
         (args, saved)
+    }
+}
+
+impl Placement {
+    pub(super) fn check_edge(&self) -> Result<(), String> {
+        if !self.scopes.is_empty() {
+            return Err("close the scoped pin before a label or jump".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn rule_count(&self) -> usize {
+        self.live.len() + self.automatic.len()
+    }
+
+    pub(super) fn rules(&self) -> BTreeMap<String, String> {
+        let mut rules = self.live.clone();
+        rules.extend(self.automatic.iter().map(|n| (n.clone(), "auto".into())));
+        rules
+    }
+
+    pub(super) fn reset(&mut self, pos: u32) {
+        for name in self.live.keys().cloned().collect::<Vec<_>>() {
+            self.end(&name, pos);
+        }
+        self.automatic.clear();
     }
 }

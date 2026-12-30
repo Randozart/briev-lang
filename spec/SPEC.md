@@ -6560,8 +6560,23 @@ conflicting restoration, unmatched brace or program exit inside a scope.
 Both locations are occupied during a transfer. The allocator may reuse a
 released register for a value whose entire lifetime avoids its reservations.
 
-Private definitions and control-flow joins do not yet accept placement
-statements. The following rules also describe intended extensions.
+**Forward control flow in Linux script entries.** A simple ASCII label
+such as `price:` occupies its own line. Use `beginprogram` for a leading
+label. A branch occupies its own line and names a later label in the same
+entry. `JMP price` has no fallthrough. `JZ x, price` and `JNZ x, price`
+test zero. Binary branches take two integer values and a destination,
+as in `JLE cargo, 20, price`. Compare the full 64-bit values for equality
+(`JEQ`, `JNE`), signed order (`JLT`, `JLE`, `JGT`, `JGE`) or unsigned order
+(`JLO`, `JLS`, `JHI`, `JHS`). Each branch performs its own comparison.
+
+At a forward join a value is defined only if every predecessor defines it.
+Keep a common placement. Resolve a live disagreement with a leading group
+of unscoped pins or releases as specified below. `unpin` here accepts a
+mix of pinned and free arrivals. A complete overwrite may discard a dead
+incoming value. Duplicate, missing and backward labels, unreachable
+instructions after JMP, labels or jumps inside scoped pins, and branches
+in private definitions are rejected in this slice. The rules below also
+describe intended extensions, including loops and scope exits.
 
 A first complete destination write can introduce a symbolic name. A pin may
 reserve a location before initialization. Neither a reservation nor reading

@@ -158,6 +158,9 @@ impl<'a> Functions<'a> {
             return Err("script already ended. Move instructions before endprogram".into());
         }
         let (word, args) = split_ws(text);
+        if !matches!(word, "pin" | "unpin") {
+            script.resolving = false;
+        }
         if text == "}" {
             return script.close_scope(span);
         }
@@ -190,6 +193,7 @@ impl<'a> Functions<'a> {
             }
             return script.place(piece, self.family, self.regs, span);
         }
+        script.resolving = false;
         if !starts_script(piece) && invocation(piece) {
             self.invoke(script, piece, span)?;
             return Ok(());
@@ -263,6 +267,7 @@ impl<'a> Functions<'a> {
             .ok_or("inline expansion too large. Reduce repeated calls")?;
         self.active.push(name.into());
         let outer = std::mem::take(&mut script.defined);
+        let conflicts = std::mem::take(&mut script.conflicts);
         let placement = std::mem::take(&mut script.placement);
         script.numbered = Some(false);
         for (&param, arg) in def.params.iter().zip(args) {
@@ -283,6 +288,7 @@ impl<'a> Functions<'a> {
             .read(result, 64)
             .map_err(|e| format!("RET in {name}: {e}"))?;
         script.defined = outer;
+        script.conflicts = conflicts;
         script.placement = placement;
         self.active.pop();
         Ok(value)

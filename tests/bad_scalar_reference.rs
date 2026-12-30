@@ -464,6 +464,7 @@ fn run_script(target: &str, dir: &std::path::Path, name: &str, source: &str, exp
 fn run_scripts(target: &str) {
     let dir = tempfile::tempdir().unwrap();
     check_pressure(target, dir.path());
+    check_branches(target, dir.path());
     if !target.starts_with("x86_64") {
         run_script(
             target,
@@ -753,4 +754,103 @@ fn extended_bank_holds_call_crossing_values() {
         "{asm}"
     );
     assert!(after.contains("addq $8, %rsp"), "{asm}");
+}
+
+// Compare machine decisions to Rust integer relations, including a sign-bit split.
+fn compare_pair(target: &str, dir: &std::path::Path, x: i64, y: i64) {
+    let (a, b) = (x as u64, y as u64);
+    let decisions = [
+        ("JEQ", x == y),
+        ("JNE", x != y),
+        ("JLT", x < y),
+        ("JLE", x <= y),
+        ("JGT", x > y),
+        ("JGE", x >= y),
+        ("JLO", a < b),
+        ("JLS", a <= b),
+        ("JHI", a > b),
+        ("JHS", a >= b),
+    ];
+    for (op, taken) in decisions {
+        let code = format!(
+            "MOV x,{x}\n{op} x,{y},yes\nMOV result,9\nJMP done\nyes:\nMOV result,17\ndone:\nendprogram result"
+        );
+        run_script(target, dir, "decision", &code, if taken { 17 } else { 9 });
+    }
+}
+
+fn check_branches(target: &str, dir: &std::path::Path) {
+    for (x, y) in [(-1, 1), (2, 2), (7, 3)] {
+        compare_pair(target, dir, x, y);
+    }
+    let cargo = include_str!("../examples/bad/branch-cargo.bad");
+    run_script(target, dir, "cargo", cargo, 126);
+    run_script(
+        target,
+        dir,
+        "small",
+        &cargo.replace("MOV cargo, 40", "MOV cargo, 12"),
+        36,
+    );
+    for pick in [0, 1] {
+        let swap = format!(
+            "MOV a,5\nMOV b,9\nJZ {pick},left\npin a = R2\npin b = R1\nADD b,1\nJMP done\nleft:\npin a = R1\npin b = R2\nADD a,2\ndone:\npin a = R1\npin b = R2\nMUL a,10\nADD a,R2\nendprogram R1"
+        );
+        run_script(target, dir, "swap", &swap, if pick == 0 { 79 } else { 60 });
+        let call = format!(
+            "defn inc(x) {{\nADD x,1\nRET x\n}}\npin x = R1\nMOV x,7\nJNZ {pick},done\nMOV x,CALL inc(x)\ndone:\nendprogram R1"
+        );
+        run_script(target, dir, "path_call", &call, 8 - pick);
+    }
+    run_script(
+        target,
+        dir,
+        "dead",
+        "MOV x,9\nMOV y,4\nJZ y,out\npin y = R1\nout:\npin x = R1\nendprogram x",
+        9,
+    );
+    run_script(
+        target,
+        dir,
+        "numbered",
+        "beginprogram\nstart:\nMOV R1,3\nJNZ R1,out\nADD R1,4\nout:\nendprogram R1",
+        3,
+    );
+}
+
+#[test]
+fn forward_edges_require_defined_values_and_resolved_live_placements() {
+    for (source, reason) in [
+        ("MOV x,1\nJZ x,L\nMOV y,2\nL:\nendprogram y", "undefined"),
+        (
+            "MOV x,1\nJZ x,L\npin x = R2\nL:\nJZ x2,M\nunpin x\nM:",
+            "undefined",
+        ),
+        (
+            "MOV x,1\nJZ x,L\npin x = R2\nL:\nJZ 0,M\nunpin x\nM:",
+            "start of the join",
+        ),
+        ("MOV x,1\nJMP missing", "unknown label"),
+        ("MOV x,1\nx:\nx:", "duplicate label"),
+        ("MOV x,1\nx:\nJMP x", "back edge"),
+        ("MOV x,1\nJMP skip\nADD x,1\nskip:", "unreachable"),
+        ("MOV x,1\nJLE x,L\nL:", "expects"),
+        (
+            "MOV x,1\nJZ x,L\npin x = R2\nL:\nendprogram x",
+            "conflicting placements",
+        ),
+        (
+            "MOV x,1\nJZ x,L\npin x = R2\nL:\nMOV z,2\nunpin x",
+            "start of the join",
+        ),
+        (
+            "MOV x,1\nJZ x,L\npin x = R2\nL:\nJMP M\nM:\nunpin x",
+            "start of the join",
+        ),
+        ("pin x = R1 {\nMOV x,1\nJMP out\n}\nout:", "scoped pin"),
+        ("MOV x,1\nJZ x,L\npin x = R1 {\nL:\n}", "scoped pin"),
+    ] {
+        let error = bad::generate(source, "x86_64").unwrap_err();
+        assert!(error.contains(reason), "{source}: {error}");
+    }
 }

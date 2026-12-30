@@ -196,3 +196,30 @@ x19 on AArch64 or s2 on RV64. While cargo lives there, the compiler can
 use R1 for another value. The brace puts cargo back into R1 with its
 **current** value, 42. Try moving the addition past the brace and compare
 which register the addition writes.
+
+### Follow both paths
+
+A shipment of at most 20 units goes straight to pricing. Larger shipments
+get two extra units first. Predict the result of
+[branch-cargo.bad](../examples/bad/branch-cargo.bad) with 40, then with 12.
+
+```bad
+MOV cargo, 40
+JLE cargo, 20, price
+pin cargo = R5
+ADD cargo, 2
+price:
+unpin cargo
+MUL cargo, 3
+endprogram cargo
+```
+
+Read `JLE` as “jump if less than or equal”. With 40, the comparison is
+false, so the CPU executes the next instruction. Cargo reaches the label
+in R5 with 42 units. With 12, the jump skips both the pin and addition.
+The label marks where the two paths meet. The release lets the compiler
+choose a register on either path. Multiplication gives 126 or 36.
+
+Try removing the release. The compiler now needs a decision about where
+cargo belongs. Replace it with `pin cargo = R1` and return `R1`. Both
+prices should stay the same. Try 20 to check the equality case.

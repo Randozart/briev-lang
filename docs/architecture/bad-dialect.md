@@ -49,7 +49,25 @@ are reserved throughout the body. Narrow operations clear the upper bits.
 The allocator can use the Linux stack under register pressure. The
 symbolic unused-value lint above applies to authored label bodies.
 Imports and embedded bodies retain their existing parser. Use authored
-labels for branches, data or a freestanding machine entry.
+labels in strict assembly for loops, data or a freestanding machine entry.
+
+### Forward branches
+
+[branch-cargo.bad](../../examples/bad/branch-cargo.bad) uses
+`JLE cargo, 20, price`. A taken branch skips the next pin and addition.
+The other path falls through into `price:` with cargo in R5.
+`unpin cargo` at the label reconciles both paths. Use `pin cargo = R1`
+instead to read R1 after the join. Keep each label and jump on its own
+line. A label at the very start needs a preceding `beginprogram`.
+
+The parser visits the forward graph in source order. Each incoming edge
+copies symbolic values into shared temporaries before the jump or label.
+A conditional jump prepares those copies even when it falls through.
+The join retains only names written on every path. Restoring pins from
+temporaries handles cyclic permutations without overwriting an input.
+This conservative strategy can add moves and spills. Branch transfer
+work is bounded. Close scoped pins before any jump or label. See
+[SPEC §20](../../spec/SPEC.md) for the comparison mnemonics and join rules.
 
 ### Placement in the script entry
 
@@ -74,7 +92,7 @@ interval fits. Both ends of a transfer count as occupied. ABI exclusions
 still apply across the entry. Spill scratch registers avoid every pinned
 location, so heavy pressure can still exhaust scratch space. Script entry
 allocation includes R16–R25 on AArch64 and RV64. Ordinary BLD allocation
-keeps its existing R0–R15 window. Helper pins and branch joins remain open.
+keeps its existing R0–R15 window. Helper pins and loop joins remain open.
 
 ### Private integer functions
 

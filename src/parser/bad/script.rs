@@ -3,6 +3,7 @@
 //! Linux process scripts share the ordinary .bad instruction and allocation pipeline.
 //! Only a standalone root may supply an implicit entry. Imports use parse_bad.
 
+mod flow;
 mod functions;
 mod placement;
 use super::{Parser, is_ident, split_ws};
@@ -12,7 +13,7 @@ use crate::errors::Span;
 use functions::Functions;
 use placement::Placement;
 pub(crate) type PinRanges = std::collections::BTreeMap<String, Vec<(u32, u32)>>;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) fn standalone(
     source: &str,
@@ -43,12 +44,18 @@ pub(crate) fn standalone(
     let paired = lines[0].1 == "beginprogram";
     let mut script = Script::default();
     functions.validate()?;
+    let mut flow = flow::Flow::default();
     for &(offset, text, line) in lines.iter().skip(usize::from(paired)) {
         let span = Span::new(offset, offset + text.len(), line, 0);
-        functions
-            .line(&mut script, text, span)
-            .map_err(|e| format!("bad: line {line}: {e}"))?;
+        let mut run = || -> Result<(), String> {
+            if script.status.is_none() && flow.handle(&mut script, text, span)? {
+                return Ok(());
+            }
+            functions.line(&mut script, text, span)
+        };
+        run().map_err(|e| format!("bad: line {line}: {e}"))?;
     }
+    flow.finish()?;
     if paired && script.status.is_none() {
         return Err("unclosed beginprogram: add endprogram on its own line".into());
     }
@@ -74,6 +81,10 @@ struct Script {
     body: Vec<BadBodyItem>,
     defined: HashMap<String, String>,
     placement: Placement,
+    conflicts: BTreeMap<String, BTreeSet<String>>,
+    resolving: bool,
+    late: BTreeSet<String>,
+    numbered_used: BTreeSet<String>,
     next_id: usize,
     numbered: Option<bool>,
     status: Option<(BadOperand, Span)>,
@@ -182,6 +193,7 @@ impl Script {
             if n > 25 || i != n.to_string() {
                 return Err(format!("unknown register `{text}`: use R0 through R25"));
             }
+            self.numbered_used.insert(lower.clone());
             return Ok(lower);
         }
         Ok(text.into())
@@ -204,6 +216,15 @@ impl Script {
                 .cloned()
                 .map(BadOperand::Name)
                 .ok_or_else(|| format!("uninitialized pin on {text}. Write {owner} first"));
+        }
+        if let Some((name, choices)) = self
+            .conflicts
+            .iter()
+            .find(|(n, c)| n.as_str() == text || (lower.starts_with('r') && c.contains(&lower)))
+        {
+            return Err(format!(
+                "conflicting placements for {name}: {choices:?}. Start the join with pin or unpin {name}"
+            ));
         }
         let name = self.name(text)?;
         self.defined
@@ -237,6 +258,8 @@ impl Script {
         span: Span,
     ) -> Result<(), String> {
         let name = self.name(dst)?;
+        self.conflicts.remove(&name);
+        self.late.remove(&name);
         // A fresh result keeps old operands live, including SUB a, b, a.
         let numbered = self.numbered == Some(true);
         let result = match self.placement.live.get(&name) {
@@ -295,7 +318,7 @@ impl Script {
         self.body.push(instr("mov", vec![r0.clone(), status], end));
         // Never allocate a temporary over an explicitly addressed location.
         if self.numbered == Some(true) {
-            reserved_regs.extend(self.defined.into_keys());
+            reserved_regs.extend(self.numbered_used);
             reserved_regs.sort();
         }
         let exit = instr(
