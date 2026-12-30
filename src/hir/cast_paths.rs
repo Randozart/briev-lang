@@ -21,7 +21,7 @@ pub fn resolve_cast_paths(
             resolved += resolve_one(expr, graph, universe, &params);
         };
         if let Some(contract) = &mut callable.contract {
-            resolve_contract(contract, &mut resolve);
+            walk_contract(contract, &mut resolve);
         }
         walk_body_mut(&mut callable.body.statements, &mut resolve);
     }
@@ -32,7 +32,7 @@ pub fn resolve_cast_paths(
 }
 
 /// Contract expressions are emitted code; casts there resolve like body casts.
-fn resolve_contract<F: FnMut(&mut super::expr::HirExpr)>(
+pub(super) fn walk_contract<F: FnMut(&mut super::expr::HirExpr)>(
     contract: &mut HirContract,
     resolve: &mut F,
 ) {

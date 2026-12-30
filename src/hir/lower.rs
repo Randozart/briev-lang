@@ -1825,6 +1825,17 @@ impl StructuralProgram {
         universe: &crate::type_universe::TypeUniverse,
         phase: &'static str,
     ) -> Result<HirProgram, String> {
+        self.checked_with(universe, phase, |program, graph| {
+            super::typing::annotate_types(program, universe, graph);
+        })
+    }
+
+    pub(super) fn checked_with(
+        self,
+        universe: &crate::type_universe::TypeUniverse,
+        phase: &'static str,
+        annotate: impl FnOnce(&mut HirProgram, &crate::casting::graph::CastingGraph),
+    ) -> Result<HirProgram, String> {
         let Self {
             mut program,
             lower_us,
@@ -1849,7 +1860,7 @@ impl StructuralProgram {
         }
         let lower_us = lower_us.unwrap_or_default() + lap();
         let graph = crate::casting::graph::CastingGraph::new();
-        super::typing::annotate_types(&mut program, universe, &graph);
+        annotate(&mut program, &graph);
         let annotate_us = lap();
         super::verify::verify(&program)
             .map_err(|error| format!("HIR verification failed: {error}"))?;

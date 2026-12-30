@@ -1569,26 +1569,16 @@ impl ImportResolver {
         // file of its dialect.
         let tokens = crate::pipeline::lex_for_path(&resolved_str, &parse_source)?;
         let mut parser = crate::parser::Parser::new(tokens, &parse_source);
-        // 2026-07-14: Parse errors in imported files are non-fatal — the
-        // imported file may use syntax (struct literals, etc.) that the
-        // parser supports as AST but not yet as a fully parseable form.
-        // 2026-08-04 (compiler-in-Briev): the error is NOT swallowed — it is
-        // reported as a visible warning so a silently-empty import (which
-        // drops a module's defns, e.g. std/string's `..` slices) is never
-        // hidden again. The import still proceeds with the items that DID
-        // parse (non-fatal, pre-merge behavior).
-        let mut imported_program = match parser.parse_program() {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!(
-                    "warning: import '{}' at '{}' failed to fully parse: {}",
-                    import.path(),
-                    resolved_path.display(),
-                    e
-                );
-                vec![]
-            }
-        };
+        // 2026-12-30: the July parser compatibility fallback (warned
+        // since August) published an empty module after a failed edit.
+        // Only a successful parse can supply declarations to this revision.
+        let mut imported_program = parser.parse_program().map_err(|error| {
+            format!(
+                "Cannot parse import '{}' at '{}'. Correct the imported source and retry.\n{error}",
+                import.path(),
+                resolved_path.display()
+            )
+        })?;
 
         self.run_module_prelude(import.path(), &resolved_str, &mut imported_program)?;
         // 2026-09-27 (interop Wave 2 C1 — the graft pattern, bridge design

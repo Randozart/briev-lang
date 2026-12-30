@@ -1,3 +1,11 @@
+## 2026-12-30 — Malformed imports could silently lose declarations after a warning
+
+A parse failure in a preferred module returned a successful resolution
+with the root alone. Both cold and reused resolvers could do this.
+The [resolver](src/import_resolver.rs) now returns the parser diagnostic
+and import path. The [edit sequence](tests/incremental_hir.rs) checks
+malformed input, repair, removal and fallback selection.
+
 ## 2026-12-30 — Indexed publication, narrow null tests and cache readers
 
 A dynamic load could publish a child pointer while both allocations

@@ -595,3 +595,12 @@ This is structural evidence. Shadowed names can conservatively block a
 fold. The assignment walk alone establishes neither absence of indirect
 writes nor full path coverage, arithmetic range safety or termination.
 See the [integration plan](../plans/2026-12-28-085350-semantic-transparency-wave.md).
+
+### Checked annotation sessions · 30 December 2026
+
+The [checked constructor](../../src/hir/lower.rs) owns frontend rejection,
+structural verification and typed verification on both routes. The optional
+[typing session](incremental-compilation.md#session-boundary--30-december-2026)
+can supply expression types for unchanged callables within that constructor.
+The default CLI still annotates every callable. Cast resolution, ownership
+analysis and proof checking receive no authority from a session hit.

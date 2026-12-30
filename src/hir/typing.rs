@@ -17,6 +17,9 @@ use crate::casting::graph::CastingGraph;
 use crate::type_universe::TypeUniverse;
 use std::collections::HashMap;
 
+mod session;
+pub use session::TypingSession;
+
 type Env = HashMap<String, Type>;
 type Returns = HashMap<String, Vec<Type>>;
 
@@ -97,34 +100,65 @@ pub fn annotate_types(
     universe: &TypeUniverse,
     graph: &CastingGraph,
 ) -> usize {
-    let returns = collect_returns(program);
-    let facts = build_type_facts(program, universe);
-    let base = collect_binding_types(program);
-    // 2026-12-21: cast resolution also visits contracts and program roots.
-    // Type contracts before local bindings enter scope, and keep init locals
-    // isolated until lexical binding IDs replace these environments.
+    let inputs = TypingInputs::new(program, universe);
     for callable in &mut program.callables {
-        let mut env = seeded_env(&base, callable, &facts);
+        inputs.annotate(callable);
+    }
+    inputs.finish(program, graph)
+}
+
+struct TypingInputs<'a> {
+    returns: Returns,
+    facts: TypeFacts<'a>,
+    base: Env,
+}
+
+impl<'a> TypingInputs<'a> {
+    fn new(program: &HirProgram, universe: &'a TypeUniverse) -> Self {
+        Self {
+            returns: collect_returns(program),
+            facts: build_type_facts(program, universe),
+            base: collect_binding_types(program),
+        }
+    }
+
+    fn annotate(&self, callable: &mut super::program::HirCallable) {
+        let Self {
+            returns,
+            facts,
+            base,
+        } = self;
+        // 2026-12-21: cast resolution also visits contracts and program roots.
+        // Type contracts before local bindings enter scope, and keep init locals
+        // isolated until lexical binding IDs replace these environments.
+        let mut env = seeded_env(base, callable, facts);
         if let Some(contract) = &mut callable.contract {
-            annotate_contract(contract, &env, &returns, &facts);
+            annotate_contract(contract, &env, returns, facts);
         }
-        annotate_stmts(&mut callable.body.statements, &mut env, &returns, &facts);
+        annotate_stmts(&mut callable.body.statements, &mut env, returns, facts);
     }
-    for g in &mut program.globals {
-        if let Some(e) = &mut g.expr {
-            annotate_expr(e, &base, &returns, &facts);
+    fn finish(&self, program: &mut HirProgram, graph: &CastingGraph) -> usize {
+        let Self {
+            returns,
+            facts,
+            base,
+        } = self;
+        for g in &mut program.globals {
+            if let Some(e) = &mut g.expr {
+                annotate_expr(e, base, returns, facts);
+            }
         }
-    }
-    for (_, e) in &mut program.const_exprs {
-        annotate_expr(e, &base, &returns, &facts);
-    }
-    for init in &mut program.inits {
-        if let Some(e) = &mut init.value {
-            annotate_expr(e, &base, &returns, &facts);
+        for (_, e) in &mut program.const_exprs {
+            annotate_expr(e, base, returns, facts);
         }
-        annotate_scoped(&mut init.body, &base, &returns, &facts);
+        for init in &mut program.inits {
+            if let Some(e) = &mut init.value {
+                annotate_expr(e, base, returns, facts);
+            }
+            annotate_scoped(&mut init.body, base, returns, facts);
+        }
+        super::cast_paths::resolve_cast_paths(program, graph, facts.universe)
     }
-    super::cast_paths::resolve_cast_paths(program, graph, universe)
 }
 
 fn annotate_contract(

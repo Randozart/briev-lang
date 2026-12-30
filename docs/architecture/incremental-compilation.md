@@ -2,9 +2,43 @@
 
 ## Status
 
-Implemented today, every checked program builds full semantic HIR from the final typed AST revision. Late AST mutations require a fresh value. Native fixture reuse skips only successful native compilation. It never reuses HIR, diagnostics, test verdicts or execution results.
+The CLI builds semantic HIR from the final typed AST on every revision.
+Native fixture reuse skips only successful native compilation. A separate
+[library session](../../src/hir/typing/session.rs) can reuse expression
+type annotations across checked revisions within one immutable type
+universe. It never restores programs, diagnostics, proofs or test verdicts.
 
-Proposed is session-scoped incremental typed HIR with complete dependency evidence. Persisting semantic records requires a separate architecture decision.
+## Session boundary · 30 December 2026
+
+Callers run resolution, frontend transformations and type checking before
+each call to `TypingSession::lower_checked_typed`. This is the same input
+contract as `hir::lower_checked_typed`. Change target, configuration or
+universe by creating a new session. The session borrows the universe and
+requires exclusive access while lowering. It has no disk or shared writer.
+
+Each call builds fresh structural HIR and rejects unresolved frontend nodes.
+Compare the actual inputs read by annotation once per revision. These are
+global and constant binding types, callable results, fields, methods by arity
+and enum tuple payloads. A difference drops all previous annotations.
+Otherwise a callable must match the complete unannotated callable at the
+same position, including IDs, contract, body, spans and parameters. Even
+a shift of node IDs can cause a miss. This deliberately sacrifices some
+reuse after insertions. Every program root is annotated again.
+
+A hit transfers only expression types in the same postorder traversal
+used to capture them. Rust equality treats both signs of floating zero
+as equal, so restoring a saved body could change the current literal.
+The live body always supplies values. Cast paths are computed again
+after annotation. Structural and typed verification run before publishing
+the next revision. Failure inside the session leaves it empty. Failed
+import resolution never calls the session. The next valid input must still
+match its last successful revision to reuse anything.
+
+[Tests](../../tests/incremental_hir.rs) compare independent resolution
+and checked lowering during edits. The [measurement plan](../plans/2026-12-30-064249-incremental-hir-annotations.md)
+separates this stage from end-to-end compiler performance. The wider
+requirements below apply before skipping frontend work, sharing entries
+between processes or enabling automatic reuse.
 
 ## Safe dependency boundaries
 

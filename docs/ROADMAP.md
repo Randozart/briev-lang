@@ -7,12 +7,17 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[F4 checked annotation sessions](plans/2026-12-30-064249-incremental-hir-annotations.md).**
+An opt-in library session reuses expression types for unchanged callables
+within one universe. Structural lowering, cast resolution and verification
+run every time. Malformed imports now stop resolution. Next, measure real
+edit cycles including frontend work before adopting a resident session.
+
 **[H4, H6 and F5 lifetime dependencies](plans/2026-12-30-000232-lifetime-proof-dependencies.md).**
 An unknown indexed read carries possible child origins. A narrowed address
 cannot prove null. Changed lifetime summaries wake their recorded readers.
 The generic cache records resolved import edges and invalidates transitive
-readers. Next, compare typed HIR against cold builds after edits to imported
-bodies and resolutions. Persistent proof reuse remains disabled.
+readers. The session tests now cover imported body edits and resolution changes. Persistent proof reuse remains disabled.
 
 **[H1 and S3 affine regions](plans/2026-12-29-223304-hir-affine-region-joins.md).**
 The region evaluator now walks prepared HIR bodies and lowered guards.
@@ -237,7 +242,7 @@ Keep compiler development latency separate from the time Briev users wait for th
 | F1 | Partial | Profile larger import graphs | Pin compiler revision, graph size, phase counts, memory and cold/warm state |
 | F2 | Open | Cache parsed modules | Source, dialect and parser changes invalidate results |
 | F3 | Open | Reuse resolution | Adding a missing higher-priority candidate changes the resolution |
-| F4 | Open | Reuse typed HIR | Late transformations and changes in resolved dependencies force fresh typing |
+| F4 | Partial | [Callable annotation reuse](architecture/incremental-compilation.md#session-boundary--30-december-2026) in a library session | Qualify real edit cycles, target changes, diagnostics and native output before enabling by default |
 | F5 | Partial | [Callable summaries](architecture/incremental-compilation.md#persistent-proof-boundary--27-december-2026) are reused within one lifetime solve. Disk flags cannot prove claims. | Independently check persisted evidence, reprove changed guarantees and distinguish unchanged interfaces from inlined bodies |
 | F6 | Open | Cache compile-time evaluation | Track permissions, budgets, target, effects, files, missing inputs and provider |
 | F7 | Open | Investigate reusable native units | Proceed only where LLVM or linking dominates. Compare linked output and execution |
