@@ -295,15 +295,41 @@ impl Script {
 }
 
 impl Placement {
-    pub(super) fn check_edge(&self) -> Result<(), String> {
-        if !self.scopes.is_empty() {
-            return Err("close the scoped pin before a label or jump".into());
-        }
+    pub(super) fn skip_close(&mut self) -> Result<(), String> {
+        self.scopes
+            .pop()
+            .ok_or("unmatched } after JMP. Open a scoped pin first")?;
         Ok(())
     }
 
+    // Only the rule changes at an exit. The join snapshots the current
+    // value from the active binding before applying the destination rules.
+    pub(super) fn edge_rules(
+        &self,
+        destination: usize,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut rules = self.rules();
+        for scope in self.scopes.iter().rev() {
+            if scope.line == destination {
+                return Ok(rules);
+            }
+            rules.remove(&scope.name);
+            if let Some(reg) = &scope.previous {
+                rules.insert(scope.name.clone(), reg.clone());
+            } else if scope.automatic {
+                rules.insert(scope.name.clone(), "auto".into());
+            }
+        }
+        if destination != 0 {
+            return Err(format!(
+                "jump enters scoped pin on line {destination}. Jump before its opening pin instead"
+            ));
+        }
+        Ok(rules)
+    }
+
     pub(super) fn rule_count(&self) -> usize {
-        self.live.len() + self.automatic.len()
+        self.live.len() + self.automatic.len() + self.scopes.len()
     }
 
     pub(super) fn rules(&self) -> BTreeMap<String, String> {

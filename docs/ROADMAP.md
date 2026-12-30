@@ -27,7 +27,9 @@ AArch64 and RV64. [CORE-04b/c](plans/2026-12-30-173859-bad-forward-joins.md)
 adds forward label edges, full-width comparisons and explicit placement
 reconciliation. [CORE-04d](plans/2026-12-30-180636-bad-script-loops.md)
 adds script loops, conditional back edges and loop header placement groups.
-Next address scope exits, helper pins and other classes. Integrate the matching AssemBLOCK and Briev-Site revisions together.
+[CORE-04e](plans/2026-12-30-182437-bad-scope-boundaries.md)
+adds scoped exits in entries and local pins in inline and callable helpers.
+Helper control flow, non-leaf machine calls and additional register classes remain open. Integrate the matching AssemBLOCK and Briev-Site revisions together.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

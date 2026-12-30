@@ -66,7 +66,7 @@ A conditional jump prepares those copies even when it falls through.
 The join retains only names written on every path. Restoring pins from
 temporaries handles cyclic permutations without overwriting an input.
 This conservative strategy can add moves and spills. Branch transfer
-work is bounded. Close scoped pins before any jump or label. See
+work is bounded. See
 [SPEC §20](../../spec/SPEC.md) for the comparison mnemonics and join rules.
 
 ### Loops
@@ -109,7 +109,13 @@ interval fits. Both ends of a transfer count as occupied. ABI exclusions
 still apply across the entry. Spill scratch registers avoid every pinned
 location, so heavy pressure can still exhaust scratch space. Script entry
 allocation includes R16–R25 on AArch64 and RV64. Ordinary BLD allocation
-keeps its existing R0–R15 window. Helper pins and jumps across scoped pins remain open.
+keeps its existing R0–R15 window.
+
+A jump inside a scoped pin can stay inside or leave one or more scopes.
+The parser records each label's enclosing opener. A jump to a different
+scope is legal only when that opener is an ancestor or the target is at
+entry level. The compiler snapshots the current values and applies the
+outer rules at the destination. The fallthrough path keeps its own rules.
 
 ### Private integer functions
 
@@ -124,6 +130,16 @@ name table per invocation. It expands ordinary calls and INLINE in place.
 A unit allows 64 active expansions and 65,536 units of expansion work.
 Each expansion costs one plus the parameter count and the total trimmed
 instruction bytes before RET, including validation and emitted leaves.
+
+[helper-cargo.bad](../../examples/bad/helper-cargo.bad) pins a parameter
+inside a private helper. Parameters and locals have their own placement
+rules. An inline invocation saves the caller's initialized pins, captures
+the return value and restores the caller before writing the result.
+A real leaf saves the callee-saved registers pinned by its body and any
+inlined helpers, then restores them in reverse order. For now the allocator
+excludes helper pin locations from automatic use throughout the enclosing
+entry or leaf. This can increase spills. Close helper scopes before RET.
+Labels and jumps remain confined to the entry.
 
 CALL emits a private machine function. Only the script entry can issue it.
 The allocator reserves the argument registers from the target registry

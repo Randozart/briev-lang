@@ -7,6 +7,7 @@ mod flow;
 mod functions;
 mod loops;
 mod placement;
+mod scopes;
 use super::{Parser, is_ident, split_ws};
 use crate::ast::bad::*;
 use crate::backend::bad::registry::BadRegisters;
@@ -62,10 +63,11 @@ fn lower_entry(
     functions: &mut Functions<'_>,
     headers: &mut loops::Headers,
 ) -> Result<Script, String> {
+    let labels = scopes::labels(lines)?;
     let budget = functions.budget;
     for _ in 0..16 {
         functions.budget = budget;
-        let mut flow = flow::Flow::new(headers.clone());
+        let mut flow = flow::Flow::new(headers.clone(), labels.clone());
         let script = lower_pass(lines, functions, &mut flow)?;
         let next = flow.finish()?;
         if next == *headers {
@@ -116,6 +118,7 @@ struct Script {
     resolving: bool,
     loop_header: bool,
     late: BTreeSet<String>,
+    helper_pins: BTreeSet<String>,
     numbered_used: BTreeSet<String>,
     next_id: usize,
     numbered: Option<bool>,
@@ -348,6 +351,7 @@ impl Script {
         let (status, end) = self.status.unwrap_or((BadOperand::Int(0), span));
         let r0 = BadOperand::Name("r0".into());
         self.body.push(instr("mov", vec![r0.clone(), status], end));
+        reserved_regs.extend(self.helper_pins);
         // Never allocate a temporary over an explicitly addressed location.
         if self.numbered == Some(true) {
             reserved_regs.extend(self.numbered_used);

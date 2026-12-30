@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Flow {
+    labels: BTreeMap<String, usize>,
     headers: Headers,
     loops: BTreeMap<String, Join>,
     targets: BTreeMap<String, Join>,
@@ -45,9 +46,10 @@ pub(super) fn arity(op: &str) -> Option<usize> {
 }
 
 impl Flow {
-    pub(super) fn new(headers: Headers) -> Self {
+    pub(super) fn new(headers: Headers, labels: BTreeMap<String, usize>) -> Self {
         Self {
             headers,
+            labels,
             ..Self::default()
         }
     }
@@ -71,6 +73,10 @@ impl Flow {
     ) -> Result<bool, String> {
         if let Some(name) = text.strip_suffix(':') {
             self.enter(s, name, span, following)?;
+            return Ok(true);
+        }
+        if self.jumped && text == "}" {
+            s.placement.skip_close()?;
             return Ok(true);
         }
         if self.jumped {
@@ -109,7 +115,7 @@ impl Flow {
     }
 
     fn back(&mut self, s: &mut Script, name: &str, span: Span) -> Result<(), String> {
-        self.charge(s, name)?;
+        let rules = self.edge_rules(s, name)?;
         let join = self
             .loops
             .get_mut(name)
@@ -119,12 +125,11 @@ impl Flow {
                 "back edge to {name} lacks {missing}. Define it on every incoming path"
             ));
         }
-        join.capture(s, span);
+        join.capture(s, span, rules);
         Ok(())
     }
 
-    fn charge(&mut self, s: &Script, name: &str) -> Result<(), String> {
-        s.placement.check_edge()?;
+    fn edge_rules(&mut self, s: &Script, name: &str) -> Result<BTreeMap<String, String>, String> {
         let prior = self
             .targets
             .get(name)
@@ -136,15 +141,16 @@ impl Flow {
                 "too many branch transfers. Reduce the number of values crossing labels".into(),
             );
         }
-        Ok(())
+        s.placement
+            .edge_rules(self.labels.get(name).copied().unwrap_or(0))
     }
 
     fn capture(&mut self, s: &mut Script, name: &str, span: Span) -> Result<(), String> {
-        self.charge(s, name)?;
+        let rules = self.edge_rules(s, name)?;
         self.targets
             .entry(name.into())
             .or_default()
-            .capture(s, span);
+            .capture(s, span, rules);
         Ok(())
     }
 
@@ -164,7 +170,6 @@ impl Flow {
         if !self.jumped && (self.targets.contains_key(name) || s.loop_header) {
             self.capture(s, name, span)?;
         }
-        s.placement.check_edge()?;
         if self.jumped && !self.targets.contains_key(name) {
             return Err(format!("unreachable label {name}. Add an incoming jump"));
         }
@@ -193,7 +198,7 @@ impl Flow {
 }
 
 impl Join {
-    fn capture(&mut self, s: &mut Script, span: Span) {
+    fn capture(&mut self, s: &mut Script, span: Span, rules: BTreeMap<String, String>) {
         if self.edges == 0 {
             for name in s.defined.keys().cloned().collect::<BTreeSet<_>>() {
                 let home = if s.numbered == Some(true) {
@@ -219,12 +224,11 @@ impl Join {
                 ));
             }
         }
-        self.record_rules(s);
+        self.record_rules(s, rules);
         self.edges += 1;
     }
 
-    fn record_rules(&mut self, s: &Script) {
-        let rules = s.placement.rules();
+    fn record_rules(&mut self, s: &Script, rules: BTreeMap<String, String>) {
         for (name, choices) in &mut self.rules {
             if !rules.contains_key(name) && !s.conflicts.contains_key(name) {
                 choices.insert("free".into());

@@ -466,6 +466,7 @@ fn run_scripts(target: &str) {
     check_pressure(target, dir.path());
     check_branches(target, dir.path());
     check_loops(target, dir.path());
+    check_scope_boundaries(target, dir.path());
     if !target.starts_with("x86_64") {
         run_script(
             target,
@@ -714,7 +715,7 @@ fn pin_rejections_cover_uninitialized_conflicting_and_unavailable_locations() {
         "pin a(R1, typo:rax)",
         "pin R1 = R2",
         "MOV a,6\nunpin a",
-        "defn f(a) {\npin a = R0\nRET a\n}\nMOV b,f(4)",
+        "defn f(a) {\npin a = R0\npin b = R0\nRET a\n}\nMOV b,f(4)",
     ] {
         assert!(bad::generate(source, "x86_64").is_err(), "{source}");
     }
@@ -848,7 +849,10 @@ fn forward_edges_require_defined_values_and_resolved_live_placements() {
             "MOV x,1\nJZ x,L\npin x = R2\nL:\nJMP M\nM:\nunpin x",
             "start of the join",
         ),
-        ("pin x = R1 {\nMOV x,1\nJMP out\n}\nout:", "scoped pin"),
+        (
+            "MOV x,1\npin x = R1 {\nJNZ x,out\n}\npin x = R2 {\nout:\n}",
+            "scoped pin",
+        ),
         ("MOV x,1\nJZ x,L\npin x = R1 {\nL:\n}", "scoped pin"),
     ] {
         let error = bad::generate(source, "x86_64").unwrap_err();
@@ -940,9 +944,76 @@ fn loop_entry_cannot_borrow_definitions_or_hide_placement_conflicts() {
             "MOV n,2\nMOV x,5\ntop:\nADD n,1\npin x = R1\nJNZ n,top\nendprogram x",
             "start of the join",
         ),
-        ("MOV n,2\ntop:\npin n = R1 {\nJNZ n,top\n}", "scoped pin"),
+        (
+            "MOV n,2\npin n = R1 {\ntop:\nSUB n,1\n}\nJNZ n,top",
+            "scoped pin",
+        ),
     ] {
         let err = bad::generate(source, "x86_64").unwrap_err();
         assert!(err.contains(reason), "{source}: {err}");
+    }
+}
+
+fn check_scope_boundaries(target: &str, dir: &std::path::Path) {
+    let source = include_str!("../examples/bad/helper-cargo.bad");
+    run_script(target, dir, "helper_exit", source, 42);
+    run_script(
+        target,
+        dir,
+        "helper_fallthrough",
+        &source.replace("cargo, 14", "cargo, 10"),
+        31,
+    );
+    for mode in ["INLINE", "CALL"] {
+        let code = format!(
+            "defn bump(x) {{\npin x = R0\nADD x,1\nRET R0\n}}\ndefn pair(x) {{\npin x = R0\nMOV y,bump(x)\nADD x,y\nRET x\n}}\npin x = R0\nMOV x,4\nMOV y,{mode} pair(x)\nADD x,y\nMOV x,{mode} pair(x)\nendprogram R0"
+        );
+        run_script(target, dir, "nested_alias", &code, 27);
+    }
+    for (name, code, expected) in [
+        (
+            "outward",
+            "pin x = R1\nMOV x,5\npin x = R2 {\npin x = R3 {\nADD x,8\nJMP out\n}\n}\nout:\nendprogram R1",
+            13,
+        ),
+        (
+            "inner",
+            "pin x = R1\nMOV x,5\npin x = R2 {\npin x = R3 {\nADD x,8\nJNZ x,out\nADD x,20\n}\nout:\nADD x,R2\n}\nendprogram R1",
+            26,
+        ),
+        (
+            "same_scope",
+            "MOV n,4\npin n = R1 {\ntop:\nSUB n,1\nJNZ n,top\nADD n,6\n}\nendprogram n",
+            6,
+        ),
+        (
+            "scope_repeat",
+            "pin n = R1\nMOV n,4\ntop:\npin n = R2 {\nSUB n,1\nJNZ n,top\nADD n,9\n}\nendprogram R1",
+            9,
+        ),
+        (
+            "paired_helper",
+            "beginprogram\nMOV y,twice(21)\nendprogram y\ndefn twice(x) {\npin x = R1 {\nADD x,R1\n}\nRET x\n}",
+            42,
+        ),
+    ] {
+        run_script(target, dir, name, code, expected);
+    }
+}
+
+#[test]
+fn leaf_preserves_explicit_callee_registers() {
+    let src = include_str!("../examples/bad/helper-cargo.bad");
+    for (family, save, restore) in [
+        ("x86_64", "pushq %rbx", "popq %rbx"),
+        ("aarch64", "str x19", "ldr x19"),
+        ("riscv64", "sd s2", "ld s2"),
+    ] {
+        let asm = bad::generate(src, family).unwrap();
+        let leaf = asm.split_once("__bad_fn_weigh:").unwrap().1;
+        let (_, body) = leaf
+            .split_once(save)
+            .expect("save before overwriting a callee register");
+        assert!(body.contains(restore), "{leaf}");
     }
 }

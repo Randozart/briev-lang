@@ -1,10 +1,12 @@
 // ── .bad private script definitions and call boundaries ──────────────
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+use super::scopes::definition_end;
 use super::{
     BadBodyItem, BadLabel, BadOperand, BadProgram, BadTopLevel, Script, Span, instr, is_ident,
     operation, split_ws, starts_script,
 };
+use crate::backend::bad::registry::RegProp;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Line<'a> = (usize, &'a str, usize);
@@ -60,7 +62,7 @@ fn invocation(line: &str) -> bool {
 
 fn entry_after_definitions<'a>(mut lines: &'a [Line<'a>]) -> Option<&'a [Line<'a>]> {
     while lines.first().is_some_and(|l| header(l.1).is_some()) {
-        let end = lines.iter().position(|l| l.1 == "}")?;
+        let end = definition_end(lines)?;
         lines = &lines[end + 1..];
     }
     Some(lines)
@@ -118,9 +120,7 @@ impl<'a> Functions<'a> {
             format!("line {line}: expected defn name(params) {{ after endprogram")
         })?;
         let (name, params) = signature(head)?;
-        let end = lines
-            .iter()
-            .position(|(_, s, _)| *s == "}")
+        let end = definition_end(lines)
             .ok_or_else(|| format!("close defn {name} with }} on its own line"))?;
         let (op, result) = split_ws(lines[end - 1].1);
         if !op.eq_ignore_ascii_case("ret") || result.is_empty() {
@@ -188,9 +188,6 @@ impl<'a> Functions<'a> {
             return Err("empty instruction. Remove the extra separator".into());
         }
         if matches!(word, "pin" | "unpin") {
-            if !self.active.is_empty() {
-                return Err("place pins in the script entry, outside private definitions".into());
-            }
             return script.place(piece, self.family, self.regs, span);
         }
         script.resolving = false;
@@ -244,7 +241,10 @@ impl<'a> Functions<'a> {
         if real {
             return self.call(script, name, args, span);
         }
-        self.expand(script, name, args)
+        let (args, saved) = script.suspend(args, span);
+        let value = self.expand(script, name, args)?;
+        restore(script, saved, span);
+        Ok(value)
     }
 
     fn expand(
@@ -269,6 +269,9 @@ impl<'a> Functions<'a> {
         let outer = std::mem::take(&mut script.defined);
         let conflicts = std::mem::take(&mut script.conflicts);
         let placement = std::mem::take(&mut script.placement);
+        let late = std::mem::take(&mut script.late);
+        let resolving = std::mem::replace(&mut script.resolving, false);
+        let header = std::mem::replace(&mut script.loop_header, false);
         script.numbered = Some(false);
         for (&param, arg) in def.params.iter().zip(args) {
             if script.defined.contains_key(param) {
@@ -287,6 +290,12 @@ impl<'a> Functions<'a> {
         let value = script
             .read(result, 64)
             .map_err(|e| format!("RET in {name}: {e}"))?;
+        // A pinned RET may alias an outer pin. Copy it before the caller
+        // recovers its physical bindings, including in nested expansions.
+        let value = capture_result(script, value, span)?;
+        script.late = late;
+        script.resolving = resolving;
+        script.loop_header = header;
         script.defined = outer;
         script.conflicts = conflicts;
         script.placement = placement;
@@ -332,18 +341,28 @@ impl<'a> Functions<'a> {
             vec![result.clone(), BadOperand::Name("r0".into())],
             span,
         ));
-        for (reg, value) in saved {
-            script
-                .body
-                .push(instr("mov", vec![BadOperand::Name(reg), value], span));
-        }
+        restore(script, saved, span);
         Ok(result)
+    }
+
+    fn preserve_leaf_pins(&self, leaf: &mut Script, span: Span) {
+        let saved: Vec<_> = leaf
+            .helper_pins
+            .iter()
+            .filter(|r| matches!(self.regs.property(r, self.family), Some(RegProp::Callee)))
+            .cloned()
+            .map(BadOperand::Name)
+            .collect();
+        let pushes = saved.iter().map(|r| instr("push", vec![r.clone()], span));
+        leaf.body.splice(..0, pushes);
+        leaf.body
+            .extend(saved.into_iter().rev().map(|r| instr("pop", vec![r], span)));
     }
 
     pub(super) fn finish(mut self, script: Script, span: Span) -> Result<BadProgram, String> {
         let mut program = script.finish(span, self.abi[..self.reserved].to_vec());
         for name in std::mem::take(&mut self.called) {
-            let regs = self.abi[..self.defs[name.as_str()].params.len()].to_vec();
+            let mut regs = self.abi[..self.defs[name.as_str()].params.len()].to_vec();
             let args = regs.iter().cloned().map(BadOperand::Name).collect();
             let mut leaf = Script::default();
             let result = self.expand(&mut leaf, &name, args)?;
@@ -352,6 +371,8 @@ impl<'a> Functions<'a> {
                 vec![BadOperand::Name("r0".into()), result],
                 span,
             ));
+            regs.extend(leaf.helper_pins.iter().cloned());
+            self.preserve_leaf_pins(&mut leaf, span);
             leaf.body.push(instr("ret", vec![], span));
             program.items.push(BadTopLevel::Label(BadLabel {
                 name: format!("__bad_fn_{name}"),
@@ -365,4 +386,30 @@ impl<'a> Functions<'a> {
         }
         Ok(program)
     }
+}
+
+fn restore(script: &mut Script, saved: BTreeMap<String, BadOperand>, span: Span) {
+    for (reg, value) in saved {
+        script
+            .body
+            .push(instr("mov", vec![BadOperand::Name(reg), value], span));
+    }
+}
+
+fn capture_result(
+    script: &mut Script,
+    value: BadOperand,
+    span: Span,
+) -> Result<BadOperand, String> {
+    let pins = script.placement.finish()?;
+    let physical = matches!(&value,BadOperand::Name(r) if pins.contains_key(r));
+    script.helper_pins.extend(pins.into_keys());
+    if !physical {
+        return Ok(value);
+    }
+    let result = BadOperand::Name(script.fresh());
+    script
+        .body
+        .push(instr("mov", vec![result.clone(), value], span));
+    Ok(result)
 }

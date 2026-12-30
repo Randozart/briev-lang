@@ -6417,8 +6417,8 @@ x86_64, aarch64 or riscv64 keys and a colon. Validate every width and key,
 including inactive arms. The selection applies to this operation alone.
 
 Strict label-based assembly and definitions use the Target blocks grammar
-below. Script control flow, replacement blocks in scalar scripts, extensions
-and scoped pins remain staged. See BAD-003 for script entry placement.
+below. Replacement blocks in scalar scripts and extensions remain staged.
+See BAD-003 for script control flow and placement, and BAD-006 for helper pins.
 
 **BAD-001.** Compare executions for the same selected target, ABI, entry
 state, runtime assumptions and permitted inputs. Compare the selected source
@@ -6574,8 +6574,15 @@ Keep a common placement. Resolve a live disagreement with a leading group
 of unscoped pins or releases as specified below. `unpin` here accepts a
 mix of pinned and free arrivals. A complete overwrite may discard a dead
 incoming value. Duplicate or missing labels, unreachable instructions
-after JMP, labels or jumps inside scoped pins, and branches in private
-definitions are rejected in this slice.
+after JMP and branches in private definitions are rejected in this slice.
+
+Put a scoped pin opener on its own line. A jump may target a label in
+the same scope or any enclosing scope. Apply each exited scope's saved
+rule from innermost to outermost with the value at the jump. A conditional
+jump leaves the fallthrough placement intact. Reject jumps into a nested
+or sibling scope, even when both scopes pin the same name to the same
+register. A closing brace after an unconditional jump closes the lexical
+scope without adding another control-flow edge.
 
 A jump to an earlier label repeats from that label. The loop header
 must accept the first arrival and every returning edge. A leading
@@ -6585,8 +6592,7 @@ destinations while preserving both inputs. A conditional back edge
 transfers updated values only when taken. The fallthrough path retains
 the values and placements at the test. The compiler bounds placement
 analysis to 16 passes and diagnoses nonconvergence. This limit does
-not restrict the number of runtime iterations. The scope exit rules
-below also describe intended extensions.
+not restrict the number of runtime iterations.
 
 A first complete destination write can introduce a symbolic name. A pin may
 reserve a location before initialization. Neither a reservation nor reading
@@ -6741,6 +6747,14 @@ endprogram cargo
   locals. There is no implicit access to the caller's names. Check all
   definitions, even unused ones. Reject duplicate parameters, undefined
   reads, missing returns, wrong arity and recursion.
+* A private integer definition may pin its own symbolic inputs and
+  locals, including nested scoped pins. Close every scope before RET.
+  A pin without braces belongs to this invocation. Read arguments before
+  entering the helper and capture its result before restoring caller
+  bindings. Only then write the destination. A real leaf preserves
+  explicitly pinned callee-saved registers, including those used by its
+  inline helpers. These rules also apply when caller and helper use the
+  same physical register or the result overwrites an input.
 * A call can supply a MOV source or an endprogram result. A standalone
   invocation discards the result. Arguments and RET operands are literals
   or defined names. Use a temporary for nested expressions. Script calls

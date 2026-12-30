@@ -253,3 +253,39 @@ allowed at a loop header. The last visit has remaining 0 and total 10.
 
 Try starting at 0. The test skips every addition. Move the test below
 the addition and consider which operations would now execute once.
+
+### Borrow a register inside a helper
+
+Predict what reaches R1 in [helper-cargo.bad](../examples/bad/helper-cargo.bad).
+The helper doubles a copy of the input. The caller adds that weight to
+the original cargo. Follow the jump carefully. It skips a closing brace.
+
+```bad
+defn weigh(units) {
+    pin units = R1
+    pin units(R3, aarch64:x19, riscv64:s2) {
+        MUL units, 2
+    }
+    RET units
+}
+pin cargo = R1
+MOV cargo, 14
+pin cargo = R2 {
+    MOV weight, CALL weigh(cargo)
+    ADD cargo, weight
+    JGE cargo, 40, ready
+    ADD cargo, 1
+}
+ready:
+endprogram R1
+```
+
+The caller moves 14 from R1 to R2. Inside weigh, units starts at 14 and
+doubles to 28. The helper uses R3 on x86-64, x19 on AArch64 or s2 on
+RV64 for the multiplication. Its closing brace returns 28 to its own R1.
+The caller still has 14 in R2. Adding 28 gives 42, so JGE jumps to
+ready. Leaving the scope puts the updated 42 back into the caller's R1.
+
+Change 14 to 10. The sum is now 30, so the CPU executes the extra ADD
+and reaches the closing brace with 31. Replace CALL with INLINE and
+compare both results again.
