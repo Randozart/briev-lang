@@ -18,8 +18,12 @@ The cache boundary is unchanged. Swapping two of 32 equal-sized
 imports reused 480 of 512 callable annotations. Adding one function at
 either end invalidated all annotations. Even full hits were slower
 than fresh checked lowering on this small-body graph. Keep replay opt-in.
-Next profile entry creation, comparison and type transfer across body
-sizes before investing in narrower invalidation keys.
+The [HIR replay profile](plans/2026-12-30-165137-hir-replay-cost.md)
+measures comparison, transfer and invalidation across body sizes.
+On shared changes, equal raw callables now reuse storage while every
+annotation is recomputed. Next measure the cost of copying global
+bindings into each callable environment on both fresh and session paths.
+Preserve shadowing, unknown bindings and member scope.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level

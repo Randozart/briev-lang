@@ -48,15 +48,13 @@ impl<'a> TypingSession<'a> {
         let checked =
             StructuralProgram::new(items).checked_with(universe, "session", |program, graph| {
                 let inputs = TypingInputs::new(program, universe);
-                if !previous
+                let same_context = previous
                     .as_ref()
-                    .is_some_and(|old| same_inputs(old, &inputs))
-                {
-                    entries.clear();
-                }
+                    .is_some_and(|old| same_inputs(old, &inputs));
                 entries.truncate(program.callables.len());
                 for (index, callable) in program.callables.iter_mut().enumerate() {
-                    reused += usize::from(update(&mut entries, index, callable, &inputs));
+                    reused +=
+                        usize::from(update(&mut entries, index, callable, &inputs, same_context));
                 }
                 inputs.finish(program, graph);
                 next = Some(inputs);
@@ -102,8 +100,19 @@ fn update(
     index: usize,
     callable: &mut HirCallable,
     inputs: &TypingInputs<'_>,
+    same_context: bool,
 ) -> bool {
-    if let Some(entry) = entries.get(index).filter(|entry| entry.raw == *callable) {
+    if let Some(entry) = entries
+        .get_mut(index)
+        .filter(|entry| entry.raw == *callable)
+    {
+        // 2026-12-30: a shared input change invalidates every annotation,
+        // but the equal raw key and its buffer still fit this callable.
+        // Rebuild the entry instead if the raw key ever includes typing facts.
+        if !same_context {
+            capture(callable, inputs, &mut entry.types);
+            return false;
+        }
         // Equality may identify +0.0 and -0.0. Only transfer annotations
         // onto the live syntax. Cast paths are recomputed by finish.
         let mut types = entry.types.iter();
@@ -114,9 +123,8 @@ fn update(
         return true;
     }
     let raw = callable.clone();
-    inputs.annotate(callable);
     let mut types = Vec::new();
-    visit_types(callable, |ty| types.push(ty.clone()));
+    capture(callable, inputs, &mut types);
     let entry = Entry { raw, types };
     if let Some(slot) = entries.get_mut(index) {
         *slot = entry;
@@ -124,6 +132,12 @@ fn update(
         entries.push(entry);
     }
     false
+}
+
+fn capture(callable: &mut HirCallable, inputs: &TypingInputs<'_>, types: &mut Vec<Option<Type>>) {
+    inputs.annotate(callable);
+    types.clear();
+    visit_types(callable, |ty| types.push(ty.clone()));
 }
 
 fn visit_types(callable: &mut HirCallable, mut visit: impl FnMut(&mut Option<Type>)) {

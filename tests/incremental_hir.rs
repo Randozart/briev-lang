@@ -23,6 +23,20 @@ fn compare(session: &mut TypingSession<'_>, items: &[TopLevel], hits: usize) -> 
 }
 
 #[test]
+fn changed_result_refreshes_the_unchanged_caller_before_replay() {
+    let universe = TypeUniverse::new();
+    let mut session = TypingSession::new(&universe);
+    for (result, literal) in [("Int", "1"), ("Float", "2.0"), ("Int", "3")] {
+        let items = parse(&format!(
+            "defn read() -> Float {{ term value() as Float; }};
+             defn value() -> {result} {{ term {literal}; }};"
+        ));
+        compare(&mut session, &items, 0);
+        compare(&mut session, &items, 2);
+    }
+}
+
+#[test]
 fn shared_type_edits_retype_an_unchanged_reader() {
     let universe = TypeUniverse::new();
     let mut session = TypingSession::new(&universe);

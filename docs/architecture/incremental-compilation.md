@@ -84,8 +84,15 @@ requires exclusive access while lowering. It has no disk or shared writer.
 Each call builds fresh structural HIR and rejects unresolved frontend nodes.
 Compare the actual inputs read by annotation once per revision. These are
 global and constant binding types, callable results, fields, methods by arity
-and enum tuple payloads. A difference drops all previous annotations.
-Otherwise a callable must match the complete unannotated callable at the
+and enum tuple payloads. A difference invalidates all previous annotations.
+The [replay cost experiment](../plans/2026-12-30-165137-hir-replay-cost.md)
+separates annotation validity from storage reuse. If the raw callable
+still matches at its position, retype the fresh body and refill the saved
+type vector in place. This counts as a miss. A changed callable replaces
+its whole entry, and removed entries are dropped. A failed check still
+publishes nothing.
+
+For a replay hit, all shared inputs must agree and a callable must match the complete unannotated callable at the
 same position, including IDs, contract, body, spans and parameters. Even
 a shift of node IDs can cause a miss. This deliberately sacrifices some
 reuse after insertions. Every program root is annotated again.
