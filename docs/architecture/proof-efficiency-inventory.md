@@ -1728,3 +1728,27 @@ The checker folds a private copy of the goal and each current fact before
 adding inline call postconditions. A new request reads the current bindings
 and path facts again. No proof verdict is cached. The existing call-site
 contract gate and guard consumers retain their original obligations.
+
+## Global bindings in the checker · 30 December 2026
+
+[State initialization](../plans/2026-12-30-223030-checker-seeds.md)
+classifies state, hardware inputs and runtime invariants once per checked
+revision. Each body starts with private copies of the global bindings,
+mutable locations and read-only names. A member can read an input pin or
+an initialized global under the same rules as a top-level body. The
+initializer's temporary write permission, parameters and locals stay
+within their own context. A new revision rebuilds the classification.
+
+Top-level declarations request a context only in arms that check a body
+or expression. An export recurses under the inner declaration's policy.
+This leaves the checked-call recorder shared at revision scope and
+preserves the separate elaboration path. No inference or proof result
+is memoized.
+
+The ordinary checker and elaborator initialize borrowed declaration
+tables directly. A standalone context still starts with empty tables.
+When both contract expressions are literal Booleans, neither can refer
+to parameters or the result. The checker and elaborator omit that
+temporary scope. They leave the expressions intact for declaration
+validation, path assumptions and proof. Either nonliteral condition
+retains the full scope, including implicit size parameters.

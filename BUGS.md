@@ -1,3 +1,12 @@
+## 2026-12-30 — Member bodies missed global read-only bindings
+
+At 70cb42c9d the checker accepted a member transaction writing an
+addressed trigger and rejected a legal read of a global `init`. Member
+contexts built a second state map without the input-pin and initializer
+rules. [The checker](src/typechecker/mod.rs) now installs the same
+classification in both contexts. The [regression cases](docs/plans/2026-12-30-223030-checker-seeds.md)
+exercise legal reads and rejected writes. This is checker evidence only.
+
 ## 2026-12-30 — Derived addresses lost lifetime evidence
 
 Publishing `(p as Int) + 1` before freeing `p` still emitted plain

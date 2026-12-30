@@ -25,7 +25,7 @@ use crate::type_universe::{
     TypeUniverse, get_operator_intrinsic, protocol_binding, rune_to_op_name,
 };
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Type-check context: variable bindings and type universe.
 thread_local! {
@@ -232,43 +232,75 @@ pub struct TypecheckContext<'a> {
 }
 
 impl<'a> TypecheckContext<'a> {
+    fn bind_mutable_parameters(&mut self, params: &[(String, Type)]) {
+        for (name, ty) in params {
+            self.state_keys.insert(name.clone());
+            self.bindings.insert(name.clone(), ty.clone());
+        }
+    }
+
     fn has_function(&self, name: &str) -> bool {
         self.defined_fns.contains(name)
             || self.program_fns.is_some_and(|names| names.contains(name))
     }
 
     pub fn new(universe: &'a TypeUniverse) -> Self {
+        Self::from_environment(universe, None)
+    }
+
+    /// 2026-12-30: construct the requested tables directly. Avoid building
+    /// empty owned maps just to replace them with borrowed declarations.
+    /// Keep standalone contexts independent of the program environment.
+    fn from_environment(universe: &'a TypeUniverse, env: Option<&CheckEnv<'a>>) -> Self {
+        fn table<'a, T: Clone + Default>(
+            env: Option<&CheckEnv<'a>>,
+            select: impl FnOnce(&CheckEnv<'a>) -> &'a T,
+        ) -> Cow<'a, T> {
+            env.map(|e| Cow::Borrowed(select(e))).unwrap_or_default()
+        }
+
+        let GlobalBindings {
+            bindings,
+            state_keys,
+            init_names,
+        } = env.map(|e| e.globals.clone()).unwrap_or_default();
         TypecheckContext {
             checked_calls: None,
-            bindings: HashMap::new(),
-            state_keys: std::collections::HashSet::new(),
-            init_names: std::collections::HashSet::new(),
+            bindings,
+            state_keys,
+            init_names,
             defined_fns: std::collections::HashSet::new(),
-            program_fns: None,
+            program_fns: env.map(|e| e.defined_fns),
             guard_bindings: Default::default(),
             consumed_locals: std::collections::HashSet::new(),
             current_owner: None,
-            coll_types: std::collections::HashSet::new(),
+            // 2026-08-15 (coll plan): coll types accept `[]` and have a scaffolded
+            // op surface.
+            coll_types: env.map(|e| e.all_coll_types.clone()).unwrap_or_default(),
             foreach_depth: 0,
             universe,
             casting_graph: crate::casting::graph::CastingGraph::new(),
-            parse_ops: Cow::default(),
-            type_parents: Cow::default(),
-            fn_return_types: Cow::default(),
-            fn_type_params: Cow::default(),
-            fn_type_param_bounds: Cow::default(),
+            // 2026-07-27: Inject pre-collected parse bindings and type parents.
+            parse_ops: table(env, |e| e.parse_ops),
+            type_parents: table(env, |e| e.all_type_parents),
+            // 2026-07-25: Inject function return types for call inference.
+            fn_return_types: table(env, |e| e.fn_return_types),
+            fn_type_params: table(env, |e| e.fn_type_params),
+            fn_type_param_bounds: table(env, |e| e.fn_type_param_bounds),
             active_type_param_bounds: HashMap::new(),
             expected_call_type: None,
-            optional_frgns: Cow::default(),
-            regular_ops: Cow::default(),
-            regular_bindings: Cow::default(),
-            type_slots: Cow::default(),
-            type_pins: Cow::default(),
-            type_members: Cow::default(),
-            type_params: Cow::default(),
-            fn_param_types: Cow::default(),
-            fn_contracts: Default::default(),
-            constant_defs: Cow::default(),
+            optional_frgns: table(env, |e| e.optional_frgns),
+            // 2026-07-31: Inject regular operator declarations for cross-type overloads.
+            regular_ops: table(env, |e| e.all_regular_ops),
+            regular_bindings: table(env, |e| e.all_regular_bindings),
+            // 2026-07-31: Inject struct/obj slots and members for field/method access.
+            type_slots: table(env, |e| e.all_type_slots),
+            type_pins: table(env, |e| e.all_type_pins),
+            type_members: table(env, |e| e.all_type_members),
+            type_params: table(env, |e| e.all_type_params),
+            fn_param_types: table(env, |e| e.fn_param_types),
+            fn_contracts: table(env, |e| e.fn_contracts),
+            constant_defs: table(env, |e| e.constant_defs),
             known_facts: Vec::new(),
             current_fn_name: None,
             guard_ordinal: 0,
@@ -276,18 +308,21 @@ impl<'a> TypecheckContext<'a> {
             local_shadows: std::collections::HashSet::new(),
             in_defn: false,
             current_output_type: None,
-            type_protocols: Cow::default(),
-            type_max_bits: Cow::default(),
-            variant_cross_ops: Cow::default(),
-            trait_assertions: Cow::default(),
-            trait_defs: Cow::default(),
-            cell_ports: Cow::default(),
-            variant_defs: Cow::default(),
-            ambiguous_variants: Cow::default(),
-            trigger_pins: Cow::default(),
-            component_pins: Cow::default(),
-            surface_electronics: false,
-            devices: Cow::default(),
+            type_protocols: table(env, |e| e.all_type_protocols),
+            // 2026-09-02: width metadata for the float-literal admission gate.
+            type_max_bits: table(env, |e| e.all_type_max_bits),
+            variant_cross_ops: table(env, |e| e.all_cross_ops),
+            // 2026-08-22 (Phase 5): trait assertions power dyn coercions.
+            trait_assertions: table(env, |e| e.all_trait_assertions),
+            trait_defs: table(env, |e| e.all_trait_defs),
+            // 2026-08-22 (Phase 7a): sealing surface + resolvable cell outputs.
+            cell_ports: table(env, |e| e.all_cell_ports),
+            variant_defs: table(env, |e| e.all_variant_defs),
+            ambiguous_variants: table(env, |e| e.ambiguous_bare_variants),
+            trigger_pins: table(env, |e| e.trigger_pins),
+            component_pins: table(env, |e| e.all_component_pins),
+            surface_electronics: env.is_some_and(|e| e.surface_electronics),
+            devices: table(env, |e| e.all_devices),
         }
     }
 
@@ -3694,9 +3729,14 @@ fn float_storage_bits(ctx: &TypecheckContext, ty: &Type) -> Option<u64> {
 fn check_contract_expressions(
     contract: &Contract,
     type_params: &[crate::ast::TypeParam],
-    param_types: &[Type],
+    parameters: &[(String, Type)],
     ctx: &mut TypecheckContext,
 ) -> Result<(), TypeError> {
+    // 2026-12-30: Boolean literals name no bindings. Only skip the
+    // expression scope. Validation and proof still see both conditions.
+    if literal_conditions(contract) {
+        return Ok(());
+    }
     let mut saved: Vec<(String, Option<Type>)> = Vec::new();
     // A declared output type gives `term`/`result` their real shape, so a
     // comparison against a wrong type is caught. BARE `term` on a tuple-typed
@@ -3717,7 +3757,7 @@ fn check_contract_expressions(
             ));
         }
     }
-    for name in generic_contract_names(type_params, param_types) {
+    for name in generic_contract_names(type_params, parameters) {
         if ctx.bindings.contains_key(&name) {
             continue;
         }
@@ -3746,13 +3786,18 @@ fn check_contract_expressions(
 /// the parameter types' dimensions, never matched by name.
 fn generic_contract_names(
     type_params: &[crate::ast::TypeParam],
-    param_types: &[Type],
+    parameters: &[(String, Type)],
 ) -> Vec<String> {
     let mut names: Vec<String> = type_params.iter().map(|p| p.name.clone()).collect();
-    for ty in param_types {
+    for (_, ty) in parameters {
         collect_generic_names(ty, &mut names);
     }
     names
+}
+
+fn literal_conditions(contract: &Contract) -> bool {
+    matches!(contract.pre_condition, Expr::Bool(_))
+        && matches!(contract.post_condition, Expr::Bool(_))
 }
 
 /// 2026-12-19 (#317): collect the identifiers of an arithmetic dimension
@@ -3865,21 +3910,7 @@ fn elaborate_ops(
                 ctx.local_shadows.clear();
                 elaborate_stmts(&mut d.body, &mut ctx, &mut errors);
                 ctx.in_defn = false;
-                elaborate_expr(&mut d.contract.pre_condition, &mut ctx, &mut errors);
-                // 2026-08-14 (`term` canonical result placeholder): bind
-                // `term` to the declared output type while elaborating the
-                // POST-condition — `[term == true]`, `[term.Count#() == n]`
-                // typecheck with the real return type, not the Int fallback.
-                let term_ty = d.output_type.as_ref().map(output_type_to_type);
-                let saved = ctx
-                    .bindings
-                    .insert("term".to_string(), term_ty.unwrap_or(Type::void()));
-                elaborate_expr(&mut d.contract.post_condition, &mut ctx, &mut errors);
-                if let Some(prev) = saved {
-                    ctx.bindings.insert("term".to_string(), prev);
-                } else {
-                    ctx.bindings.remove("term");
-                }
+                elaborate_contract(&mut d.contract, &mut ctx, &mut errors);
             }
             TopLevel::Transaction(t) => {
                 ctx.current_output_type = t.output_type.as_ref().map(output_type_to_type);
@@ -3895,17 +3926,7 @@ fn elaborate_ops(
                 ctx.local_shadows.clear();
                 elaborate_stmts(&mut t.body, &mut ctx, &mut errors);
                 ctx.known_facts.truncate(fact_base);
-                elaborate_expr(&mut t.contract.pre_condition, &mut ctx, &mut errors);
-                let term_ty = t.output_type.as_ref().map(output_type_to_type);
-                let saved = ctx
-                    .bindings
-                    .insert("term".to_string(), term_ty.unwrap_or(Type::void()));
-                elaborate_expr(&mut t.contract.post_condition, &mut ctx, &mut errors);
-                if let Some(prev) = saved {
-                    ctx.bindings.insert("term".to_string(), prev);
-                } else {
-                    ctx.bindings.remove("term");
-                }
+                elaborate_contract(&mut t.contract, &mut ctx, &mut errors);
             }
             TopLevel::Statement(stmt) => elaborate_stmt(stmt, &mut ctx, &mut errors),
             TopLevel::Constant(c) => elaborate_expr(&mut c.expr, &mut ctx, &mut errors),
@@ -3922,6 +3943,27 @@ fn elaborate_ops(
         }
     }
     errors
+}
+
+fn elaborate_contract(
+    contract: &mut Contract,
+    ctx: &mut TypecheckContext,
+    errors: &mut Vec<TypeError>,
+) {
+    if literal_conditions(contract) {
+        return;
+    }
+    elaborate_expr(&mut contract.pre_condition, ctx, errors);
+    // 2026-08-14: bind the declared output during postcondition
+    // elaboration so term.Count#() resolves against the actual result.
+    let term_ty = ctx.current_output_type.clone().unwrap_or(Type::void());
+    let saved = ctx.bindings.insert("term".to_string(), term_ty);
+    elaborate_expr(&mut contract.post_condition, ctx, errors);
+    if let Some(prev) = saved {
+        ctx.bindings.insert("term".to_string(), prev);
+    } else {
+        ctx.bindings.remove("term");
+    }
 }
 
 fn elaborate_stmts(
@@ -8609,10 +8651,10 @@ fn check_revision(
     }
 
     let checked_calls = std::cell::RefCell::default();
+    let globals = GlobalBindings::new(state_bindings, init_bindings, &trigger_pins);
     let env = CheckEnv {
         checked_calls: &checked_calls,
-        state_bindings: &state_bindings,
-        init_bindings: &init_bindings,
+        globals: &globals,
         fn_return_types: &fn_return_types,
         optional_frgns: &optional_frgns,
         fn_param_types: &fn_param_types,
@@ -8681,10 +8723,8 @@ fn check_revision(
         mctx.type_max_bits = Cow::Borrowed(&all_type_max_bits);
         mctx.fn_return_types = Cow::Borrowed(&fn_return_types);
         mctx.optional_frgns = Cow::Borrowed(&optional_frgns);
-        for (name, ty) in &state_bindings {
-            mctx.bindings.insert(name.clone(), ty.clone());
-            mctx.state_keys.insert(name.clone());
-        }
+        globals.install(&mut mctx);
+        mctx.trigger_pins = Cow::Borrowed(&trigger_pins);
         mctx.bindings.insert("self".into(), self_ty.clone());
         // 2026-08-22 (Phase 7a, SPEC §9.5): PORTS bind as members'
         // own names — `damage.Ready` / `died <- v` resolve through
@@ -9414,15 +9454,58 @@ fn cross_op_fn_name(impl_args: &Option<PropertyValue>) -> Option<String> {
     }
 }
 
+/// 2026-12-30: classify globals once per checked revision. Both members
+/// and top-level bodies need the same read-only rules. Keep independent
+/// copies until local scopes can overlay immutable resolved bindings.
+#[derive(Clone, Default)]
+struct GlobalBindings {
+    bindings: HashMap<String, Type>,
+    state_keys: HashSet<String>,
+    init_names: HashSet<String>,
+}
+
+impl GlobalBindings {
+    fn new(
+        mut bindings: HashMap<String, Type>,
+        init: HashMap<String, Type>,
+        pins: &HashSet<String>,
+    ) -> Self {
+        // 2026-08-27 (Slice B): trigger names are read-only MMIO inputs.
+        // 2026-08-09 (init kind, Phase 2): init names are readable everywhere
+        // but only writable during seeding. Keep both out of state_keys
+        // so taking their address yields Ptr<const T>.
+        let init_names: HashSet<_> = pins.iter().chain(init.keys()).cloned().collect();
+        let state_keys = bindings
+            .keys()
+            .filter(|n| !init_names.contains(*n))
+            .cloned()
+            .collect();
+        bindings.extend(init);
+        Self {
+            bindings,
+            state_keys,
+            init_names,
+        }
+    }
+
+    fn install(&self, ctx: &mut TypecheckContext<'_>) {
+        // 2026-07-14: transactions and definitions start with global state.
+        let Self {
+            bindings,
+            state_keys,
+            init_names,
+        } = self.clone();
+        ctx.bindings = bindings;
+        ctx.state_keys = state_keys;
+        ctx.init_names = init_names;
+    }
+}
+
 /// 2026-08-06 (Phase 5): the pre-collected typecheck maps, bundled so
 /// `check_top_level` and `elaborate_ops` share one signature (Praetor rule 4).
 struct CheckEnv<'a> {
     checked_calls: &'a std::cell::RefCell<crate::hir::ids::CheckedCalls>,
-    state_bindings: &'a HashMap<String, Type>,
-    /// 2026-08-09 (init kind, Phase 2): runtime-seeded invariant names → type.
-    /// Reads resolve through ctx.bindings; writes are rejected by the
-    /// `init_names` reassign check (the seeding is the one write).
-    init_bindings: &'a HashMap<String, Type>,
+    globals: &'a GlobalBindings,
     fn_return_types: &'a HashMap<String, Type>,
     optional_frgns: &'a std::collections::HashSet<String>,
     fn_param_types: &'a HashMap<String, Vec<Type>>,
@@ -9485,65 +9568,7 @@ fn make_typecheck_context<'a>(
     env: &CheckEnv<'a>,
     universe: &'a TypeUniverse,
 ) -> TypecheckContext<'a> {
-    let mut ctx = TypecheckContext::new(universe);
-    // 2026-07-27: Inject pre-collected parse bindings and type parents.
-    ctx.parse_ops = Cow::Borrowed(env.parse_ops);
-    ctx.type_parents = Cow::Borrowed(env.all_type_parents);
-    // 2026-07-31: Inject regular operator declarations for cross-type overloads.
-    ctx.regular_ops = Cow::Borrowed(env.all_regular_ops);
-    ctx.regular_bindings = Cow::Borrowed(env.all_regular_bindings);
-    // 2026-07-31: Inject struct/obj slots and members for field/method access.
-    ctx.type_slots = Cow::Borrowed(env.all_type_slots);
-    ctx.type_pins = Cow::Borrowed(env.all_type_pins);
-    ctx.component_pins = Cow::Borrowed(env.all_component_pins);
-    ctx.devices = Cow::Borrowed(env.all_devices);
-    ctx.surface_electronics = env.surface_electronics;
-    ctx.type_members = Cow::Borrowed(env.all_type_members);
-    ctx.type_params = Cow::Borrowed(env.all_type_params);
-    ctx.fn_param_types = Cow::Borrowed(env.fn_param_types);
-    ctx.fn_type_params = Cow::Borrowed(env.fn_type_params);
-    ctx.fn_type_param_bounds = Cow::Borrowed(env.fn_type_param_bounds);
-    ctx.constant_defs = Cow::Borrowed(env.constant_defs);
-    ctx.type_protocols = Cow::Borrowed(env.all_type_protocols);
-    // 2026-09-02: width metadata for the float-literal admission gate.
-    ctx.type_max_bits = Cow::Borrowed(env.all_type_max_bits);
-    // 2026-08-22 (Phase 5): trait assertions power dyn coercions.
-    ctx.trait_assertions = Cow::Borrowed(env.all_trait_assertions);
-    ctx.trait_defs = Cow::Borrowed(env.all_trait_defs);
-    ctx.variant_defs = Cow::Borrowed(env.all_variant_defs);
-    ctx.ambiguous_variants = Cow::Borrowed(env.ambiguous_bare_variants);
-    ctx.trigger_pins = Cow::Borrowed(env.trigger_pins);
-    // 2026-08-22 (Phase 7a): sealing surface + resolvable cell outputs.
-    ctx.cell_ports = Cow::Borrowed(env.all_cell_ports);
-    ctx.variant_cross_ops = Cow::Borrowed(env.all_cross_ops);
-    // 2026-08-15 (coll plan): coll types accept `[]` and have a scaffolded
-    // op surface.
-    ctx.coll_types = env.all_coll_types.clone();
-    // 2026-07-14: Inject state variable bindings so transactions/defns can reference them.
-    // 2026-08-27 (Slice B): trigger-name bindings are MMIO INPUT pins —
-    // read-only (init_names), never mutable state. Writes surface the
-    // house input-pin error.
-    for (name, ty) in env.state_bindings {
-        ctx.bindings.insert(name.clone(), ty.clone());
-        if ctx.trigger_pins.contains(name.as_str()) {
-            ctx.init_names.insert(name.clone());
-        } else {
-            ctx.state_keys.insert(name.clone());
-        }
-    }
-    // 2026-08-09 (init kind, Phase 2): init names are readable everywhere but
-    // NOT mutable — bind them, mark them init_names (reassign → error), and
-    // keep them out of state_keys so &init yields Ptr<const T>.
-    for (name, ty) in env.init_bindings {
-        ctx.bindings.insert(name.clone(), ty.clone());
-        ctx.init_names.insert(name.clone());
-    }
-    // 2026-07-25: Inject function return types for call inference.
-    ctx.fn_return_types = Cow::Borrowed(env.fn_return_types);
-    ctx.fn_contracts = std::borrow::Cow::Borrowed(env.fn_contracts);
-    ctx.optional_frgns = Cow::Borrowed(env.optional_frgns);
-    ctx.program_fns = Some(env.defined_fns);
-    ctx
+    TypecheckContext::from_environment(universe, Some(env))
 }
 
 /// 2026-10-26: compiler-owned guard elimination. A guard `when !(cond) ...`
@@ -9700,27 +9725,19 @@ fn check_top_level<'a>(
     universe: &'a TypeUniverse,
     env: &CheckEnv<'a>,
 ) -> Result<(), TypeError> {
-    let mut ctx = make_typecheck_context(env, universe);
-    ctx.checked_calls = Some(env.checked_calls);
-    // 2026-07-18: Txn parameters are also mutable state locations (they hold
-    // state field values within the txn body).
-    if let TopLevel::Transaction(txn) = item {
-        for (name, _) in &txn.parameters {
-            ctx.state_keys.insert(name.clone());
-        }
-    }
-    // 2026-08-01 (Phase 3): defn/obj-member parameters are mutable locations
-    // too (reassignable within the body) — a `~op` can consume them.
-    if let TopLevel::Definition(defn) = item {
-        for (name, _) in &defn.parameters {
-            ctx.state_keys.insert(name.clone());
-        }
-    }
+    // 2026-12-30: construct only for arms checking a body or initializer.
+    // Exports recurse into their own scope. Keep this lazy while checking
+    // requires private mutable maps per body.
+    let context = || {
+        let mut ctx = make_typecheck_context(env, universe);
+        ctx.checked_calls = Some(env.checked_calls);
+        ctx
+    };
     match item {
         TopLevel::Definition(defn) => {
-            for (name, ty) in &defn.parameters {
-                ctx.bindings.insert(name.clone(), ty.clone());
-            }
+            let mut ctx = context();
+            // 2026-08-01 (Phase 3): reassignable parameters admit ~op consumption.
+            ctx.bind_mutable_parameters(&defn.parameters);
             ctx.current_output_type = defn.output_type.as_ref().map(output_type_to_type);
             // 2026-10-13 (static trait-constrained generics, SPEC §8.6): make
             // this defn's type-param bounds (`<T: Counter>`) visible while the
@@ -9765,11 +9782,7 @@ fn check_top_level<'a>(
                 check_contract_expressions(
                     &defn.contract,
                     &defn.type_params,
-                    &defn
-                        .parameters
-                        .iter()
-                        .map(|(_, t)| t.clone())
-                        .collect::<Vec<_>>(),
+                    &defn.parameters,
                     &mut ctx,
                 )?;
             }
@@ -9781,9 +9794,9 @@ fn check_top_level<'a>(
         // 2026-07-25: Unwrap exports so exported defns are type-checked.
         TopLevel::Export(e) => check_scoped_top_level(&e.inner, universe, env),
         TopLevel::Transaction(txn) => {
-            for (name, ty) in &txn.parameters {
-                ctx.bindings.insert(name.clone(), ty.clone());
-            }
+            let mut ctx = context();
+            // 2026-07-18: Txn parameters hold mutable state locations.
+            ctx.bind_mutable_parameters(&txn.parameters);
             ctx.current_output_type = txn.output_type.as_ref().map(output_type_to_type);
             // A transaction body may assume its own precondition, exactly as a
             // defn body does; recursive txn calls then discharge from the
@@ -9803,10 +9816,7 @@ fn check_top_level<'a>(
                 check_contract_expressions(
                     &txn.contract,
                     &txn.type_params,
-                    &txn.parameters
-                        .iter()
-                        .map(|(_, t)| t.clone())
-                        .collect::<Vec<_>>(),
+                    &txn.parameters,
                     &mut ctx,
                 )?;
             }
@@ -9816,6 +9826,7 @@ fn check_top_level<'a>(
         // statements in the global scope; reactive/terminating forms are
         // rejected. Tests are never lowered or emitted.
         TopLevel::TestBlock(t) => {
+            let mut ctx = context();
             ctx.current_output_type = None;
             ctx.in_defn = false;
             // 2026-12-26 (blood-adoption P4): a seeded block `(seed: Int)`
@@ -9852,7 +9863,7 @@ fn check_top_level<'a>(
         // 2026-07-31: Top-level `let` initializers are typechecked too (Phase 2).
         TopLevel::Statement(stmt) => {
             if let Statement::Let { .. } = stmt.as_ref() {
-                return infer_statement(stmt, &mut ctx);
+                return infer_statement(stmt, &mut context());
             }
             Ok(())
         }
@@ -9861,6 +9872,7 @@ fn check_top_level<'a>(
         // initializers skipped inference entirely, so type errors and the
         // integer-divisor proof obligation could not reach them.
         TopLevel::Constant(c) => {
+            let mut ctx = context();
             let binding = Statement::Let {
                 name: c.name.clone(),
                 names: vec![c.name.clone()],
@@ -9871,6 +9883,7 @@ fn check_top_level<'a>(
             infer_statement(&binding, &mut ctx)
         }
         TopLevel::Init(init) => {
+            let mut ctx = context();
             if let Some(value) = &init.value {
                 // The seeding expression is the one legal initialization of
                 // this name; the generic `let` check would see the name in
@@ -9910,7 +9923,7 @@ fn check_top_level<'a>(
         // handler validation — mechanism resolution (the asm<target>
         // dead-data gap must not repeat: an unknown mechanism is a compile
         // error, never silent), body typecheck, body restrictions.
-        TopLevel::IsrHandler(isr) => check_isr_handler(isr, &mut ctx, env),
+        TopLevel::IsrHandler(isr) => check_isr_handler(isr, &mut context(), env),
         _ => Ok(()),
     }
 }
@@ -10021,10 +10034,7 @@ fn check_isr_handler(
         }
 
         // ── Body typecheck (params bound, like a defn body) ─────────────────
-        for (name, ty) in &isr.params {
-            ctx.bindings.insert(name.clone(), ty.clone());
-            ctx.state_keys.insert(name.clone());
-        }
+        ctx.bind_mutable_parameters(&isr.params);
         for stmt in &isr.body {
             infer_statement(stmt, ctx)?;
         }
@@ -11749,6 +11759,13 @@ mod tests {
             format!("{err:?}").contains("zzz"),
             "the diagnostic must name the undeclared identifier"
         );
+    }
+
+    #[test]
+    fn contract_precondition_still_checked_with_literal_post() {
+        let errors = check("defn h(x: Int) [missing >= 0][true] -> Int { term x; };")
+            .expect_err("a literal postcondition cannot excuse an unresolved precondition");
+        assert!(format!("{errors:?}").contains("missing"));
     }
 
     /// The contract-scope extensions the inference needs stay legal: `term` in
@@ -14724,6 +14741,69 @@ node probe [st.len <= 8][true] { st.push(5); term; };
     }
 
     // ── init kind semantics (2026-08-09, Phase 2) ─────────────────────
+
+    #[test]
+    fn state_seed_is_private_to_each_body() {
+        let universe = TypeUniverse::new();
+        let globals = GlobalBindings::new(
+            HashMap::from([("counter".into(), Type::int()), ("pin".into(), Type::int())]),
+            HashMap::from([("limit".into(), Type::int())]),
+            &HashSet::from(["pin".into()]),
+        );
+        let mut first = TypecheckContext::new(&universe);
+        globals.install(&mut first);
+        assert!(first.init_names.remove("limit"));
+        first.bind_mutable_parameters(&[("local".into(), Type::int())]);
+        first.bindings.remove("counter");
+        let mut second = TypecheckContext::new(&universe);
+        globals.install(&mut second);
+        assert_eq!(second.bindings.get("counter"), Some(&Type::int()));
+        assert!(second.is_mutable_location("counter"));
+        assert!(!second.bindings.contains_key("local"));
+        assert!(!second.is_mutable_location("local"));
+        for name in ["limit", "pin"] {
+            assert!(second.init_names.contains(name));
+            assert!(!second.is_mutable_location(name));
+        }
+    }
+
+    #[test]
+    fn member_state_seed_respects_input_pins() {
+        let source = |body: &str| {
+            format!(
+                "trg sensor @ 0x1000;
+             obj Counter {{
+                 value: Int;
+                 txn tick [value == 0][true] {{ {body} term; }}
+             }}"
+            )
+        };
+        check(&source("value = sensor;")).expect("member can read an input pin");
+        let errors = check(&source("sensor = value;")).expect_err("member cannot drive a pin");
+        assert!(
+            errors.iter().any(|e| e.to_string().contains("input pin")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn member_state_seed_respects_init_bindings() {
+        let source = |body: &str| {
+            format!(
+                "init limit: Int = 3;
+             obj Counter {{
+                 value: Int;
+                 txn tick [value == 0][true] {{ {body} term; }}
+             }}"
+            )
+        };
+        check(&source("value = limit;")).expect("member can read an init");
+        let errors = check(&source("limit = value;")).expect_err("member cannot reseed an init");
+        assert!(
+            errors.iter().any(|e| e.to_string().contains("immutable")),
+            "{errors:?}"
+        );
+    }
 
     #[test]
     fn init_read_is_legal_but_assign_is_an_error() {

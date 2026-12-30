@@ -37,9 +37,13 @@ including a first-compile slowdown that did not recur.
 now looks up visible constants at their uses and updates a private
 expression copy. Preparing goals and facts fell from 3.76–6.44 ms
 to 0.80–0.87 ms. On the same four edits, median time through checked
-HIR fell a further 5.5–9.4%. Next separate the costs of state seeding
-(1.24–5.50 ms) and prover simplification within the proof interval
-(3.70–3.87 ms including reasoning).
+HIR fell a further 5.5–9.4%. [Checker initialization](plans/2026-12-30-223030-checker-seeds.md)
+now classifies globals once per revision and gives members the same
+read-only rules for hardware inputs and initialized globals. Literal
+Boolean contract pairs skip temporary scope setup. Together these changes
+reduced median time through checked HIR by 3.0–9.1% on the four edits.
+Next measure proof decomposition, fact search and solver handoff separately.
+Keep the no-stdlib first-compile control alongside repository workloads.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
