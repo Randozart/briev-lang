@@ -10,6 +10,21 @@ universe. It never restores programs, diagnostics, proofs or test verdicts.
 
 ## Imported module parses · 30 December 2026
 
+The [resolver experiment](../plans/2026-12-30-141637-resolver-declaration-cost.md)
+keeps declaration comparisons local to each resolution. An unrestricted
+path import already includes every selectable name. Selective imports
+and imports with exclusions still walk references to a fixed point.
+Both paths retain traits, rewrite references and propagate aliases.
+
+Collision and duplicate keys borrow from the current declaration list.
+A merged public name has a single original per module. Conflicting
+aliases are diagnosed during the merge. Only matching keys from different
+origins need the existing exact debug comparison. The first occurrence
+remains the diagnostic witness. Duplicate removal follows collision
+checking and scans backwards for the last occurrence, preserving unkeyed
+items, survivor order and the matching origin for each survivor.
+No borrowed key escapes into a later revision.
+
 The [phase profile](../plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md) compares parse,
 clone and resolution times with 512 declarations. A registered policy
 changes parse inputs. The native policy path reads the registry and

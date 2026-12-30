@@ -843,7 +843,7 @@ impl ImportResolver {
         // 2026-09-26 (Wave 1 C4): the pre-dedup collision gate — see
         // `check_cross_module_collisions`. Replaces `record_imported_names`,
         // which only saw pairs inside ONE splice pass.
-        self.check_cross_module_collisions(&items, &origins, &aliases)?;
+        self.check_cross_module_collisions(&items, &origins)?;
 
         // 2026-06-13: Dedup items (2026-09-25: survivors keep their origins)
         let (items, origins) = dedup_items_with_origins(items, origins)?;
@@ -1002,10 +1002,13 @@ impl ImportResolver {
         &self,
         items: &[TopLevel],
         origins: &[Option<u32>],
-        aliases: &PublicAliases,
     ) -> Result<(), String> {
         assert_origins_aligned(items.len(), origins.len(), "checking collisions")?;
-        let mut seen: HashMap<(String, String), (Option<u32>, String, String)> = HashMap::new();
+        // 2026-12-30: a merged alias table has one original per (origin, name).
+        // Equal keys and origins therefore already imply equal original names.
+        // Revisit this if aliases ever become declaration-specific. Defer the
+        // exact dump comparison until two different origins share a key.
+        let mut seen = HashMap::new();
         for (item, origin) in items.iter().zip(origins) {
             if matches!(item, TopLevel::Impl(_)) {
                 continue;
@@ -1013,11 +1016,8 @@ impl ImportResolver {
             let Some(key) = collision_key(item) else {
                 continue;
             };
-            let original = Self::original_item_name(&key.1, *origin, aliases);
-            let dump = format!("{:?}", item);
-            if let Some((prior_origin, prior_original, prior_dump)) = seen.get(&key) {
-                if (*prior_origin == *origin && prior_original == &original) || prior_dump == &dump
-                {
+            if let Some(&(prior_origin, prior)) = seen.get(&key) {
+                if prior_origin == *origin || format!("{prior:?}") == format!("{item:?}") {
                     continue;
                 }
                 return Err(format!(
@@ -1026,11 +1026,11 @@ impl ImportResolver {
                      order. Fix: rename one side with a selective import \
                      (`{{ Local: Exported }}`) or make the two definitions identical.",
                     key.1,
-                    Self::origin_side(&self.modules, *prior_origin),
+                    Self::origin_side(&self.modules, prior_origin),
                     Self::origin_side(&self.modules, *origin),
                 ));
             }
-            seen.insert(key, (*origin, original, dump));
+            seen.insert(key, (*origin, item));
         }
         Ok(())
     }
@@ -2079,7 +2079,10 @@ impl ImportResolver {
         // iter_map_loop) — a generic adapter body calls its `_loop` sibling,
         // which must be in scope or the call resolves to the raw-type
         // fallback and the body fails to typecheck.
-        let mut changed = true;
+        // 2026-12-30: an unrestricted path import already retains every
+        // selectable name. Always-imported items survive independently.
+        // Restore the walk if filtering gains another exclusion mechanism.
+        let mut changed = !keep_all || !sed_names.is_empty();
         while changed {
             changed = false;
             // 2026-11-13 (stdlib constants): a kept trait's DEFAULT method
@@ -2507,7 +2510,7 @@ fn sbv_field_pins(
     }
 }
 
-fn item_key(item: &TopLevel) -> Option<(String, String)> {
+fn item_key(item: &TopLevel) -> Option<(&'static str, &str)> {
     // 2026-08-28: name-only keys — the typechecker holds ONE signature per
     // callable name (fn_param_types/fn_return_types are name-keyed), so
     // same-name defns cannot coexist in one module; keeping both would also
@@ -2516,23 +2519,23 @@ fn item_key(item: &TopLevel) -> Option<(String, String)> {
     // semantics. Overloads per se are a language-feature track (would need
     // call-site signature resolution + backend name mangling).
     match item {
-        TopLevel::Definition(d) => Some(("def".into(), d.name.clone())),
-        TopLevel::Transaction(t) => Some(("txn".into(), t.name.clone())),
-        TopLevel::StateDecl(s) => Some(("state".into(), s.name.clone())),
-        TopLevel::Trigger(trg) => Some(("trigger".into(), trg.name.clone())),
-        TopLevel::TriggerBinding { name, .. } => Some(("trg_binding".into(), name.clone())),
-        TopLevel::Cell(c) => Some(("cell".into(), c.name.clone())),
-        TopLevel::Constant(c) => Some(("const".into(), c.name.clone())),
-        TopLevel::Signature(s) => Some(("sig".into(), s.name.clone())),
-        TopLevel::ForeignBinding(fb) => Some(("frgn".into(), fb.foreign_name.clone())),
-        TopLevel::Obj(s) => Some(("struct".into(), s.name.clone())),
-        TopLevel::Enum(e) => Some(("enum".into(), e.name.clone())),
-        TopLevel::TypeDef(t) => Some(("typedef".into(), t.name.clone())),
-        TopLevel::Trait(t) => Some(("trait".into(), t.name.clone())),
-        TopLevel::Impl(i) => Some(("impl".into(), i.target.clone())),
-        TopLevel::RenderBlock(r) => Some(("render".into(), r.struct_name.clone())),
-        TopLevel::LinkDependency(l) => Some(("link".into(), l.path.clone())),
-        TopLevel::ResourceDecl(r) => Some(("rsrc".into(), r.name.clone())),
+        TopLevel::Definition(d) => Some(("def", &d.name)),
+        TopLevel::Transaction(t) => Some(("txn", &t.name)),
+        TopLevel::StateDecl(s) => Some(("state", &s.name)),
+        TopLevel::Trigger(trg) => Some(("trigger", &trg.name)),
+        TopLevel::TriggerBinding { name, .. } => Some(("trg_binding", name)),
+        TopLevel::Cell(c) => Some(("cell", &c.name)),
+        TopLevel::Constant(c) => Some(("const", &c.name)),
+        TopLevel::Signature(s) => Some(("sig", &s.name)),
+        TopLevel::ForeignBinding(fb) => Some(("frgn", &fb.foreign_name)),
+        TopLevel::Obj(s) => Some(("struct", &s.name)),
+        TopLevel::Enum(e) => Some(("enum", &e.name)),
+        TopLevel::TypeDef(t) => Some(("typedef", &t.name)),
+        TopLevel::Trait(t) => Some(("trait", &t.name)),
+        TopLevel::Impl(i) => Some(("impl", &i.target)),
+        TopLevel::RenderBlock(r) => Some(("render", &r.struct_name)),
+        TopLevel::LinkDependency(l) => Some(("link", &l.path)),
+        TopLevel::ResourceDecl(r) => Some(("rsrc", &r.name)),
         _ => None,
     }
 }
@@ -2543,11 +2546,11 @@ fn item_key(item: &TopLevel) -> Option<(String, String)> {
 /// name-only fallback for items that carry a name but no dedup key (top-level
 /// `let`, `init`) so the retired `record_imported_names`' protection for
 /// those names is not lost.
-fn collision_key(item: &TopLevel) -> Option<(String, String)> {
+fn collision_key(item: &TopLevel) -> Option<(&'static str, &str)> {
     if let Some(key) = item_key(item) {
         return Some(key);
     }
-    item_name(item).map(|n| ("named".into(), n.to_string()))
+    item_name(item).map(|n| ("named", n))
 }
 
 /// Keep the LAST occurrence of each named top-level item — local/recent
@@ -2581,20 +2584,21 @@ fn dedup_items_with_origins(
     origins: Vec<Option<u32>>,
 ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
     assert_origins_aligned(items.len(), origins.len(), "deduplicating")?;
-    use std::collections::HashMap;
-    let mut last_indices: HashMap<(String, String), usize> = HashMap::new();
-    for (i, item) in items.iter().enumerate() {
+    // 2026-12-30: first seen in reverse is the last lexical occurrence.
+    // Keep unkeyed items and move both vectors together only on a duplicate.
+    let mut seen = HashSet::new();
+    let mut keep = vec![true; items.len()];
+    for (i, item) in items.iter().enumerate().rev() {
         if let Some(key) = item_key(item) {
-            last_indices.insert(key, i);
+            keep[i] = seen.insert(key);
         }
     }
-    let mut result: Vec<TopLevel> = Vec::with_capacity(items.len());
-    let mut result_origins: Vec<Option<u32>> = Vec::with_capacity(origins.len());
-    for (i, (item, origin)) in items.into_iter().zip(origins).enumerate() {
-        let keep = match item_key(&item) {
-            Some(key) => last_indices[&key] == i,
-            None => true,
-        };
+    if !keep.contains(&false) {
+        return Ok((items, origins));
+    }
+    let mut result = Vec::with_capacity(items.len());
+    let mut result_origins = Vec::with_capacity(origins.len());
+    for ((item, origin), keep) in items.into_iter().zip(origins).zip(keep) {
         if keep {
             result.push(item);
             result_origins.push(origin);
@@ -3457,6 +3461,51 @@ mod tests {
         let tokens = crate::lexer::tokenize(src).expect("test root lexes");
         let mut p = crate::parser::Parser::new(tokens, src);
         p.parse_program().expect("test root parses")
+    }
+
+    #[test]
+    fn dedup_preserves_unkeyed_items_and_last_origins_in_source_order() {
+        let items = parse_root(
+            "const a: Int = 1; let x: Int = 2; const b: Int = 3; \
+             const a: Int = 4; let x: Int = 5; const a: Int = 6;",
+        );
+        let origins = (0..6).map(Some).collect();
+        let (items, origins) = dedup_items_with_origins(items, origins).unwrap();
+        assert_eq!(origins, [Some(1), Some(2), Some(4), Some(5)]);
+        let names: Vec<_> = items.iter().map(ImportResolver::item_name).collect();
+        assert_eq!(names, [Some("x"), Some("b"), Some("x"), Some("a")]);
+    }
+
+    #[test]
+    fn cached_identical_imports_still_conflict_after_one_source_changes() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("main.bv");
+        let text = "const shared: Int = 4;";
+        fs::write(dir.path().join("first.bv"), text).unwrap();
+        let second = dir.path().join("second.bv");
+        fs::write(&second, text).unwrap();
+        let input = || parse_root("import \"./first.bv\"; import \"./second.bv\";");
+        let mut cached = ImportResolver::new().with_parse_cache();
+        for hits in [0, 2] {
+            let items = cached.resolve_imports(input(), &root).unwrap();
+            assert_eq!(cached.reused_modules(), hits);
+            assert_eq!(
+                items.iter().filter_map(item_name).collect::<Vec<_>>(),
+                ["shared"]
+            );
+        }
+        fs::write(second, "const shared: Int = 5;").unwrap();
+        let error = cached.resolve_imports(input(), &root).unwrap_err();
+        let fresh = ImportResolver::new()
+            .resolve_imports(input(), &root)
+            .unwrap_err();
+        assert_eq!(error, fresh);
+        assert!(
+            error.contains("'shared' conflicts")
+                && error.contains("first.bv")
+                && error.contains("second.bv"),
+            "{error}"
+        );
     }
 
     /// Positional root-shadows-import is retired: a root defn and an

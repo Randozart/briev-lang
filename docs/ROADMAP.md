@@ -7,12 +7,17 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[F2 import resolution](plans/2026-12-30-141637-resolver-declaration-cost.md).**
+The resolver now compares declaration dumps only for cross-origin name
+matches, borrows keys and skips reference closure for unrestricted imports.
+Next measure module publication and splicing independently. Preserve
+per-revision alias, origin and policy reconstruction.
+
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
 callables and module headers. A shared import accumulates mandatory checks
 through every incoming path. Other settings, full declaration coverage,
-source definitions and explanations remain open. Next profile filtering,
-deduplication and repeated splicing on the fixed 512-declaration graph.
+source definitions and explanations remain open.
 
 **[F2, H4 and T11](plans/2026-12-30-094442-frontend-session-and-proof-controls.md).**
 An opt-in resolver reuses raw imported Briev parses and repeats lookup.
