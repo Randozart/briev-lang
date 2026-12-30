@@ -1113,6 +1113,10 @@ way as above.
 
 Glob imports are invalid.
 
+A root `.rbv` page can select a graphics entry from a relative literal
+`.abv` path using the same selective import syntax. See §9.9.6 for its
+WebGL2 host projection.
+
 An import alias names an instance-shaped module's projected interface.
 Access through it uses ordinary member syntax. Instance-shaped modules
 require an alias. There is no separate qualified-access operator.
@@ -2970,6 +2974,21 @@ This section stages the typed contract without admitting new import or
 binding syntax. The [WebGL2 library](../docs/architecture/graphics-pipeline.md#checked-uniform-groups)
 offers explicit dynamic groups. Immediate operations retain their individual
 Boolean results and log semantics.
+
+#### 9.9.6 WebGL2 draw imports
+
+A selective import such as `import { makePaint: paint } from "./paint.abv";`
+in an RBV root binds the local name to a program constructor with one
+`Int` context argument and an `Int` program result. The host supplies a
+unique rate for each entry parameter. Multiple entries require rates
+qualified by local name. Reject duplicate local names, repeated selection
+of the same source entry, unknown entries and missing or ambiguous rates.
+
+Resolve helper imports relative to each shader module. Compile the selected
+draw and its descriptor together from source for the current host build.
+The packaged program must work without the original source or sidecar files.
+Creation retains the WebGL library's zero-on-failure and log semantics.
+Input binding and device checks follow the [WebGL2 host contract](../docs/architecture/graphics-pipeline.md#import-a-draw-into-an-rbv-page).
 
 ## 10. Contracts, invariants, and watchdogs
 

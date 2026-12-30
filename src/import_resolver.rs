@@ -200,7 +200,7 @@ fn retain_module_traits(
 }
 
 /// The name of a top-level item, if it carries one.
-fn item_name(item: &TopLevel) -> Option<&str> {
+pub(crate) fn item_name(item: &TopLevel) -> Option<&str> {
     match item {
         TopLevel::Definition(d) => Some(d.name.as_str()),
         TopLevel::Signature(s) => Some(s.name.as_str()),

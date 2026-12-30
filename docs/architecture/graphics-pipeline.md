@@ -159,7 +159,45 @@ directory stable during verification and use.
 
 The [CLI tests](../../tests/graphics_plan.rs) cover source positions,
 rectangular matrices, stale dependencies and failed publication.
-Direct shader imports from RBV remain planned.
+
+## Import a draw into an RBV page
+
+The [complete page](../../tests/fixtures/webgl_import.rbv) selects an entry
+and renames it to keep its own `paint` transaction. The new name is on
+the left. The relative path starts at the importing page.
+
+```briev
+import { makePaint: paint } from "../../examples/gpu/graphics/paint.abv";
+```
+
+Open the canvas with `gl_open`, then call `makePaint(ctx)` once per program.
+The result is a WebGL program handle. On zero, read `gl_log()` immediately.
+Bind data and draw as below. The compiler provides the standard `gl_program`
+binding for the constructor. Keep that name free or import it directly
+from `std/web/webgl.bv`.
+
+```sh
+target/release/brievc check tests/fixtures/webgl_import.rbv --vertex clip,tint
+target/release/brievc build tests/fixtures/webgl_import.rbv --vertex clip,tint --out target/graphics
+```
+
+Open the resulting HTML and click Draw. The triangle covers the canvas
+in dark red. The default HTML contains the shaders, live bindings and
+typed descriptor. The descriptor travels in the manifest's `host` field.
+Its bindings digest refers to the standalone manifest before embedding.
+The [browser test](../../tests/webgl_host.mjs) copies only HTML into a new
+directory, disables networking and samples a pixel before and after a
+transitive helper edit.
+
+Supply each parameter once with `--vertex`, `--instance` or `--draw`.
+For multiple draws qualify **every** parameter by the local name, as in
+`--vertex makePaint.clip,makePaint.tint,shade.position,shade.normal
+--instance shade.model --draw shade.projection,shade.light`.
+Select each source entry once. Rebuild after editing the page, shader
+or helper. The compiler resolves these imports in memory from the RBV
+root. This initial interface covers single-page CLI builds and checks.
+Folio watch integration and compile-time checks on individual `gl_bind`
+calls remain future work.
 
 ## Draw from Briev
 

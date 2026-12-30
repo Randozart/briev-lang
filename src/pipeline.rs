@@ -270,6 +270,8 @@ pub struct BuildOptions {
     /// single self-contained `<stem>.html` bundle. Only meaningful for the
     /// webstack backend.
     pub split: bool,
+    /// Explicit rates for selected RBV graphics entries.
+    pub draw_rates: Vec<String>,
     /// 2026-07-23: Allow macros to read files (FileRead$).
     pub allow_read: bool,
     /// 2026-07-23: Allow macros to write files (FileWrite$).
@@ -446,6 +448,7 @@ impl Default for BuildOptions {
             ssr: false,
             dev: false,
             split: false,
+            draw_rates: vec![],
             accel_cpu_fallback: None,
             accel_mode: None,
             deny_accel_cpu_fallback: false,
@@ -1237,16 +1240,25 @@ pub fn check_source_with_abv(
     stdlib_path: Option<String>,
     compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
 ) -> Result<(), String> {
-    if crate::graphics::check_module(file_path, source)? {
-        println!("OK (graphics types, draw bindings checked by explain graphics)");
-        return Ok(());
-    }
     let opts = BuildOptions {
         file_path: file_path.to_string(),
         stdlib_path,
         ..Default::default()
     };
-    let (_items, _universe) = parse_and_check_with_abv(file_path, source, &opts, compile_abv)?;
+    check_with_options_and_driver(file_path, source, &opts, compile_abv)
+}
+
+pub fn check_with_options_and_driver(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+) -> Result<(), String> {
+    if opts.draw_rates.is_empty() && crate::graphics::check_module(file_path, source)? {
+        println!("OK (graphics types, draw bindings checked by explain graphics)");
+        return Ok(());
+    }
+    let (_items, _universe) = parse_and_check_with_abv(file_path, source, opts, compile_abv)?;
     println!("OK");
     Ok(())
 }
@@ -1907,6 +1919,7 @@ pub fn prepare_frontend(
         pre_macro_items,
     } = prepare_parsed_frontend(file_path, source, opts, &mut plugins)?;
     let parse = lap(&mut rolling_start);
+    crate::graphics::project_imports(file_path, &mut items, &opts.draw_rates)?;
     let root_facts = capture_root_facts(&items);
     rolling_start = timings_enabled.then(std::time::Instant::now);
     let mut resolver = prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;

@@ -31,6 +31,10 @@ async function openFixture(page, name, [vertex, fragment, bindings]) {
 
 async function drawPage(page, shader) {
     await openFixture(page, 'draw', shader);
+    return sample(page);
+}
+
+async function sample(page) {
     // Read within the button task before the browser discards the frame.
     await page.waitForFunction(() => {
         if (document.querySelector('span').textContent !== 'Idle') return false;
@@ -42,6 +46,37 @@ async function drawPage(page, shader) {
         return document.querySelector('span').textContent !== 'Idle';
     });
     return page.evaluate(() => [window.sample, document.querySelector('span').textContent]);
+}
+
+// Copy only the final HTML into an empty directory and forbid network access.
+// Rebuild after changing only a transitive helper and compare rendered pixels.
+async function importedDraw(browser) {
+    const src = mkdtempSync(join(dir, 'source-'));
+    const output = mkdtempSync(join(dir, 'offline-'));
+    const input = join(src, 'draw.rbv');
+    writeFileSync(input, read('tests/fixtures/webgl_import.rbv')
+        .replace('../../examples/gpu/graphics/paint.abv', './paint.abv'));
+    writeFileSync(join(src, 'paint.abv'), 'import { shade } from "./shade.bv";\n' +
+        read('examples/gpu/graphics/paint.abv').replace('raster(clip, tint)', 'shade(raster(clip, tint))'));
+    writeFileSync(join(src, 'shade.bv'), 'import { scale } from "./scale.bv";\n' +
+        'import { Vector } from "std/types/tensor.bv";\n' +
+        'defn shade(c: Vector<Float32, 4>) { term scale(c); };');
+    const page = await browser.newPage({ offline: true });
+    for (const [expression, red] of [['c', 64], ['c + c', 128]]) {
+        writeFileSync(join(src, 'scale.bv'), 'import { Vector } from "std/types/tensor.bv";\n' +
+            'defn scale(c: Vector<Float32, 4>) { term ' + expression + '; };');
+        build(input, '--vertex', 'clip,tint');
+        const html = join(output, red + '.html');
+        writeFileSync(html, read(join(src, 'draw.html')));
+        await page.goto(pathToFileURL(html).href);
+        const [pixel, log] = await sample(page);
+        assert.equal(log, '');
+        assert.deepEqual(pixel.slice(1), [0, 0, 255]);
+        const expected = red === 128 && process.argv[3] === 'hardware' ? [127, 128] : [red];
+        assert.ok(expected.includes(pixel[0]), 'imported shader red channel ' + pixel[0]);
+    }
+    await page.close();
+    console.log('Offline RBV draw and transitive shader rebuild passed');
 }
 
 async function exercise({ host, paint, lit, hardware }) {
@@ -241,6 +276,7 @@ try {
         args: process.argv[3] === 'hardware'
             ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface']
             : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+    await importedDraw(browser);
     const page = await browser.newPage();
     page.on('pageerror', error => console.error(error));
     const failure = await drawPage(page, ['invalid shader', paint[1], paint[2]]);

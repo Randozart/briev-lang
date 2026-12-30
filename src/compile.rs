@@ -181,17 +181,19 @@ pub fn check_source_with_options(
     file_path: &str,
     source: &str,
     stdlib_path: Option<String>,
+    draw_rates: Vec<String>,
 ) -> Result<(), String> {
     let opts = BuildOptions {
         file_path: file_path.to_string(),
-        stdlib_path: stdlib_path.clone(),
+        stdlib_path,
+        draw_rates,
         ..Default::default()
     };
-    briev_compiler::pipeline::check_source_with_abv(
+    briev_compiler::pipeline::check_with_options_and_driver(
         file_path,
         source,
-        stdlib_path,
-        Some(abv_compiler(opts, true)),
+        &opts,
+        Some(abv_compiler(opts.clone(), true)),
     )
 }
 

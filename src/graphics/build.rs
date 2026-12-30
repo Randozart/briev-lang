@@ -57,7 +57,7 @@ pub fn build_webgl(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("cannot publish WebGL2 bundle in {}: {e}", dir.display()))
 }
 
-fn compile(path: &Path, source: &str, options: &[String]) -> Result<Bundle, String> {
+pub(super) fn compile(path: &Path, source: &str, options: &[String]) -> Result<Bundle, String> {
     let (entry, plan, result, profile) = lower(path, source, options)?;
     if profile != Profile::WebGl2 {
         return Err("graphics build requires --target webgl2".into());
