@@ -1,0 +1,181 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+//! DATA-01. Run linked programs directly so compiler progress cannot mask output.
+use briev_compiler::backend::bad;
+use std::process::{Command, Stdio};
+
+const LAYOUT: &str = r#"import std.io
+data {
+    const greeting.utf8z = "こんにちは、世界！\n"
+    const wide.utf16le = "😀e\u0301"
+    const raw.8[3] = [0b1000010, 0, 0xff]
+    const quoted.ascii = "\"//" // keep slashes
+    ticks.64 = 42
+    vals.32[2] = [0, 0xffffffff]
+    align 64 buf.64[2]
+}
+defn show(x) {
+    MOV n, CALL write(greeting.addr, greeting.bytes)
+    ADD x, n
+    RET x
+}
+beginprogram
+    pin total = R0
+    MOV total, 1
+    MOV value, CALL show(total)
+    CALL write(wide.addr, wide.size)
+    CALL write(raw.addr, raw.size)
+    CALL write(quoted.addr, quoted.bytes)
+    MOV p, vals.addr
+    ADD p, 4
+    LOAD.32 word, [p]
+    STORE.64 [buf.addr], word
+    MOV p, buf.addr
+    ADD p, 8
+    STORE.16 [p], 0xabcd
+    LOAD.16 half, [p]
+    STORE.32 [p], half
+    ADD p, 4
+    STORE.8 [p], 255
+    CALL write(buf.addr, buf.size)
+    LOAD n, [ticks.addr]
+    ADD total, value
+    ADD total, wide.units
+    ADD total, wide.scalars
+    ADD total, greeting.size
+    ADD total, n
+endprogram total"#;
+
+fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    std::fs::write(path.join("main.bad"), src).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .current_dir(path)
+        .args(["bad", "main.bad", "--target", cpu])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{cpu}: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    if src == LAYOUT {
+        check_symbols(path);
+    }
+    let mut cmd = Command::new("timeout");
+    cmd.arg("6");
+    if cpu != std::env::consts::ARCH {
+        cmd.arg(format!("qemu-{cpu}"));
+    }
+    std::fs::write(path.join("input"), input).unwrap();
+    let result = cmd
+        .current_dir(path)
+        .arg("./main")
+        .stdin(std::fs::File::open(path.join("input")).unwrap())
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(status), "{cpu}");
+    assert_eq!(result.stdout, output, "{cpu}");
+}
+
+fn exercise(cpu: &str) {
+    let mut expected = "こんにちは、世界！\n".as_bytes().to_vec();
+    expected.extend([61, 216, 0, 222, 101, 0, 1, 3, 66, 0, 255, 34, 47, 47]);
+    expected.extend([255, 255, 255, 255, 0, 0, 0, 0, 205, 171, 0, 0, 255, 0, 0, 0]);
+    run(cpu, LAYOUT, b"", &expected, 108);
+    let upper = include_str!("../examples/bad/upper.bad");
+    run(
+        cpu,
+        upper,
+        "aZ\0π!z\n".as_bytes(),
+        "AZ\0π!Z\n".as_bytes(),
+        0,
+    );
+    run(cpu, upper, b"", b"", 0);
+    let all_bytes: Vec<_> = (0..=255u8).cycle().take(16640).collect();
+    run(cpu, upper, &all_bytes, &all_bytes.to_ascii_uppercase(), 0);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn native_data() {
+    exercise("x86_64");
+}
+
+#[test]
+#[ignore = "requires cross assemblers, linkers and QEMU"]
+fn cross_data() {
+    exercise("aarch64");
+    exercise("riscv64");
+    run(
+        "aarch64",
+        "data {\nx.16 = 42\n}\nLOAD.8 R14, [x.addr]\nLOAD.16 R15, [x.addr]\nADD R14,R15\nendprogram R14",
+        b"",
+        b"",
+        84,
+    );
+}
+
+#[test]
+fn rejects_bad_storage_and_known_out_of_bounds_accesses() {
+    for row in [
+        "const a.8",
+        "a.8 = 256",
+        "a.8[2] = [1]",
+        "a.8[0]",
+        "align 3 a.8",
+        "align 8192 a.8",
+        "a.8[999999999999]",
+        "a.utf8z = \"a\\u0000b\"",
+        "a.ascii = \"π\"",
+        "a.8\na.16",
+        "a.8 = 1,2",
+        "a.8 = 0xff; nop",
+    ] {
+        let src = format!("data {{\n{row}\n}}\nendprogram 0");
+        assert!(bad::generate(&src, "x86_64").is_err(), "{row}");
+    }
+    for op in [
+        "STORE.8 [a.addr], 1",
+        "LOAD.16 x, [a.addr]",
+        "MOV x, a.scalars",
+        "MOV x, missing.addr",
+        "MOV x, a.len",
+        "MOV.32 p, a.addr",
+        "CALL read(a.addr,1)",
+        "CALL write(a.addr,2)",
+        "CALL write(a.addr,b.size)",
+        "CALL write(3,1)",
+        "INLINE write(a.addr,1)",
+    ] {
+        let src = format!(
+            "import std.io\ndata {{\nconst a.8 = 42\nb.8[2]\n}}\nbeginprogram\n{op}\nendprogram 0"
+        );
+        assert!(bad::generate(&src, "x86_64").is_err(), "{op}");
+    }
+}
+
+fn check_symbols(path: &std::path::Path) {
+    let out = Command::new("nm").arg(path.join("main")).output().unwrap();
+    assert!(out.status.success());
+    let symbols = String::from_utf8(out.stdout).unwrap();
+    for (name, kind, alignment) in [
+        ("buf", "b", 64),
+        ("ticks", "d", 8),
+        ("greeting", "r", 1),
+        ("wide", "r", 2),
+        ("vals", "d", 4),
+    ] {
+        let suffix = format!(" {kind} __bad_data_{name}");
+        let line = symbols
+            .lines()
+            .find(|line| line.ends_with(&suffix))
+            .unwrap_or_else(|| panic!("{symbols}"));
+        let addr = u64::from_str_radix(line.split_whitespace().next().unwrap(), 16).unwrap();
+        assert_eq!(addr % alignment, 0, "{name}");
+    }
+}

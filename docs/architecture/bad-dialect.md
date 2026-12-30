@@ -32,7 +32,7 @@ Run [triple.bad](../../examples/bad/triple.bad) with
 The shell receives status 18. The same source runs on AArch64 and RV64 Linux.
 Use `--emit-asm` in place of `--run` to inspect the generated entry and exit.
 
-Start with MOV, ADD, SUB, MUL, pin or a lowercase script marker. Each instruction
+After any imports, data and definitions, start with MOV, ADD, SUB, MUL, LOAD, STORE, pin or a lowercase script marker. Each instruction
 can use .8, .16, .32 or .64. The default width is 64. Use symbolic names
 or numbered registers from the selected target, with one style per script.
 A first write defines a name. The two-operand arithmetic form reads the
@@ -49,7 +49,26 @@ are reserved throughout the body. Narrow operations clear the upper bits.
 The allocator can use the Linux stack under register pressure. The
 symbolic unused-value lint above applies to authored label bodies.
 Imports and embedded bodies retain their existing parser. Use authored
-labels in strict assembly for data or a freestanding machine entry.
+labels in strict assembly for custom sections or a freestanding machine entry.
+
+### Static storage and Linux streams
+
+[upper.bad](../../examples/bad/upper.bad) transforms stdin in a 4096-byte
+buffer until EOF. Build with `brievc bad examples/bad/upper.bad --target x86_64`
+and run `printf 'Hello, π!' | ./upper`. The output is `HELLO, π!`.
+
+The script adapter converts data to numeric byte directives or zero fill.
+The assembler resolves addresses. Storage metadata stays available in
+private definitions. LOAD and STORE select existing narrow and full-width
+rows plus lduw and stw for 32 bits. Script STORE puts the destination
+first. The adapter reverses operands for the strict ISA store rows.
+The [SPEC](../../spec/SPEC.md) defines BAD-007 sizes and alignment.
+
+The compiler recognizes `import std.io` in the script prefix. It emits
+only referenced read and write wrappers using the target syscall registry.
+Normal ABI call lowering protects live values. Users handle errors and short
+transfers. An address copied to a register loses static extent information.
+Never give a read or write a larger count than the accessible range.
 
 ### Forward branches
 

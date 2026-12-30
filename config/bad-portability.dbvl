@@ -121,6 +121,8 @@ ldub: "category memory"; "contract Load one byte at address and zero-extend it t
 
 ldh: "category memory"; "contract Load one target-order 16-bit halfword and sign-extend it to target word width."; "flags none";
 
+lduw: "category memory"; "contract Load four target-order bytes and zero-extend to 64 bits."; "flags none";
+stw: "category memory"; "contract Store the low 32 bits in target byte order at the supplied address."; "flags none";
 lduh: "category memory"; "contract Load one target-order 16-bit halfword and zero-extend it to target word width."; "flags none";
 
 stb: "category memory"; "contract Store the low byte of value at address; no bounds or alignment check."; "flags none";

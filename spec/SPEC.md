@@ -6462,12 +6462,12 @@ AssemBLOCK explanations from the same contracts.
 
 This contract governs the [progressive specialization rollout](../docs/plans/2026-12-30-100347-bad-v2-implementation.md).
 **Implemented subset.** A standalone Linux process on x86-64, AArch64
-or RV64 can use the two script forms below. Begin the file with a script
+or RV64 can use the two script forms below. After any BAD-007 prefix and definitions, start with a script
 instruction, pin or marker. Use case-insensitive MOV, ADD, SUB and MUL with
 the default 64 bits or an explicit .8, .16, .32 or .64 suffix. MOV takes
 one source. Arithmetic takes one or two sources after the destination.
 Use either case-sensitive symbolic names or available numbered registers
-throughout. Read only previously written values. Decimal and 0x literals
+throughout. Read only previously written values. Decimal, 0x and 0b literals
 follow BAD-004 rules 1 and 2. Completion accepts a literal or a defined
 value. Markers are lowercase and occupy their own lines.
 
@@ -6857,6 +6857,59 @@ endprogram cargo
   and a stack-capable profile. An enforced stack-free profile must refuse
   any remaining stack use after allocation. An automatic choice must
   respect any enforced profile constraints.
+
+**BAD-007 · static data and Linux I/O.** The standalone Linux script
+prefix accepts an optional `import std.io`, then one optional `data {`
+block closed by `}` on its own line, before private definitions and entry.
+Names are unique case-sensitive ASCII identifiers within the data block.
+Properties distinguish storage names from script registers.
+
+```bad
+import std.io
+data {
+    const greeting.utf8z = "こんにちは、世界！\n"
+    const tag.8[3] = [0x42, 0, 0xff]
+    ticks.64 = 42
+    align 16 buffer.8[4096]
+}
+beginprogram
+    MOV sent, CALL write(greeting.addr, greeting.bytes)
+endprogram 0
+```
+
+* Use one declaration per line. Numeric widths are 8, 16, 32 or 64 bits.
+  An optional positive decimal array length counts elements. An initializer
+  has one integer per element, enclosed in brackets for an array. Accept
+  decimal, 0x hexadecimal and 0b binary with the BAD-004 literal range.
+  Store the low bits in little-endian order on the three Linux profiles.
+  Each object is limited to 16 MiB. Use `align N` before the declaration
+  to request a minimum byte alignment, a power of two through 4096.
+  Natural element alignment always applies.
+* A quoted initializer uses JSON string escapes. Default to UTF-8.
+  Explicit encodings are `.ascii`, `.utf8`, `.utf8z` and `.utf16le`.
+  Reject non-ASCII input for ASCII and interior zeros for UTF-8Z.
+  Only UTF-8Z adds a zero. No BOM or newline conversion is implicit.
+* Place initialized `const` objects in read-only storage, other initialized
+  objects in writable storage and bare numeric declarations in zero-filled
+  storage. No runtime heap allocation is required. `.addr` materializes
+  a 64-bit address. `.bytes` counts payload bytes and `.size` includes
+  a terminator. Neither includes alignment gaps between objects. `.units`
+  counts numeric elements or payload code units. Text also has `.scalars`.
+  These counts describe the initializer and never change after a store.
+* `LOAD.16 x, [p]` zero-extends the addressed value. `STORE.16 [p], x`
+  stores the low 16 bits. Widths and target overrides follow MOV. Use a
+  register or `object.addr` inside brackets. ADD and SUB on addresses use
+  byte offsets. Reject writes directly to const storage and accesses whose
+  known width exceeds the named object. Register addresses are raw. The
+  author must ensure alignment, permission, lifetime and bounds.
+* With the import, `CALL read(address, count)` and `CALL write(address, count)`
+  perform one Linux syscall on stdin or stdout through a private ABI wrapper.
+  Both require explicit CALL and symbolic registers. The import reserves
+  these names. Return the signed Linux result in R0 before caller restoration.
+  A negative value indicates an error. A read of zero bytes from a positive
+  request indicates EOF. Handle short transfers explicitly. Reject known
+  oversized counts on direct object addresses. The compiler inserts no
+  dynamic bounds check, scan, buffering or retry.
 
 #### Target blocks
 

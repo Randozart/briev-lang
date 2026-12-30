@@ -3,6 +3,7 @@
 //! Linux process scripts share the ordinary .bad instruction and allocation pipeline.
 //! Only a standalone root may supply an implicit entry. Imports use parse_bad.
 
+mod data;
 mod flow;
 mod functions;
 mod loops;
@@ -43,9 +44,11 @@ pub(crate) fn standalone(
         *offset = text.as_ptr() as usize - source.as_ptr() as usize;
     }
     let family = target.split('-').next().unwrap_or_default();
-    let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi, family, regs)? else {
+    let (prefix, code) = data::Data::split(&parser.lines);
+    let Some((mut functions, lines)) = Functions::collect(code, abi, family, regs)? else {
         return Ok(None);
     };
+    let data = data::Data::parse(prefix)?;
     let linux = matches!(
         target.strip_prefix(family),
         Some(
@@ -62,16 +65,26 @@ pub(crate) fn standalone(
         ));
     }
     let paired = lines[0].1 == "beginprogram";
+    functions.objects = data.objects.clone();
+    functions.io = data.io;
     functions.validate()?;
     functions.calls = std::mem::take(calls);
     let entry = &lines[usize::from(paired)..];
-    let mut script = lower_region(entry, &mut functions, Script::default())?;
+    let mut script = lower_region(
+        entry,
+        &mut functions,
+        Script {
+            objects: data.objects,
+            ..Script::default()
+        },
+    )?;
     if paired && script.status.is_none() {
         return Err("unclosed beginprogram: add endprogram on its own line".into());
     }
     let span = Span::new(0, source.len(), parser.lines[0].2, 0);
     let ranges = script.placement.finish()?;
-    let program = functions.finish(script, span)?;
+    let mut program = functions.finish(script, span)?;
+    program.items.extend(data.items);
     *calls = functions.calls;
     Ok(Some((program, ranges)))
 }
@@ -130,12 +143,13 @@ fn starts_script(line: &str) -> bool {
     let op = word.split(['.', '(']).next().unwrap_or_default();
     matches!(
         op.to_ascii_lowercase().as_str(),
-        "mov" | "add" | "sub" | "mul"
+        "mov" | "add" | "sub" | "mul" | "load" | "store"
     ) || matches!(word, "beginprogram" | "endprogram" | "pin" | "unpin")
 }
 
 #[derive(Default, Clone)]
 struct Script {
+    objects: data::Objects,
     body: Vec<BadBodyItem>,
     defined: HashMap<String, String>,
     placement: Placement,
@@ -155,7 +169,11 @@ struct Script {
 fn literal(text: &str, width: u32) -> Result<i64, String> {
     let value = match text.strip_prefix("0x") {
         Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => i128::from_str_radix(hex, 16),
-        _ => text.parse::<i128>(),
+        Some(_) => return Err(format!("invalid hexadecimal literal {text}")),
+        None if text.starts_with("0b") && text[2..].bytes().all(|b| matches!(b, b'0' | b'1')) => {
+            i128::from_str_radix(&text[2..], 2)
+        }
+        None => text.parse::<i128>(),
     }
     .map_err(|_| format!("invalid integer `{text}`: use decimal or 0x hexadecimal"))?;
     if value < -(1_i128 << (width - 1)) || value >= (1_i128 << width) {
@@ -219,9 +237,12 @@ fn operation<'a>(piece: &'a str, family: &str) -> Result<(String, u32, &'a str),
         (op, width(bits)?, args)
     };
     let op = op.to_ascii_lowercase();
-    if !matches!(op.as_str(), "mov" | "add" | "sub" | "mul") {
+    if !matches!(
+        op.as_str(),
+        "mov" | "add" | "sub" | "mul" | "load" | "store"
+    ) {
         return Err(format!(
-            "unsupported script instruction `{word}`: use MOV, ADD, SUB or MUL"
+            "unsupported script instruction `{word}`: use MOV, ADD, SUB, MUL, LOAD or STORE"
         ));
     }
     Ok((op, bits, args))
@@ -267,6 +288,9 @@ impl Script {
     }
 
     fn read(&mut self, text: &str, width: u32) -> Result<BadOperand, String> {
+        if let Some((name, field)) = text.split_once('.') {
+            return self.property(name, field, width);
+        }
         if !is_ident(text) {
             return literal(text, width).map(BadOperand::Int);
         }
@@ -297,6 +321,9 @@ impl Script {
     }
 
     fn instruction(&mut self, op: &str, width: u32, args: &str, span: Span) -> Result<(), String> {
+        if matches!(op, "load" | "store") {
+            return self.memory(op, width, args, span);
+        }
         let parts: Vec<_> = args.split(',').map(str::trim).collect();
         let (dst, inputs) = match (op, parts.as_slice()) {
             ("mov", [dst, src]) => (*dst, vec![self.read(src, width)?]),

@@ -344,3 +344,32 @@ AArch64 and 57 on RV64. Lower wins, so AArch64 calls and RV64 inlines.
 Both programs still return 42. The points estimate code and stack costs.
 They cannot tell you how many cycles the program takes on your CPU.
 Try adding INLINE to one invocation and see what happens to the other two.
+
+### What lives at an address?
+
+```bad
+import std.io
+data {
+    const message.utf8z = "Hi, π!\n"
+}
+beginprogram
+    CALL write(message.addr, message.bytes)
+endprogram 0
+```
+
+Predict the length before you run this. Six single-byte characters and
+the two bytes of π make eight payload bytes. The trailing zero occupies
+a ninth byte. Change `message.bytes` to `message.size` and inspect the
+output with `od -An -tx1` to see the extra zero. A pointer alone carries
+neither count.
+
+Now try [upper.bad](../examples/bad/upper.bad). A read fills at most 4096
+bytes. Suppose it returns three for the input `aπ`. LOAD.8 reads 97 at the
+cursor. Subtracting 32 gives 65, and STORE.8 writes A into the same byte.
+The two bytes of π are outside the lowercase ASCII range. Advancing the
+cursor by one visits each of them without changing either. Why does the
+write use the count returned by read instead of the full buffer size?
+
+Try changing the two comparison limits to 65 and 90 and replacing SUB
+with ADD on the byte. You now have a lowercase filter. Keep the loop that
+retries the unwritten suffix when a write returns a short count.

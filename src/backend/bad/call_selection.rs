@@ -32,6 +32,7 @@ fn estimate(program: &BadProgram, asm: &str) -> Cost {
             !line.is_empty()
                 && !line.starts_with(['.', '#', '@'])
                 && !line.starts_with("//")
+                && !line.starts_with("__bad_data_")
                 && !line.ends_with(':')
         })
         .count();

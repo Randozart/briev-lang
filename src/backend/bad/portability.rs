@@ -1160,7 +1160,7 @@ fn render_addressing(out: &mut String, _ledger: &PortabilityLedger) {
          Addresses are integer values built with ordinary arithmetic, then consumed by \
          `load`/`store` (address in operand 2) or `loadoff`/`storeoff` (base plus an immediate \
          displacement). `addr` materialises the address of a symbol. Sub-word loads and stores \
-         (`ldb`, `ldub`, `ldh`, `lduh`, `stb`, `sth`) select their width from the operation row. \
+         (`ldb`, `ldub`, `ldh`, `lduh`, `lduw`, `stb`, `sth`, `stw`) select their width from the operation row. \
          Displacements and alignment are target-owned and unchecked; no allocator chooses an \
          addressing mode.\n"
     );

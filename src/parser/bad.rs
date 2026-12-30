@@ -1542,6 +1542,7 @@ fn strip_comment(line: &str) -> &str {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
+            b'\\' if in_str => i += 1,
             b'"' => in_str = !in_str,
             b'/' if !in_str && i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
                 return &line[..i];

@@ -1,3 +1,10 @@
+## 2026-12-30 — Missing AArch64 narrow register names
+
+The [stream example](examples/bad/upper.bad) allocated R14 for a byte load.
+Its full-width name existed but the W14 template lookup failed. Supply both
+missing W14 and W15 rows. The [linked regression](tests/bad_script_data.rs)
+uses both explicitly and exercises automatic allocation on three CPUs.
+
 ## 2026-12-30 — Spilled moves stored an uninitialized scratch value
 
 The shared BLD allocator folded a spilled MOV into a store using operand

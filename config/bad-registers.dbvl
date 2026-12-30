@@ -134,6 +134,8 @@ r23.w: "aarch64:w26:callee";
 r24.w: "aarch64:w27:callee";
 r25.w: "aarch64:w28:callee";
 r13.w: "aarch64:w13:caller";
+r14.w: "aarch64:w14:caller";
+r15.w: "aarch64:w15:caller";
 
 f0: "x86_64:%xmm0:caller"; "aarch64:d0:caller"; "riscv64:fa0:caller"; "ptx:%f0:";
 f1: "x86_64:%xmm1:caller"; "aarch64:d1:caller"; "riscv64:fa1:caller"; "ptx:%f1:";

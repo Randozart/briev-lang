@@ -100,6 +100,9 @@ ok(`contributions (${con.grammars.length} grammars, ${con.languages.length} lang
 // the expected ABSENCE) must match the text.
 const positive = [
   // bad dialect — real files under examples/bad/, bad-dialect.md §Grammar
+  ["bad", "const greeting.utf8z = \"hello\"\n", "support.type.storage.bad", "bad: text storage"],
+  ["bad", "MOV n, greeting.bytes\n", "variable.other.property.bad", "bad: payload bytes"],
+  ["bad", "STORE.8 [p], value\n", "keyword.other.mnemonic.bad", "bad: byte store"],
   ["bad", "raw x86_64 boot_name\n", "meta.block.raw.bad", "bad: raw head + target + name"],
   ["bad", "end raw\n", "keyword.control.block.bad", "bad: end raw terminator"],
   ["bad", "MOV(32, x86_64:64) cargo, 6\n", "keyword.other.mnemonic.bad", "bad: width operation"],

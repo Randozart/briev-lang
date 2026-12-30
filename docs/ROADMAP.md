@@ -35,6 +35,13 @@ adds spill slots in private callees and preserves reload registers across calls.
 Additional register classes remain open. Integrate the matching AssemBLOCK
 and Briev-Site revisions together.
 
+**[DATA-01 first slice](plans/2026-12-30-223129-bad-script-data.md).**
+Linux scripts now support typed static arrays, encoded text, explicit
+alignment, address properties, narrow memory access and single-transfer
+stdin and stdout calls. [upper.bad](../examples/bad/upper.bad) handles
+multiple chunks and short writes. Next cover records, indexed addressing,
+embedded resources and the remaining system and hardware library layers.
+
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set
 of whole-program lowerings per target. Explicit CALL and INLINE remain fixed.
 The [call ledger](architecture/bad-dialect.md#private-integer-functions) explains

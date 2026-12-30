@@ -17,6 +17,8 @@ struct Definition<'a> {
 }
 
 pub(super) struct Functions<'a> {
+    pub(super) objects: super::data::Objects,
+    pub(super) io: bool,
     defs: BTreeMap<&'a str, Definition<'a>>,
     abi: &'a [String],
     family: &'a str,
@@ -77,6 +79,8 @@ impl<'a> Functions<'a> {
         regs: &'a super::BadRegisters,
     ) -> Result<Option<(Self, &'a [Line<'a>])>, String> {
         let mut this = Self {
+            objects: Default::default(),
+            io: false,
             defs: BTreeMap::new(),
             abi,
             family,
@@ -144,6 +148,11 @@ impl<'a> Functions<'a> {
 
     // Validate unused bodies too. Charge every expansion against one program budget.
     pub(super) fn validate(&mut self) -> Result<(), String> {
+        if self.io && (self.defs.contains_key("read") || self.defs.contains_key("write")) {
+            return Err(
+                "std.io owns read and write. Rename your definition or remove the import".into(),
+            );
+        }
         for name in self.defs.keys().copied().collect::<Vec<_>>() {
             let args = vec![BadOperand::Int(0); self.defs[name].params.len()];
             self.expand(&mut Script::default(), name, args)?;
@@ -245,20 +254,19 @@ impl<'a> Functions<'a> {
         script.write(dst.trim(), ("mov", width), vec![result], span)
     }
 
-    fn invoke(
+    fn check_invocation(
         &mut self,
-        script: &mut Script,
-        text: &str,
-        span: Span,
-    ) -> Result<BadOperand, String> {
-        let (prefix, rest) = split_ws(text);
-        let real = prefix.eq_ignore_ascii_case("call");
-        let expr = if real || prefix.eq_ignore_ascii_case("inline") {
-            rest
-        } else {
-            text
-        };
-        let (name, params) = signature(expr)?;
+        name: &str,
+        params: &[&str],
+        real: bool,
+        script: &Script,
+    ) -> Result<(), String> {
+        if self.io && matches!(name, "read" | "write") {
+            if !real || params.len() != 2 {
+                return Err(format!("use CALL {name}(address, byte_count) with std.io"));
+            }
+            return script.check_io(name, params[0], params[1]);
+        }
         let def = self
             .defs
             .get(name)
@@ -276,6 +284,24 @@ impl<'a> Functions<'a> {
                 params.len()
             ));
         }
+        Ok(())
+    }
+
+    fn invoke(
+        &mut self,
+        script: &mut Script,
+        text: &str,
+        span: Span,
+    ) -> Result<BadOperand, String> {
+        let (prefix, rest) = split_ws(text);
+        let real = prefix.eq_ignore_ascii_case("call");
+        let expr = if real || prefix.eq_ignore_ascii_case("inline") {
+            rest
+        } else {
+            text
+        };
+        let (name, params) = signature(expr)?;
+        self.check_invocation(name, &params, real, script)?;
         if *script.numbered.get_or_insert(false) {
             return Err("script calls require symbolic names. Replace numbered registers".into());
         }
@@ -332,6 +358,7 @@ impl<'a> Functions<'a> {
             .ok_or("inline expansion too large. Reduce repeated calls")?;
         self.active.push(name.into());
         let mut seed = Script {
+            objects: self.objects.clone(),
             namespace: format!("{}_", script.fresh()),
             next_id: script.next_id,
             numbered: Some(false),
@@ -400,6 +427,12 @@ impl<'a> Functions<'a> {
         let mut emitted = BTreeSet::new();
         while let Some(name) = self.called.pop_first() {
             if !emitted.insert(name.clone()) {
+                continue;
+            }
+            if self.io && matches!(name.as_str(), "read" | "write") {
+                program
+                    .items
+                    .push(super::data::io_wrapper(&name, self.abi, span));
                 continue;
             }
             let mut regs = self.abi[..self.defs[name.as_str()].params.len()].to_vec();

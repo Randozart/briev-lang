@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Convert ASCII lowercase until EOF. Preserve all other bytes.
+import std.io
+data {
+    align 16 buffer.8[4096]
+}
+beginprogram
+read_chunk:
+    MOV count, CALL read(buffer.addr, buffer.size)
+    JLT count, 0, failed
+    JZ count, done
+    MOV cursor, buffer.addr
+    MOV left, count
+next:
+    LOAD.8 byte, [cursor]
+    JLT byte, 97, advance
+    JGT byte, 122, advance
+    SUB byte, 32
+    STORE.8 [cursor], byte
+advance:
+    ADD cursor, 1
+    SUB left, 1
+    JNZ left, next
+    MOV cursor, buffer.addr
+flush:
+    MOV sent, CALL write(cursor, count)
+    JLE sent, 0, failed
+    ADD cursor, sent
+    SUB count, sent
+    JNZ count, flush
+    JMP read_chunk
+failed:
+    MOV status, 1
+    JMP exit
+done:
+    MOV status, 0
+exit:
+endprogram status
