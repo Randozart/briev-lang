@@ -19,7 +19,10 @@ CALL to a leaf. Namespaces, exports, non-leaf machine calls and spill-safe
 callable frames remain open.
 [CORE-03](plans/2026-12-30-154236-bad-target-cutover.md) requires explicit target
 blocks and colon rows in strict assembly. Scalar Linux scripts accept inline
-width lists. Integrate the matching AssemBLOCK and Briev-Site revisions together.
+width lists. [CORE-04, first slice](plans/2026-12-30-161531-playground-and-bad-placement.md)
+adds script entry pins, native exceptions, repinning, release and call
+preservation. Scoped placement, interval reuse, joins and additional
+register classes remain open. Integrate the matching AssemBLOCK and Briev-Site revisions together.
 
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers

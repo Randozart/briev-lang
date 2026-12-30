@@ -6401,7 +6401,7 @@ AssemBLOCK explanations from the same contracts.
 This contract governs the [progressive specialization rollout](../docs/plans/2026-12-30-100347-bad-v2-implementation.md).
 **Implemented subset.** A standalone Linux process on x86-64, AArch64
 or RV64 can use the two script forms below. Begin the file with a script
-instruction or a marker. Use case-insensitive MOV, ADD, SUB and MUL with
+instruction, pin or marker. Use case-insensitive MOV, ADD, SUB and MUL with
 the default 64 bits or an explicit .8, .16, .32 or .64 suffix. MOV takes
 one source. Arithmetic takes one or two sources after the destination.
 Use either case-sensitive symbolic names or available numbered registers
@@ -6418,7 +6418,7 @@ including inactive arms. The selection applies to this operation alone.
 
 Strict label-based assembly and definitions use the Target blocks grammar
 below. Script control flow, replacement blocks in scalar scripts, extensions
-and architecture-specific pinning remain staged.
+and scoped pins remain staged. See BAD-003 for script entry placement.
 
 **BAD-001.** Compare executions for the same selected target, ABI, entry
 state, runtime assumptions and permitted inputs. Compare the selected source
@@ -6536,6 +6536,23 @@ Reject unavailable classes, reserved locations and overlapping live owners,
 including implicit operands and subregister aliases. Preserve the constraints
 of stack, link, program-counter and read-only registers.
 
+**Current Linux script entry.** Use `pin cargo = R5` or
+`pin cargo(R5, x86_64:rsi, aarch64:x7, riscv64:a6)`. The fallback is
+a portable register or `auto` for ordinary allocation. Each family
+may appear once. Check all named exceptions against their own register
+tables, including inactive ones. Inside an exception, uppercase `R`
+denotes a portable location and lowercase names denote full-width native
+aliases. The selected location must map to an available integer R0–R15.
+The two immediate expansion registers are reserved. A second pin changes
+the placement. `unpin cargo` releases the active rule, including an auto
+fallback. A direct numbered read is allowed while its symbolic owner is
+initialized and pinned. Writes go through the owner. Native spellings
+in ordinary operands continue to denote symbolic names.
+
+Entry pins survive INLINE and CALL. Private definitions, scoped pins and
+control-flow joins do not yet accept placement statements. The following
+rules also specify the intended behavior of those later extensions.
+
 A first complete destination write can introduce a symbolic name. A pin may
 reserve a location before initialization. Neither a reservation nor reading
 an uninitialized destination creates a value. Read all inputs before writing
@@ -6637,7 +6654,7 @@ ways to specialize portable code by architecture.
 
 1. An inline exception belongs to the parenthesized parameter list of
    its operation or binding, as in `MOV(32, x86_64:64) cargo, 6` or
-   `pin cargo(R3, aarch64:x19)`. The override ends at the closing
+   `pin cargo(R3, aarch64:x7)`. The override ends at the closing
    parenthesis. It cannot contain a replacement instruction sequence.
 2. A replacement instruction or sequence belongs to an explicit `target`
    block. Use `target { … }` or `target … end target`. Only inside that

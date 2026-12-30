@@ -162,6 +162,17 @@ memory intrinsics, atomics/SIMD memory operations, GPU work-item intrinsics,
 and reactive/DOM/device forms. The full list and status vocabulary live in the
 kernel README and playground README.
 
+## Shared frontend boundary
+
+The browser compiles the modules listed in src/analysis/kernel.rs and
+src/hir/kernel.rs. Keep these lists beside the shared modules so Rust
+resolves their child modules normally. The interpreter needs the same
+checked call identities, pointer escape analysis, resource declarations
+and body bindings as the native frontend. The browser excludes native
+loop optimization, revision hashing and proof census reporting.
+Rebuild the kernel from the same checkout as brievc before generating
+the site. Run the artifact gate and real worker check after frontend changes.
+
 ## Verification record and remaining gaps
 
 Verified on 2026-12-19:

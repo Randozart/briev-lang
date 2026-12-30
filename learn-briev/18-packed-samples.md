@@ -154,3 +154,25 @@ Change that line to `MOV cargo, CALL triple(6)` and inspect the output again.
 Now find the call, the multiplication inside a separate function and the
 return instruction. All three versions deliver eighteen. On AArch64 the
 call instruction is spelled `bl`.
+
+## Keep a value across a call
+
+Open [pinned-cargo.bad](../examples/bad/pinned-cargo.bad). Predict the
+result before you run it. The fee function returns ten in R0. What happens
+to the 42 already there?
+
+```bad
+MOV cargo, 42
+pin cargo = R0
+MOV extra, CALL fee(6)
+pin cargo(R5, x86_64:rsi, aarch64:x7, riscv64:a6)
+ADD cargo, extra
+unpin cargo
+endprogram cargo
+```
+
+Use the complete file so the compiler can see the definition of fee.
+The caller saves 42, captures ten, then restores 42. The next pin moves
+42 to the selected register. Adding ten gives 52. Releasing the pin lets
+the compiler choose where to keep 52. Try replacing the second pin with
+`pin cargo = R5`. Compare the assembly and the exit status on each CPU.

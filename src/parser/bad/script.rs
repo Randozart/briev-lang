@@ -4,20 +4,24 @@
 //! Only a standalone root may supply an implicit entry. Imports use parse_bad.
 
 mod functions;
+mod placement;
 use super::{Parser, is_ident, split_ws};
 use crate::ast::bad::*;
+use crate::backend::bad::registry::BadRegisters;
 use crate::errors::Span;
 use functions::Functions;
+use placement::Placement;
 use std::collections::HashMap;
 
 pub(crate) fn standalone(
     source: &str,
     target: &str,
     abi: &[String],
+    regs: &BadRegisters,
 ) -> Result<Option<BadProgram>, String> {
     let parser = Parser::new(source);
     let family = target.split('-').next().unwrap_or_default();
-    let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi, family)? else {
+    let Some((mut functions, lines)) = Functions::collect(&parser.lines, abi, family, regs)? else {
         return Ok(None);
     };
     let linux = matches!(
@@ -60,13 +64,14 @@ fn starts_script(line: &str) -> bool {
     matches!(
         op.to_ascii_lowercase().as_str(),
         "mov" | "add" | "sub" | "mul"
-    ) || matches!(word, "beginprogram" | "endprogram")
+    ) || matches!(word, "beginprogram" | "endprogram" | "pin" | "unpin")
 }
 
 #[derive(Default)]
 struct Script {
     body: Vec<BadBodyItem>,
     defined: HashMap<String, String>,
+    placement: Placement,
     next_id: usize,
     numbered: Option<bool>,
     status: Option<(BadOperand, Span)>,
@@ -189,6 +194,15 @@ impl Script {
         if !is_ident(text) {
             return literal(text, width).map(BadOperand::Int);
         }
+        let lower = text.to_ascii_lowercase();
+        if let Some(owner) = self.placement.owner(&lower) {
+            return self
+                .defined
+                .get(owner)
+                .cloned()
+                .map(BadOperand::Name)
+                .ok_or_else(|| format!("uninitialized pin on {text}. Write {owner} first"));
+        }
         let name = self.name(text)?;
         self.defined
             .get(&name)
@@ -223,7 +237,11 @@ impl Script {
         let name = self.name(dst)?;
         // A fresh result keeps old operands live, including SUB a, b, a.
         let numbered = self.numbered == Some(true);
-        let result = if numbered { name.clone() } else { self.fresh() };
+        let result = match self.placement.live.get(&name) {
+            Some(reg) => reg.clone(),
+            None if numbered => name.clone(),
+            None => self.fresh(),
+        };
         self.defined.insert(name, result.clone());
         let dest = BadOperand::Name(result);
         if op != "mov" {
@@ -278,6 +296,7 @@ impl Script {
             reserved_regs.extend(self.defined.into_keys());
             reserved_regs.sort();
         }
+        reserved_regs.extend(self.placement.reserved);
         let exit = instr(
             "syscall",
             vec![BadOperand::Name("exit".into()), r0.clone(), r0.clone(), r0],

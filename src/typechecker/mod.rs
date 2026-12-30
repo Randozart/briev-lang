@@ -9581,6 +9581,7 @@ fn eliminate_proven_guards(
     }
     // PE-0 census: a proven guard that was not eliminated is an unconsumed
     // proof (fact exists, no consumer). Record regardless of the ledger gate.
+    #[cfg(not(target_arch = "wasm32"))]
     for (fn_name, ord, _cond) in proven.difference(&lowered) {
         crate::proof_census::record_proven_unconsumed(
             crate::proof_census::SiteKind::GuardBranch,
@@ -9616,6 +9617,7 @@ fn lower_guards(
                     lowered.insert(key);
                     *stmt = Statement::Block(Vec::new());
                     crate::proof_engine::ledger::record("guard", "guard-elimination");
+                    #[cfg(not(target_arch = "wasm32"))]
                     crate::proof_census::record_consumed(
                         crate::proof_census::SiteKind::GuardBranch,
                         "proven guard",

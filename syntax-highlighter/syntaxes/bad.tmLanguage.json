@@ -104,7 +104,7 @@
         },
         {
           "name": "keyword.control.bad",
-          "match": "^\\s*(beginprogram|endprogram|when|loop|while|break|continue|return|let|local)\\b"
+          "match": "^\\s*(beginprogram|endprogram|pin|unpin|when|loop|while|break|continue|return|let|local)\\b"
         },
         {
           "name": "keyword.other.declaration.bad",

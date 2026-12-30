@@ -291,6 +291,26 @@ fn script_result(body: &str) -> Result<u64, String> {
 
 // Source, equivalent three-operand reference, full result.
 const SCRIPTS: &[(&str, &str, u64)] = &[
+    (
+        "MOV cargo,42\npin cargo = R0\npin cargo = R5\nADD cargo,10\nunpin cargo\nendprogram cargo",
+        "mov r0,52\nendprogram r0",
+        52,
+    ),
+    (
+        "pin a = R1\nMOV.32 a,-1\npin a = R2\npin b = R1\nMOV b,9\nADD total,R2,b\nendprogram total",
+        "mov r0,4294967304\nendprogram r0",
+        4294967304,
+    ),
+    (
+        "pin a(R1, x86_64:rdi, aarch64:x2, riscv64:a4)\nMOV a,3\nMOV b,10\nSUB a,b,a\nunpin a\npin b = R1\nMOV b,5\nADD a,b\nendprogram a",
+        "mov r0,12\nendprogram r0",
+        12,
+    ),
+    (
+        "pin value(auto, x86_64:rdi)\nMOV value,42\nunpin value\nendprogram value",
+        "mov r0,42\nendprogram r0",
+        42,
+    ),
     (TRIPLE, "mov r0,6; mul r0,r0,3\nendprogram r0", 18),
     (PAIRED, "mov r0,6; mul r0,r0,3\nendprogram r0", 18),
     (
@@ -415,6 +435,11 @@ fn check_pressure(target: &str, dir: &std::path::Path) {
     }
     source.push_str("ADD val1, extra\nSUB val1, delta\nendprogram val1");
     run_script(target, dir, "pressure", &source, 152);
+    let pinned = format!("pin val1 = R0\n{source}").replace(
+        "MOV extra",
+        "pin val1 = R2\npin val16 = R0\nunpin val1\nMOV extra",
+    );
+    run_script(target, dir, "pressure_pinned", &pinned, 152);
 }
 
 fn run_script(target: &str, dir: &std::path::Path, name: &str, source: &str, expected: u8) {
@@ -442,6 +467,16 @@ fn run_scripts(target: &str) {
     for (name, source, expected) in [
         ("direct", EXPLICIT, 18),
         ("mixed", MIXED, 42),
+        (
+            "pinned_call",
+            "defn diff(x,y) {\nSUB x,y\nRET x\n}\npin a = R0\npin b = R1\nMOV a,7\nMOV b,30\nMOV delta,CALL diff(b,a)\nADD delta,a\nADD delta,b\nendprogram delta",
+            60,
+        ),
+        (
+            "pin_inline",
+            "defn twice(a) {\nADD a,a\nRET a\n}\npin a = R0\nMOV a,5\nMOV n,twice(a)\nADD n,a\nendprogram n",
+            15,
+        ),
         (
             "discard",
             "defn id(x) {\nRET x\n}\nCALL id(9)\nendprogram 7",
@@ -617,4 +652,37 @@ fn inline_widths_validate_even_inactive_arms() {
     let source = "MOV value,1\nADD(8, aarch64:16) value, 256\nendprogram value";
     assert!(bad::generate(source, "x86_64").is_err());
     assert!(bad::generate(source, "aarch64").is_ok());
+}
+
+#[test]
+fn pin_rejections_cover_uninitialized_conflicting_and_unavailable_locations() {
+    for source in [
+        "pin a = R1\nADD a, 1",
+        "pin a = R1\nendprogram R1",
+        "pin a = R0\npin b(R2, x86_64:rax)",
+        "pin a = R0\nMOV R0, 3",
+        "pin a = R15",
+        "pin a = R8",
+        "pin a = sp",
+        "pin a(R1, x86_64:eax)",
+        "pin a(R1, aarch64:w3)",
+        "pin a(R1, riscv64:a1, riscv64:a2)",
+        "pin a(R1, typo:rax)",
+        "pin R1 = R2",
+        "MOV a,6\nunpin a",
+        "defn f(a) {\npin a = R0\nRET a\n}\nMOV b,f(4)",
+    ] {
+        assert!(bad::generate(source, "x86_64").is_err(), "{source}");
+    }
+}
+
+#[test]
+fn target_pins_select_real_registers() {
+    let source =
+        "pin cargo(R1, x86_64:rdi, aarch64:x7, riscv64:a6)\nMOV cargo, 42\nendprogram cargo";
+    for (family, token) in [("x86_64", "%rdi"), ("aarch64", "x7"), ("riscv64", "a6")] {
+        let asm = bad::generate(source, family).unwrap();
+        let entry = asm.split_once("__bad_script_exit:").unwrap().0;
+        assert!(entry.matches(token).count() >= 2, "{entry}");
+    }
 }

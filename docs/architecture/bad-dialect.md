@@ -32,7 +32,7 @@ Run [triple.bad](../../examples/bad/triple.bad) with
 The shell receives status 18. The same source runs on AArch64 and RV64 Linux.
 Use `--emit-asm` in place of `--run` to inspect the generated entry and exit.
 
-Start with MOV, ADD, SUB, MUL or a lowercase script marker. Each instruction
+Start with MOV, ADD, SUB, MUL, pin or a lowercase script marker. Each instruction
 can use .8, .16, .32 or .64. The default width is 64. Use symbolic names
 or numbered registers from the selected target, with one style per script.
 A first write defines a name. The two-operand arithmetic form reads the
@@ -50,6 +50,25 @@ The allocator can use the Linux stack under register pressure. The
 symbolic unused-value lint above applies to authored label bodies.
 Imports and embedded bodies retain their existing parser. Use authored
 labels for branches, data or a freestanding machine entry.
+
+### Placement in the script entry
+
+[pinned-cargo.bad](../../examples/bad/pinned-cargo.bad) keeps 42 in R0
+across a call returning 10 in the same register. Before moving arguments,
+the caller copies initialized pins into temporary values that cross the
+call. The allocator keeps them in callee-saved registers or stack slots.
+The caller captures the result before restoring those pins. Inline helpers
+get a separate name environment.
+
+`pin cargo = R5` transfers the current bits. `unpin cargo` returns them to
+ordinary allocation. `pin cargo(auto, x86_64:rsi)` selects RSI on x86-64
+and ordinary allocation on the other families. A direct read of a pinned
+portable register sees its owner's value. A reservation alone cannot
+initialize a value. Script entry reserves every named physical destination
+against automatic allocation for the whole entry, even after release.
+Explicit pins can reuse released locations. This conservative policy can
+increase spills. Pins inside helpers, scoped pins, and register classes
+outside the mapped scalar integer set remain future work.
 
 ### Private integer functions
 

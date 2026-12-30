@@ -19,6 +19,7 @@ pub(super) struct Functions<'a> {
     defs: BTreeMap<&'a str, Definition<'a>>,
     abi: &'a [String],
     family: &'a str,
+    regs: &'a super::BadRegisters,
     called: BTreeSet<String>,
     active: Vec<String>,
     budget: usize,
@@ -70,11 +71,13 @@ impl<'a> Functions<'a> {
         lines: &'a [Line<'a>],
         abi: &'a [String],
         family: &'a str,
+        regs: &'a super::BadRegisters,
     ) -> Result<Option<(Self, &'a [Line<'a>])>, String> {
         let mut this = Self {
             defs: BTreeMap::new(),
             abi,
             family,
+            regs,
             called: BTreeSet::new(),
             active: Vec::new(),
             budget: 65536,
@@ -178,6 +181,12 @@ impl<'a> Functions<'a> {
         if word.is_empty() {
             return Err("empty instruction. Remove the extra separator".into());
         }
+        if matches!(word, "pin" | "unpin") {
+            if !self.active.is_empty() {
+                return Err("place pins in the script entry, outside private definitions".into());
+            }
+            return script.place(piece, self.family, self.regs, span);
+        }
         if !starts_script(piece) && invocation(piece) {
             self.invoke(script, piece, span)?;
             return Ok(());
@@ -251,6 +260,7 @@ impl<'a> Functions<'a> {
             .ok_or("inline expansion too large. Reduce repeated calls")?;
         self.active.push(name.into());
         let outer = std::mem::take(&mut script.defined);
+        let placement = std::mem::take(&mut script.placement);
         script.numbered = Some(false);
         for (&param, arg) in def.params.iter().zip(args) {
             if script.defined.contains_key(param) {
@@ -270,6 +280,7 @@ impl<'a> Functions<'a> {
             .read(result, 64)
             .map_err(|e| format!("RET in {name}: {e}"))?;
         script.defined = outer;
+        script.placement = placement;
         self.active.pop();
         Ok(value)
     }
@@ -292,6 +303,8 @@ impl<'a> Functions<'a> {
                 self.abi.len()
             ));
         }
+        // Snapshot before ABI staging, including permutations of argument registers.
+        let (args, saved) = script.suspend(args, span);
         self.reserved = self.reserved.max(args.len());
         self.called.insert(name.into());
         for (reg, arg) in self.abi.iter().zip(args) {
@@ -310,6 +323,11 @@ impl<'a> Functions<'a> {
             vec![result.clone(), BadOperand::Name("r0".into())],
             span,
         ));
+        for (reg, value) in saved {
+            script
+                .body
+                .push(instr("mov", vec![BadOperand::Name(reg), value], span));
+        }
         Ok(result)
     }
 
