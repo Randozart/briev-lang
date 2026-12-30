@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[BAD 2.0 delivery plan](plans/2026-12-30-100347-bad-v2-implementation.md) · planned.**
+Start BAD-000 with a strict compiler and consumer baseline at fa4e5d1c1.
+Stage BAD-001 observable semantics before changing optimization or syntax.
+The current compiler still uses `targ`. The proposed grammar requires an
+explicit parenthesized owner or a `target` block for every exception.
+
 **[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers
 declaration and header policies, including policies defined in Briev
