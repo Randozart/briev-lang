@@ -110,7 +110,47 @@ fn relative_code_path(path: &str) -> bool {
     path.starts_with("./") || path.starts_with("../")
 }
 
+// 2026-12-30: only raw, successfully parsed plain Briev can cross
+// revisions. Cap retained source and module count independently. These
+// are admission limits, not a bound on the heap size of a parsed tree.
+#[derive(Default)]
+struct ModuleParses {
+    previous: HashMap<PathBuf, (String, Vec<TopLevel>)>,
+    current: HashMap<PathBuf, (String, Vec<TopLevel>)>,
+    bytes: usize,
+    hits: usize,
+}
+
+impl ModuleParses {
+    fn lookup(&mut self, path: &Path, source: &str) -> Option<Vec<TopLevel>> {
+        let (old, items) = self.previous.remove(path)?;
+        if old != source {
+            return None;
+        }
+        let result = items.clone();
+        self.retain(path, old, items);
+        self.hits += 1;
+        Some(result)
+    }
+
+    fn retain(&mut self, path: &Path, source: String, items: Vec<TopLevel>) {
+        self.bytes += source.len();
+        self.current.insert(path.to_owned(), (source, items));
+    }
+
+    fn admits(&self, path: &Path, source: &str) -> bool {
+        path.extension().is_some_and(|ext| ext == "bv")
+            && self.current.len() < 128
+            && source.len() <= (4 << 20) - self.bytes
+    }
+}
+
 pub struct ImportResolver {
+    pub(crate) policies: Option<crate::policy::PolicyRegistry>,
+    policy_graph: crate::policy::Inheritance,
+    policy_ids: HashMap<ModuleKey, u32>,
+    policy_parent: Option<u32>,
+    parses: Option<Box<ModuleParses>>,
     canonical_modules: HashMap<PathBuf, ModuleKey>,
     loaded_modules:
         HashMap<ModuleKey, (Vec<TopLevel>, Vec<String>, Vec<Option<u32>>, PublicAliases)>,
@@ -444,7 +484,12 @@ impl ImportResolver {
             stdlib_path: None,
             board_name: None,
             in_progress: HashSet::new(),
-            registry: load_module_registry(),
+            registry: HashMap::new(),
+            parses: None,
+            policies: None,
+            policy_graph: Default::default(),
+            policy_ids: HashMap::new(),
+            policy_parent: None,
             resolved_paths: Vec::new(),
             input_files: Vec::new(),
             missing_candidates: Vec::new(),
@@ -624,6 +669,59 @@ impl ImportResolver {
         None
     }
 
+    fn parse_module(
+        &mut self,
+        specifier: &str,
+        resolved_path: &Path,
+        resolved_str: &str,
+        parse_source: String,
+    ) -> Result<Vec<TopLevel>, String> {
+        let mut cache = self
+            .parses
+            .as_mut()
+            .filter(|cache| cache.admits(resolved_path, &parse_source));
+        if let Some(hit) = cache
+            .as_mut()
+            .and_then(|c| c.lookup(resolved_path, &parse_source))
+        {
+            return Ok(hit);
+        }
+        // 2026-08-06 → 2026-09-25 (Wave 1 C2): imports now lex through the
+        // shared `lex_for_path` (formatted `.f` profiles layout-process,
+        // real token spans for error messages) — same entry as the root
+        // compile path, so an imported module parses EXACTLY like a root
+        // file of its dialect.
+        let tokens = crate::pipeline::lex_for_path(resolved_str, &parse_source)?;
+        let mut parser = crate::parser::Parser::new(tokens, &parse_source);
+        // 2026-12-30: the July parser compatibility fallback (warned
+        // since August) published an empty module after a failed edit.
+        // Only a successful parse can supply declarations to this revision.
+        let program = parser.parse_program().map_err(|error| {
+            format!(
+                "Cannot parse import '{}' at '{}'. Correct the imported source and retry.\n{error}",
+                specifier,
+                resolved_path.display()
+            )
+        })?;
+
+        if let Some(cache) = cache {
+            cache.retain(resolved_path, parse_source, program.clone());
+        }
+        Ok(program)
+    }
+
+    /// Reuse unchanged plain Briev parses from the last successful root.
+    /// Search, reads, preludes and resolution still run on every revision.
+    pub fn with_parse_cache(mut self) -> Self {
+        self.parses = Some(Box::default());
+        self
+    }
+
+    /// Number of imported modules that skipped parsing on this revision.
+    pub fn reused_modules(&self) -> usize {
+        self.parses.as_ref().map_or(0, |cache| cache.hits)
+    }
+
     /// Resolve every import in `items`, splicing resolved module items at
     /// the import sites. Public signature is unchanged since provenance
     /// landed (2026-09-25, Wave 1 C1): callers read the resolved origins
@@ -635,6 +733,14 @@ impl ImportResolver {
     ) -> Result<Vec<TopLevel>, String> {
         // The resolver records dependencies for one compilation. A new
         // root must repeat lookup even if an earlier resolution failed.
+        self.registry = load_module_registry();
+        self.policy_graph = Default::default();
+        self.policy_ids.clear();
+        self.policy_parent = None;
+        if let Some(cache) = &mut self.parses {
+            cache.hits = 0;
+            cache.bytes = 0;
+        }
         self.loaded_modules.clear();
         self.canonical_modules.clear();
         self.in_progress.clear();
@@ -647,14 +753,23 @@ impl ImportResolver {
         self.accelerated_module = None;
         self.root_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let root_origins = vec![None; items.len()];
-        let (mut items, origins, _aliases) =
-            self.resolve_imports_inner(items, root_origins, file_path)?;
+        let resolved = self.resolve_imports_inner(items, root_origins, file_path);
+        if let Some(cache) = &mut self.parses {
+            cache.previous = std::mem::take(&mut cache.current);
+            if resolved.is_err() {
+                cache.previous.clear();
+            }
+        }
+        let (mut items, origins, _aliases) = resolved?;
         // #288: carry provenance past later passes that reorder declarations.
         debug_assert_eq!(items.len(), origins.len());
         for (item, origin) in items.iter_mut().zip(&origins) {
             if let (TopLevel::RenderBlock(render), Some(origin)) = (item, origin) {
                 render.source_path = Some(self.modules[*origin as usize].source_path.clone());
             }
+        }
+        if self.policies.is_some() {
+            std::mem::take(&mut self.policy_graph).apply(&mut items, &origins);
         }
         self.item_origins = origins;
         Ok(items)
@@ -706,6 +821,7 @@ impl ImportResolver {
                     importer_reference_names(&items, &origins, importer_origin)
                 })
             };
+            self.policy_parent = importer_origin;
             let (resolved, resolved_origins, resolved_aliases) =
                 self.resolve_import(&import, file_path, importer_refs)?;
             if resolved_origins.contains(&importer_origin) {
@@ -1229,6 +1345,51 @@ impl ImportResolver {
         Ok(items)
     }
 
+    fn canonical_policy_edge(&mut self, identity: &Path) {
+        if self.policies.is_some()
+            && let Some(key) = self.canonical_modules.get(identity).cloned()
+        {
+            self.policy_edge(&key);
+        }
+    }
+
+    fn parse_import_unit(
+        &mut self,
+        key: &ModuleKey,
+        id: u32,
+        path: &Path,
+        source: String,
+    ) -> Result<Vec<TopLevel>, String> {
+        let display = path.to_string_lossy();
+        let Some(registry) = &self.policies else {
+            return self.parse_module(&key.specifier, path, &display, source);
+        };
+        let tokens = crate::pipeline::lex_for_path(&display, &source)?;
+        let mut parser = crate::parser::Parser::new(tokens, &source);
+        let (program, strict) = registry
+            .parse_unit(&mut parser)
+            .map_err(|error| format!("{display}: {error}"))?;
+        if strict {
+            self.policy_graph.strict.insert(id);
+        }
+        self.policy_ids.insert(key.clone(), id);
+        self.policy_edge(key);
+        Ok(program)
+    }
+
+    fn policy_edge(&mut self, key: &ModuleKey) {
+        if self.policies.is_none() {
+            return;
+        }
+        if let (Some(parent), Some(&id)) = (self.policy_parent, self.policy_ids.get(key)) {
+            self.policy_graph
+                .edges
+                .entry(parent)
+                .or_default()
+                .insert(id);
+        }
+    }
+
     fn resolve_import(
         &mut self,
         import: &Import,
@@ -1296,6 +1457,7 @@ impl ImportResolver {
         }
 
         let cache_key = ModuleKey::new(import, source_file);
+        self.policy_edge(&cache_key);
         if let Some((cached, sed_names, cached_origins, cached_aliases)) =
             self.loaded_modules.get(&cache_key)
         {
@@ -1512,6 +1674,7 @@ impl ImportResolver {
         let identity = resolved_path
             .canonicalize()
             .map_err(|error| format!("Cannot resolve {}: {error}", resolved_path.display()))?;
+        self.canonical_policy_edge(&identity);
         if let Some((cached, sed_names, origins, aliases)) = self
             .canonical_modules
             .get(&identity)
@@ -1554,7 +1717,7 @@ impl ImportResolver {
         // declarations today. Data kinds cannot reach here: the `.dbv`/
         // `.dbvl` arm above owns them (explicit data specifiers load typed
         // constants; implicit ones are the diagnostic-enrichment case).
-        let resolved_str = resolved_path.to_string_lossy().to_string();
+        let resolved_str = resolved_path.to_string_lossy();
         let parse_source = match classify(&resolved_path) {
             Some(SourceKind::Rendered) => {
                 crate::pipeline::preprocess_source_for_path(&resolved_str, &source)?.briev_source
@@ -1562,24 +1725,8 @@ impl ImportResolver {
             _ => source,
         };
 
-        // 2026-08-06 → 2026-09-25 (Wave 1 C2): imports now lex through the
-        // shared `lex_for_path` (formatted `.f` profiles layout-process,
-        // real token spans for error messages) — same entry as the root
-        // compile path, so an imported module parses EXACTLY like a root
-        // file of its dialect.
-        let tokens = crate::pipeline::lex_for_path(&resolved_str, &parse_source)?;
-        let mut parser = crate::parser::Parser::new(tokens, &parse_source);
-        // 2026-12-30: the July parser compatibility fallback (warned
-        // since August) published an empty module after a failed edit.
-        // Only a successful parse can supply declarations to this revision.
-        let mut imported_program = parser.parse_program().map_err(|error| {
-            format!(
-                "Cannot parse import '{}' at '{}'. Correct the imported source and retry.\n{error}",
-                import.path(),
-                resolved_path.display()
-            )
-        })?;
-
+        let mut imported_program =
+            self.parse_import_unit(&cache_key, m_id, &resolved_path, parse_source)?;
         self.run_module_prelude(import.path(), &resolved_str, &mut imported_program)?;
         // 2026-09-27 (interop Wave 2 C1 — the graft pattern, bridge design
         // record §"The graft pattern"): a `.sbv` module grafts its
@@ -3926,12 +4073,17 @@ mod tests {
         let src = dir.path().join("main.bv");
         fs::write(&src, "").unwrap();
 
-        let mut resolver = ImportResolver::new();
+        let mut resolver = ImportResolver::new().with_parse_cache();
         resolver.add_search_path(dir.path().to_path_buf());
+        resolver
+            .resolve_imports(import_program("mod", vec![]), &src)
+            .unwrap();
+        assert_eq!(resolver.modules.len(), 2);
         resolver.plugin_factory = Some(default_factory());
         let items = import_program("mod", vec![]);
         let result = resolver.resolve_imports(items, &src).unwrap();
 
+        assert_eq!(resolver.reused_modules(), 2);
         assert!(
             resolver.modules.iter().any(|m| m.specifier == "std/io.bv"),
             "native prelude's std bundle must load: {:?}",

@@ -543,26 +543,13 @@ fn run_fmt(args: &[String]) -> Result<(), String> {
     let file = file.ok_or("usage: brievc fmt <file.bv> [--stdout|--check]")?;
     let source =
         std::fs::read_to_string(file).map_err(|e| format!("cannot read '{}': {}", file, e))?;
-    let tokens =
-        briev_compiler::lexer::tokenize(&source).map_err(|e| format!("lex failed: {}", e))?;
-    let mut parser = briev_compiler::parser::Parser::new(tokens, &source);
-    let items = parser
-        .parse_program()
-        .map_err(|e| format!("parse failed: {}", e))?;
-    let formatted = briev_compiler::formatter::format_program_with_comments(&items, &source)
-        .map_err(|e| format!("format failed: {}", e))?;
+    let formatted = briev_compiler::formatter::format_source(&source)
+        .map_err(|e| format!("format failed: {e}"))?;
 
     if check {
         // Round-trip: reformat the formatted output and require a fixed point.
-        let tokens2 = briev_compiler::lexer::tokenize(&formatted)
-            .map_err(|e| format!("re-lex failed: {}", e))?;
-        let mut parser2 = briev_compiler::parser::Parser::new(tokens2, &formatted);
-        let items2 = parser2
-            .parse_program()
-            .map_err(|e| format!("re-parse of formatted output failed: {}", e))?;
-        let reformatted =
-            briev_compiler::formatter::format_program_with_comments(&items2, &formatted)
-                .map_err(|e| format!("re-format failed: {}", e))?;
+        let reformatted = briev_compiler::formatter::format_source(&formatted)
+            .map_err(|e| format!("re-format failed: {e}"))?;
         if formatted != reformatted {
             return Err(format!(
                 "formatting is not idempotent for '{}'\n--- first pass:\n{}\n--- second pass:\n{}",
