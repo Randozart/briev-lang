@@ -28,11 +28,12 @@ with 64 locals. Shallow scopes with repeated outer reads can still cost
 more. On four repository body edits, replay reused over 99% of callable
 annotations but changed median frontend time by less than 0.5% either way.
 Keep it opt-in. The [four-edit frontend profile](plans/2026-12-30-190531-frontend-edit-profile.md)
-puts 74–79% of pre-HIR frontend time in the checker. Sharing its seeded
-casting graph in an isolated experiment reduced frontend medians by
-20.1–21.6% on edits. Next, preserve the public graph API and isolate
-mutable registrations while removing repeated seed construction. Qualify
-that change before investigating state seeding and call proof preparation.
+puts 74–79% of pre-HIR frontend time in the checker. [Casting graphs](plans/2026-12-30-192530-casting-graph-seed.md)
+now share immutable seed tables while retaining graph-local registrations
+and the owned public API. The shorter paired repeat reduced warm frontend
+edit medians by 19.9–22.1%. The first run had inconsistent timings,
+including a first-compile slowdown that did not recur. Next remeasure
+state seeding and call proof preparation on this baseline.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level

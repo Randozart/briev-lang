@@ -1,11 +1,10 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::LazyLock;
 
 use crate::ast::PropertyValue;
 use crate::ast::Type;
 use crate::ast::top::{CastDirection, ProtocolDef};
 use crate::type_universe::TypeUniverse;
-
-// ── Lane Kinds ──────────────────────────────────────────────────────────
 
 // ── Lane Kinds ──────────────────────────────────────────────────────────
 
@@ -125,19 +124,10 @@ pub enum SpirvShape {
 /// `CastFrom(Bit)` is the sole user-extensible edge direction.
 #[derive(Debug, Clone)]
 pub struct CastingGraph {
-    /// Base protocol → base protocol direct lanes.
-    /// Indexed by (src_category, dst_category) where both are base protocol
-    /// category names (e.g., ("Int", "Float")).
-    base_lanes: HashMap<String, HashMap<String, LaneKind>>,
+    seed: &'static SeedTables,
+    /// Explicit resolver registrations shadow the seed only on this graph.
+    spirv_overrides: HashMap<(String, String), SpirvTypeResolver>,
 
-    /// 2026-11-22 (issues #153/#154/#155): variant-scoped lanes — an exact
-    /// (src_cat, src_var, dst_cat, dst_var) registration that OVERRIDES the
-    /// category route. A variant whose representation the base lane cannot
-    /// express needs its own door: a binary64 carrier parses/formats through
-    /// binary64 helpers, which the base (binary32) lane would truncate.
-    variant_lanes: HashMap<(String, String, String, String), LaneKind>,
-
-    /// Per-variant CastTo edges from proto declarations.
     /// Per-variant CastTo edges from proto declarations.
     /// Indexed by (category, variant_name).
     variant_edges: HashMap<(String, String), Vec<CastStep>>,
@@ -145,21 +135,8 @@ pub struct CastingGraph {
     /// Per-variant reverse edges (from CastFrom declarations).
     variant_reverse: HashMap<(String, String), Vec<CastStep>>,
 
-    /// Default variant per category (e.g., String→UTF8, Float→IEEE754, Char→unicode).
-    defaults: HashMap<String, String>,
-
     /// Type-level CastFrom(Bit) overrides: type_name → function_name.
     cast_from_bit_overrides: HashMap<String, String>,
-
-    /// Protocol (category, variant) → LLVM type resolver.
-    /// Used by resolve_llvm_type() to derive LLVM types from protocol + metadata.
-    protocol_llvm_types: HashMap<(String, String), LlvmTypeResolver>,
-
-    /// 2026-08-26 (§2.4): protocol (category, variant) → SPIR-V scalar
-    /// resolver. Same design as protocol_llvm_types but SPIR-V-native
-    /// semantics (Bool = OpTypeBool, Int = signedness operand); used by
-    /// resolve_spirv_shape().
-    protocol_spirv_types: HashMap<(String, String), SpirvTypeResolver>,
 
     /// 2026-08-03 (P1.5): proven-inverse variant pairs (category, a, b) —
     /// `b.CastFrom(base)(a.CastTo(base)(x)) == x` was proved symbolically/SMT,
@@ -175,7 +152,7 @@ pub struct CastingGraph {
     variant_cross_ops: HashMap<(String, String), HashMap<String, String>>,
 }
 
-/// One variant-scoped lane endpoint pair, for [`CastingGraph::set_variant_lane`].
+/// One variant-scoped lane endpoint pair, for [`SeedTables::set_variant_lane`].
 /// Four strings of the same shape are a context, not four parameters.
 struct VariantLane {
     src_cat: &'static str,
@@ -184,21 +161,40 @@ struct VariantLane {
     dst_var: &'static str,
 }
 
-impl CastingGraph {
-    /// Create a new casting graph seeded with all base protocol lanes.
-    pub fn new() -> Self {
-        let mut graph = CastingGraph {
-            base_lanes: HashMap::new(),
-            variant_lanes: HashMap::new(),
-            variant_edges: HashMap::new(),
-            variant_reverse: HashMap::new(),
-            defaults: HashMap::new(),
-            cast_from_bit_overrides: HashMap::new(),
-            protocol_llvm_types: HashMap::new(),
-            protocol_spirv_types: HashMap::new(),
-            inverse_pairs: HashSet::new(),
-            variant_cross_ops: HashMap::new(),
-        };
+/// 2026-12-30: checker contexts repeatedly built identical protocol tables.
+/// Share only compiler constants. Keep any future target or program inputs
+/// on CastingGraph. Ordered destination rows stabilize equal-length BFS ties.
+#[derive(Debug, Default)]
+struct SeedTables {
+    /// Base protocol → base protocol direct lanes.
+    /// Indexed by (src_category, dst_category) where both are base protocol
+    /// category names (e.g., ("Int", "Float")).
+    base_lanes: HashMap<String, BTreeMap<String, LaneKind>>,
+
+    /// 2026-11-22 (issues #153/#154/#155): variant-scoped lanes — an exact
+    /// (src_cat, src_var, dst_cat, dst_var) registration that OVERRIDES the
+    /// category route. A variant whose representation the base lane cannot
+    /// express needs its own door: a binary64 carrier parses/formats through
+    /// binary64 helpers, which the base (binary32) lane would truncate.
+    variant_lanes: HashMap<(String, String, String, String), LaneKind>,
+
+    /// Default variant per category (e.g., String→UTF8, Float→IEEE754, Char→unicode).
+    defaults: HashMap<String, String>,
+
+    /// Protocol (category, variant) → LLVM type resolver.
+    /// Used by resolve_llvm_type() to derive LLVM types from protocol + metadata.
+    protocol_llvm_types: HashMap<(String, String), LlvmTypeResolver>,
+
+    /// 2026-08-26 (§2.4): protocol (category, variant) → SPIR-V scalar
+    /// resolver. Same design as protocol_llvm_types but SPIR-V-native
+    /// semantics (Bool = OpTypeBool, Int = signedness operand); used by
+    /// resolve_spirv_shape().
+    protocol_spirv_types: HashMap<(String, String), SpirvTypeResolver>,
+}
+
+impl SeedTables {
+    fn new() -> Self {
+        let mut graph = Self::default();
         graph.seed_base_lanes();
         graph.seed_defaults();
         graph.seed_variant_lanes();
@@ -458,12 +454,6 @@ impl CastingGraph {
             .insert((category.to_string(), variant.to_string()), resolver);
     }
 
-    /// Get the LLVM type resolver for a (category, variant) pair.
-    pub fn get_llvm_type(&self, category: &str, variant: &str) -> Option<&LlvmTypeResolver> {
-        self.protocol_llvm_types
-            .get(&(category.to_string(), variant.to_string()))
-    }
-
     /// Seed the variant-scoped doors. 2026-11-22 (issues #153/#154/#155):
     /// the binary64 carrier (`Float64`, `Double`) must not inherit the
     /// binary32 String doors — parsing a decimal through `str_to_float`
@@ -542,6 +532,42 @@ impl CastingGraph {
         self.variant_lanes.insert(key, lane);
     }
 
+    /// Insert a base lane between two protocol categories.
+    fn set_lane(&mut self, src: &'static str, dst: &'static str, lane: LaneKind) {
+        self.base_lanes
+            .entry(src.to_string())
+            .or_default()
+            .insert(dst.to_string(), lane);
+    }
+
+    fn set_spirv_type(&mut self, category: &str, variant: &str, r: SpirvTypeResolver) {
+        self.protocol_spirv_types
+            .insert((category.to_owned(), variant.to_owned()), r);
+    }
+}
+
+impl CastingGraph {
+    /// Create an independent graph borrowing the compiler's protocol tables.
+    pub fn new() -> Self {
+        static SEED: LazyLock<SeedTables> = LazyLock::new(SeedTables::new);
+        Self {
+            seed: &SEED,
+            spirv_overrides: HashMap::new(),
+            variant_edges: HashMap::new(),
+            variant_reverse: HashMap::new(),
+            cast_from_bit_overrides: HashMap::new(),
+            inverse_pairs: HashSet::new(),
+            variant_cross_ops: HashMap::new(),
+        }
+    }
+
+    /// Get the LLVM type resolver for a (category, variant) pair.
+    pub fn get_llvm_type(&self, category: &str, variant: &str) -> Option<&LlvmTypeResolver> {
+        self.seed
+            .protocol_llvm_types
+            .get(&(category.to_string(), variant.to_string()))
+    }
+
     /// The variant-scoped lane for this exact endpoint pair, if registered.
     fn get_variant_lane(
         &self,
@@ -552,25 +578,17 @@ impl CastingGraph {
     ) -> Option<&LaneKind> {
         let norm = |cat: &str, var: &str| -> String {
             if var.is_empty() {
-                self.defaults.get(cat).cloned().unwrap_or_default()
+                self.seed.defaults.get(cat).cloned().unwrap_or_default()
             } else {
                 var.to_string()
             }
         };
-        self.variant_lanes.get(&(
+        self.seed.variant_lanes.get(&(
             src_cat.to_string(),
             norm(src_cat, src_var),
             dst_cat.to_string(),
             norm(dst_cat, dst_var),
         ))
-    }
-
-    /// Insert a base lane between two protocol categories.
-    fn set_lane(&mut self, src: &'static str, dst: &'static str, lane: LaneKind) {
-        self.base_lanes
-            .entry(src.to_string())
-            .or_default()
-            .insert(dst.to_string(), lane);
     }
 
     /// Every function symbol the graph can emit as a cast call (`ExtCall` /
@@ -596,12 +614,12 @@ impl CastingGraph {
             }
         }
         let mut names: Vec<String> = Vec::new();
-        for row in self.base_lanes.values() {
+        for row in self.seed.base_lanes.values() {
             for lane in row.values() {
                 collect(lane, &mut names);
             }
         }
-        for lane in self.variant_lanes.values() {
+        for lane in self.seed.variant_lanes.values() {
             collect(lane, &mut names);
         }
         for steps in self.variant_edges.values() {
@@ -621,14 +639,16 @@ impl CastingGraph {
 
     /// Get the lane from src_category to dst_category, if one exists.
     pub fn get_lane(&self, src_category: &str, dst_category: &str) -> Option<&LaneKind> {
-        self.base_lanes
+        self.seed
+            .base_lanes
             .get(src_category)
             .and_then(|inner| inner.get(dst_category))
     }
 
     /// Get the default variant for a category (empty string if none).
     pub fn default_variant(&self, category: &str) -> &str {
-        self.defaults
+        self.seed
+            .defaults
             .get(category)
             .map(|s| s.as_str())
             .unwrap_or("")
@@ -713,6 +733,7 @@ impl CastingGraph {
         // Category-keyed, not type-name-keyed (rule 18).
         if matches!(pd.category.as_str(), "String" | "Blob")
             && self
+                .seed
                 .defaults
                 .get(&pd.category)
                 .map(|d| d.as_str() != pd.name.as_str())
@@ -883,7 +904,8 @@ impl CastingGraph {
         let (src_var, dst_var) = if has_variant {
             (
                 if src_var.is_empty() {
-                    self.defaults
+                    self.seed
+                        .defaults
                         .get(src_cat)
                         .map(|s| s.as_str())
                         .unwrap_or(src_var)
@@ -891,7 +913,8 @@ impl CastingGraph {
                     src_var
                 },
                 if dst_var.is_empty() {
-                    self.defaults
+                    self.seed
+                        .defaults
                         .get(dst_cat)
                         .map(|s| s.as_str())
                         .unwrap_or(dst_var)
@@ -1061,7 +1084,7 @@ impl CastingGraph {
         }
         let canon = |cat: &str, var: &str| -> (String, String) {
             if var.is_empty() {
-                match self.defaults.get(cat) {
+                match self.seed.defaults.get(cat) {
                     Some(d) => (cat.to_string(), d.clone()),
                     None => (cat.to_string(), String::new()),
                 }
@@ -1081,6 +1104,7 @@ impl CastingGraph {
         // semantic garbage at a boundary. Everything else takes the full
         // BFS (base↔variant deltas, the base's content lanes).
         let src_at_default = self
+            .seed
             .defaults
             .get(&start.0)
             .map(|d| d == &start.1)
@@ -1088,6 +1112,7 @@ impl CastingGraph {
         let src_is_variant = !start.1.is_empty() && !src_at_default;
         let src_is_handle = matches!(start.0.as_str(), "Int" | "UInt" | "Data" | "Bit");
         let dst_at_default = self
+            .seed
             .defaults
             .get(&target.0)
             .map(|d| d == &target.1)
@@ -1168,7 +1193,7 @@ impl CastingGraph {
                 }
             }
             // Repr base lanes as intermediate hops.
-            if let Some(out_lanes) = self.base_lanes.get(&current.0) {
+            if let Some(out_lanes) = self.seed.base_lanes.get(&current.0) {
                 for (next_cat, lane) in out_lanes {
                     if !is_repr_lane(lane) {
                         continue;
@@ -1271,7 +1296,7 @@ impl CastingGraph {
             // round-trip between same-category variants would fabricate
             // paths the declaration set never made (B → A regression).
             if at_base {
-                if let Some(out_lanes) = self.base_lanes.get(&current.0) {
+                if let Some(out_lanes) = self.seed.base_lanes.get(&current.0) {
                     for (next_cat, lane) in out_lanes {
                         let neighbor = canon(next_cat, "");
                         if visited.insert(neighbor.clone()) {
@@ -1290,7 +1315,7 @@ impl CastingGraph {
             }
 
             // Fallback: try default variant of current category
-            if let Some(default_var) = self.defaults.get(&current.0) {
+            if let Some(default_var) = self.seed.defaults.get(&current.0) {
                 if current.1 != *default_var {
                     let default_target = (current.0.clone(), default_var.clone());
                     if visited.insert(default_target.clone()) {
@@ -1445,13 +1470,15 @@ impl CastingGraph {
 
     /// Register the SPIR-V resolver for a protocol (category, variant).
     pub fn set_spirv_type(&mut self, category: &str, variant: &str, r: SpirvTypeResolver) {
-        self.protocol_spirv_types
+        self.spirv_overrides
             .insert((category.to_string(), variant.to_string()), r);
     }
 
     fn get_spirv_type(&self, category: &str, variant: &str) -> Option<&SpirvTypeResolver> {
-        self.protocol_spirv_types
-            .get(&(category.to_string(), variant.to_string()))
+        let key = (category.to_owned(), variant.to_owned());
+        self.spirv_overrides
+            .get(&key)
+            .or_else(|| self.seed.protocol_spirv_types.get(&key))
     }
 
     /// 2026-11-09 (float-formats plan): width facts with BASE-CHAIN
@@ -1757,6 +1784,66 @@ pub fn derive_type_protocols(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn int_shape(graph: &CastingGraph, bits: u64) -> SpirvShape {
+        graph
+            .resolve_spirv_shape(&TypeUniverse::new(), &Type::int(), bits)
+            .unwrap()
+    }
+
+    #[test]
+    fn graph_registrations_stay_local_across_clones_and_fresh_contexts() {
+        let mut first = CastingGraph::new();
+        let before = first.clone();
+        first.set_spirv_type("Int", "", SpirvTypeResolver::IntWidth(false));
+        first.register_cast_from_bit("Sample", "decode");
+        first.register_inverse_pair("Sample", "a", "b");
+        let mut after = first.clone();
+        after.set_spirv_type("Int", "", SpirvTypeResolver::Fixed(SpirvScalar::Bool));
+        after.register_cast_from_bit("Sample", "other");
+        assert_eq!(int_shape(&after, 32), SpirvShape::Bool);
+        assert_eq!(
+            int_shape(&first, 32),
+            SpirvShape::Int {
+                bits: 32,
+                signed: false
+            }
+        );
+        assert_eq!(first.get_cast_from_bit("Sample"), Some("decode"));
+        assert!(after.is_inverse_pair("Sample", "a", "b"));
+        assert!(
+            first
+                .resolve_spirv_shape(&TypeUniverse::new(), &Type::int(), 7)
+                .is_err()
+        );
+        for graph in [before, CastingGraph::default()] {
+            assert_eq!(
+                int_shape(&graph, 64),
+                SpirvShape::Int {
+                    bits: 64,
+                    signed: true
+                }
+            );
+            assert_eq!(graph.get_cast_from_bit("Sample"), None);
+            assert!(!graph.is_inverse_pair("Sample", "a", "b"));
+        }
+    }
+
+    #[test]
+    fn concurrent_graphs_resolve_conflicting_overrides_independently() {
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for signed in [true, false] {
+                let ready = &ready;
+                scope.spawn(move || {
+                    let mut graph = CastingGraph::new();
+                    graph.set_spirv_type("Int", "", SpirvTypeResolver::IntWidth(signed));
+                    ready.wait();
+                    assert_eq!(int_shape(&graph, 16), SpirvShape::Int { bits: 16, signed });
+                });
+            }
+        });
+    }
 
     /// 2026-09-02 (plan fundamental-parent-membership): the AST-level
     /// protocol map derives bare-parent typedefs through the parent chain —

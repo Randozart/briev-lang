@@ -6,6 +6,27 @@
 
 ---
 
+## Casting graph lifetime (2026-12-30)
+
+[The seed experiment](../plans/2026-12-30-192530-casting-graph-seed.md)
+separates compiler constants from registrations made by a compilation.
+Each caller still owns a mutable `CastingGraph`. The process initializes
+the base and variant lanes, category defaults and built-in LLVM and SPIR-V
+resolver tables once, on first use. These tables contain resolver rules.
+A resolution still reads the supplied universe and target width.
+
+An explicit SPIR-V registration takes precedence over the built-in resolver
+at the same key. Variant, default and category fallback keep their existing
+order. A clone carries the current graph's registrations and can change
+them independently. User protocol edges, operator bindings, inverse proofs
+and raw bit conversion overrides belong to that graph alone.
+
+Base-lane destination rows iterate in category order so that equal-length
+breadth-first paths have a stable tie break. This preserves the priority of
+direct lanes and exact variant routes. Program-dependent data must remain
+outside the shared tables, even when it happens to be identical across
+several revisions.
+
 ## Reference evaluation of Data (2026-11-19)
 
 `Value::Data` carries the raw word separately from an Int atom. Its category
