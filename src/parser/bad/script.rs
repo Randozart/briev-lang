@@ -3,6 +3,8 @@
 //! Linux process scripts share the ordinary .bad instruction and allocation pipeline.
 //! Only a standalone root may supply an implicit entry. Imports use parse_bad.
 
+mod assets;
+pub(crate) use assets::{Assets, Dependency};
 mod data;
 mod flow;
 mod functions;
@@ -34,7 +36,7 @@ pub(crate) struct Site {
 pub(crate) fn standalone(
     source: &str,
     target: &str,
-    abi: &[String],
+    assets: &mut Assets,
     regs: &BadRegisters,
     calls: &mut Calls,
 ) -> Result<Option<(BadProgram, PinRanges)>, String> {
@@ -45,10 +47,11 @@ pub(crate) fn standalone(
     }
     let family = target.split('-').next().unwrap_or_default();
     let (prefix, code) = data::Data::split(&parser.lines);
-    let Some((mut functions, lines)) = Functions::collect(code, abi, family, regs)? else {
+    let abi = regs.abi_args(family);
+    let Some((mut functions, lines)) = Functions::collect(code, &abi, family, regs)? else {
         return Ok(None);
     };
-    let data = data::Data::parse(prefix)?;
+    let data = data::Data::parse(prefix, family, assets)?;
     let linux = matches!(
         target.strip_prefix(family),
         Some(
@@ -358,7 +361,7 @@ impl Script {
         };
         self.defined.insert(name, result.clone());
         let dest = BadOperand::Name(result);
-        if op != "mov" {
+        if op != "mov" && !op.starts_with("__mem_") {
             self.prepare_inputs(op, &dest, &mut inputs, span);
         }
         let mut operands = vec![dest.clone()];

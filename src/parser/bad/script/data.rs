@@ -4,6 +4,7 @@
 
 //! Static Linux script storage. Only compiler-built numeric directives reach GAS.
 mod address;
+use super::Assets;
 mod layout;
 use super::{
     BadDataLabel, BadDirective, BadOperand, BadTopLevel, Script, Span, instr, is_ident, literal,
@@ -17,6 +18,7 @@ pub(super) type Objects = Arc<Storage>;
 
 #[derive(Default, Clone)]
 pub(super) struct Storage {
+    family: String,
     values: BTreeMap<String, Object>,
     types: BTreeMap<String, Arc<Layout>>,
 }
@@ -41,6 +43,8 @@ pub(super) struct Data {
     pub items: Vec<BadTopLevel>,
     pub io: bool,
 }
+
+type Initializer<'a> = (&'a str, Image, Option<Arc<Layout>>);
 
 struct Image {
     align: usize,
@@ -159,12 +163,17 @@ impl Data {
         lines.split_at(start)
     }
 
-    pub(super) fn parse(prefix: &[Line<'_>]) -> Result<Self, String> {
+    pub(super) fn parse(
+        prefix: &[Line<'_>],
+        family: &str,
+        assets: &mut Assets,
+    ) -> Result<Self, String> {
         let io = prefix.first().is_some_and(|l| l.1 == "import std.io");
         let mut data = Self {
             io,
             ..Self::default()
         };
+        Arc::make_mut(&mut data.objects).family = family.into();
         let mut rows = &prefix[usize::from(io)..];
         while let Some(&(_, head, _)) = rows.first() {
             let end = rows
@@ -173,7 +182,7 @@ impl Data {
                 .ok_or("close the block with }")?;
             let body = &rows[1..end];
             if head == "data {" {
-                data.declarations(body)?;
+                data.declarations(body, assets)?;
             } else {
                 data.define(head, body)?;
             }
@@ -200,13 +209,13 @@ impl Data {
         Ok(())
     }
 
-    fn declarations(&mut self, rows: &[Line<'_>]) -> Result<(), String> {
+    fn declarations(&mut self, rows: &[Line<'_>], assets: &mut Assets) -> Result<(), String> {
         if rows.is_empty() {
             return Err("empty data block. Remove it or declare storage".into());
         }
         for &(offset, row, line) in rows {
             let span = Span::new(offset, offset + row.len(), line, 0);
-            self.declare(row, span)
+            self.declare(row, span, assets)
                 .map_err(|e| format!("bad: line {line}: {e}"))?;
         }
         Ok(())
@@ -238,7 +247,39 @@ impl Data {
         ))
     }
 
-    fn declare(&mut self, row: &str, span: Span) -> Result<(), String> {
+    fn initializer<'a>(
+        &self,
+        head: &'a str,
+        value: Option<&str>,
+        constant: bool,
+        assets: &mut Assets,
+    ) -> Result<Initializer<'a>, String> {
+        if let Some(("embed", path)) = value.map(super::split_ws) {
+            if !constant || !identifier(head) {
+                return Err("use const name = embed with no type suffix".into());
+            }
+            let size = assets.embed(head, path)?;
+            return Ok((
+                head,
+                Image {
+                    align: 1,
+                    content: Vec::new(),
+                    size,
+                    terminated: false,
+                    scalars: None,
+                },
+                None,
+            ));
+        }
+        if let Some((name, kind)) = head.split_once(':') {
+            let (img, layout) = self.record(kind.trim(), constant || value.is_some())?;
+            return Ok((name.trim(), img, Some(layout)));
+        }
+        let (name, kind) = head.split_once('.').unwrap_or((head, "utf8"));
+        Ok((name, image(kind, value, constant)?, None))
+    }
+
+    fn declare(&mut self, row: &str, span: Span, assets: &mut Assets) -> Result<(), String> {
         let (align, row) = alignment(row)?;
         let (keyword, rest) = super::split_ws(row);
         let constant = keyword == "const";
@@ -246,13 +287,7 @@ impl Data {
         let (head, value) = declaration
             .split_once('=')
             .map_or((declaration, None), |(h, v)| (h.trim(), Some(v.trim())));
-        let (name, mut img, record) = if let Some((name, kind)) = head.split_once(':') {
-            let (img, layout) = self.record(kind.trim(), constant || value.is_some())?;
-            (name.trim(), img, Some(layout))
-        } else {
-            let (name, kind) = head.split_once('.').unwrap_or((head, "utf8"));
-            (name, image(kind, value, constant)?, None)
-        };
+        let (name, mut img, record) = self.initializer(head, value, constant, assets)?;
         if !identifier(name)
             || self.objects.values.contains_key(name)
             || self.objects.types.contains_key(name)
@@ -430,15 +465,20 @@ impl Script {
         } else {
             (right, left)
         };
-        let base = self.address(address.trim(), op == "store", bits as usize / 8, span)?;
+        let mut addr = self.address(address.trim(), op == "store", bits as usize / 8, span)?;
         let (load, store) = match bits {
             8 => ("ldub", "stb"),
             16 => ("lduh", "sth"),
             32 => ("lduw", "stw"),
             _ => ("load", "store"),
         };
+        let core = if op == "load" { load } else { store };
+        let mnemonic = addr.suffix.map_or_else(
+            || core.to_owned(),
+            |suffix| format!("__mem_{core}_{suffix}"),
+        );
         if op == "load" {
-            return self.write(value.trim(), (load, 64), vec![base], span);
+            return self.write(value.trim(), (&mnemonic, 64), addr.args, span);
         }
         let mut src = self.read(value.trim(), bits)?;
         if matches!(src, BadOperand::Int(_)) {
@@ -446,7 +486,8 @@ impl Script {
             self.body.push(instr("mov", vec![tmp.clone(), src], span));
             src = tmp;
         }
-        self.body.push(instr(store, vec![src, base], span));
+        addr.args.insert(0, src);
+        self.body.push(instr(&mnemonic, addr.args, span));
         Ok(())
     }
 }

@@ -416,3 +416,27 @@ The full program uses an unsigned JHS before each iteration. A register
 can hold any bit pattern. An index of 3 would already be past the last
 line. Guard it before reading or writing. Try changing the third price
 from 7 to 8. Why does the total rise by three?
+
+### Read a sprite without opening a file at runtime
+
+In [sprite.bad](../examples/bad/sprite.bad) each byte represents eight pixels.
+The native compiler copies the file into read-only storage.
+
+```bad
+data {
+    align 8 const arrow = embed "assets/arrow.sprite"
+}
+MOV row, 2
+LOAD.8 pixels, arrow[row]
+endprogram pixels
+```
+
+Row numbering starts at zero. The third row is `00111100`, so the program
+returns 60. Try row 4 and predict the result. Alignment moves the beginning
+of the sprite while adjacent rows stay one byte apart. Keep the index below
+`arrow.units`, which is eight here.
+
+Run `brievc bad --portability --calls examples/bad/sprite.bad` to see the
+file length and digest. Compare the assembly from `--target x86_64` and
+`--target riscv64`. Look for the index inside the x86 load and a separate
+addition before the RV64 load.

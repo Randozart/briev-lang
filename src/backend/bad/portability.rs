@@ -1156,13 +1156,19 @@ fn render_addressing(out: &mut String, _ledger: &PortabilityLedger) {
     let _ = writeln!(out, "### Addressing\n");
     let _ = writeln!(
         out,
-        "The portable core does not synthesise x86-style base + index * scale addressing. \
+        "Strict core instructions use explicit addressing. \
          Addresses are integer values built with ordinary arithmetic, then consumed by \
          `load`/`store` (address in operand 2) or `loadoff`/`storeoff` (base plus an immediate \
          displacement). `addr` materialises the address of a symbol. Sub-word loads and stores \
          (`ldb`, `ldub`, `ldh`, `lduh`, `lduw`, `stb`, `sth`, `stw`) select their width from the operation row. \
          Displacements and alignment are target-owned and unchecked; no allocator chooses an \
-         addressing mode.\n"
+         addressing mode for strict code.\n\n\
+         Linux scripts fold encodable constant byte offsets into loads and stores. \
+         x86_64 loads can combine base, index times 1/2/4/8 and signed 32-bit displacement. \
+         AArch64 loads accept an unscaled or element-scaled index without displacement. \
+         RV64 uses shifts and adds with signed 12-bit displacement. Indexed stores form \
+         the base separately to keep at most two register inputs per instruction. \
+         Inspect the emitted assembly for fallback arithmetic.\n"
     );
     let _ = writeln!(out, "### Symbolic allocator\n");
     let _ = writeln!(

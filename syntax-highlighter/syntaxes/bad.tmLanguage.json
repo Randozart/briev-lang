@@ -74,6 +74,10 @@
           "match": "\\.(?:addr|bytes|size|units|scalars|align|stride|offset)\\b"
         },
         {
+          "name": "keyword.operator.embed.bad",
+          "match": "\\bembed\\b(?=\\s+\")"
+        },
+        {
           "name": "storage.type.bad",
           "match": "^\\s*(defn|alias|import|export|declarations|data|struct|align|const|bootstrap)\\b"
         },

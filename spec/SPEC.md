@@ -6959,6 +6959,22 @@ endprogram price
   ordinary integer storage. Foreign ABI, packed and device layouts require
   separate contracts.
 
+* In a native script data block, `align 8 const icon = embed "assets/icon.bin"`
+  declares immutable bytes with optional alignment. The path is a JSON
+  string relative to the source directory. Use normal path components and
+  a regular file resolving beneath that directory. Absolute paths, parent
+  traversal, escaping links, files over 16 MiB and missing source roots are
+  errors. Treat the source tree as stable during compilation.
+  Each distinct path is read once per selection. No encoding, padding
+  within the object or terminator is added. Stride is one. `.bytes`,
+  `.size` and `.units` equal the file length. There is no `.scalars`.
+  The call ledger's `assets` map records source-relative paths, byte counts
+  and BLAKE3 content digests. Include those inputs in external build keys.
+* The compiler can fold a displacement or scaled index into the memory
+  instruction. This preserves the same width, effective address and
+  dynamic index obligations. The [portability ledger](../docs/architecture/bad-portability-ledger.md#addressing)
+  describes current target choices.
+
 #### Target blocks
 
 A target block selects instructions at compile time inside a label or a

@@ -40,11 +40,11 @@ pub fn registries() -> (registry::BadIsa, registry::BadRegisters) {
 fn standalone(
     source: &str,
     target: &str,
-    isa: &registry::BadIsa,
+    isa: &mut registry::BadIsa,
     regs: &mut registry::BadRegisters,
-    scratch: (&str, Option<&str>),
+    inputs: call_selection::Inputs,
 ) -> Result<BadProgram, String> {
-    if let Some(selected) = call_selection::select(source, target, isa, regs, scratch)? {
+    if let Some(selected) = call_selection::select(source, target, isa, regs, inputs)? {
         return Ok(selected.program);
     }
     parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))
@@ -82,8 +82,17 @@ pub fn generate_with_notices(
     base_dir: Option<&std::path::Path>,
     friendly: bool,
 ) -> Result<(String, Vec<notices::Notice>), String> {
-    let (isa, mut regs) = registries();
-    let program = standalone(source, target_triple, &isa, &mut regs, ("auto", None))?;
+    let (mut isa, mut regs) = registries();
+    let program = standalone(
+        source,
+        target_triple,
+        &mut isa,
+        &mut regs,
+        call_selection::Inputs {
+            scratch: ("auto", None),
+            base_dir,
+        },
+    )?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)
@@ -142,8 +151,17 @@ pub fn generate_configured(
         scratch,
         reserve,
     } = options;
-    let (isa, mut regs) = registries();
-    let program = standalone(source, target_triple, &isa, &mut regs, (scratch, reserve))?;
+    let (mut isa, mut regs) = registries();
+    let program = standalone(
+        source,
+        target_triple,
+        &mut isa,
+        &mut regs,
+        call_selection::Inputs {
+            scratch: (scratch, reserve),
+            base_dir,
+        },
+    )?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)

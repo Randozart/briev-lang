@@ -77,22 +77,29 @@ struct Trial {
 
 pub(super) struct Selection {
     pub program: BadProgram,
+    assets: BTreeMap<String, script::Dependency>,
     plan: Calls,
     trials: Vec<Trial>,
     cost: Cost,
+}
+
+pub(super) struct Inputs<'a> {
+    pub scratch: (&'a str, Option<&'a str>),
+    pub base_dir: Option<&'a std::path::Path>,
 }
 
 struct Compiler<'a> {
     source: &'a str,
     target: &'a str,
     family: &'a str,
-    isa: &'a BadIsa,
+    isa: &'a mut BadIsa,
+    assets: script::Assets<'a>,
     scratch: (&'a str, Option<&'a str>),
 }
 
 impl Compiler<'_> {
     fn compile(
-        &self,
+        &mut self,
         regs: &mut BadRegisters,
         outlined: BTreeSet<usize>,
     ) -> Result<Option<Selection>, String> {
@@ -100,12 +107,12 @@ impl Compiler<'_> {
             outlined,
             ..Calls::default()
         };
-        let abi = regs.abi_args(self.family);
         let Some((script, pins)) =
-            script::standalone(self.source, self.target, &abi, regs, &mut plan)?
+            script::standalone(self.source, self.target, &mut self.assets, regs, &mut plan)?
         else {
             return Ok(None);
         };
+        self.isa.install_memory(self.family);
         let mut program = crate::backend::bld::alloc::allocate_script(
             script,
             self.isa,
@@ -119,13 +126,14 @@ impl Compiler<'_> {
         let cost = estimate(&program, &lower.run(&program)?);
         Ok(Some(Selection {
             program,
+            assets: BTreeMap::new(),
             plan,
             cost,
             trials: Vec::new(),
         }))
     }
 
-    fn compare(&self, best: &mut Selection, regs: &mut BadRegisters, offsets: Vec<usize>) {
+    fn compare(&mut self, best: &mut Selection, regs: &mut BadRegisters, offsets: Vec<usize>) {
         let mut choice = best.plan.outlined.clone();
         let inline = choice.contains(&offsets[0]);
         for id in &offsets {
@@ -184,24 +192,28 @@ fn alternatives(sites: &BTreeMap<usize, Site>) -> Vec<Vec<usize>> {
 pub(super) fn select(
     source: &str,
     target: &str,
-    isa: &BadIsa,
+    isa: &mut BadIsa,
     regs: &mut BadRegisters,
-    scratch: (&str, Option<&str>),
+    inputs: Inputs,
 ) -> Result<Option<Selection>, String> {
     let family = target.split('-').next().unwrap_or(target);
-    let compiler = Compiler {
+    let mut compiler = Compiler {
         source,
         target,
         family,
         isa,
-        scratch,
+        scratch: inputs.scratch,
+        assets: script::Assets::default(),
     };
+    compiler.assets.root = inputs.base_dir;
     let Some(mut best) = compiler.compile(regs, BTreeSet::new())? else {
         return Ok(None);
     };
     for group in alternatives(&best.plan.sites).into_iter().take(LIMIT) {
         compiler.compare(&mut best, regs, group);
     }
+    compiler.assets.expand(&mut best.program);
+    best.assets = compiler.assets.manifest;
     Ok(Some(best))
 }
 
@@ -223,6 +235,7 @@ struct Report<'a> {
     cost: Cost,
     sites: Vec<Decision<'a>>,
     trials: &'a [Trial],
+    assets: &'a BTreeMap<String, script::Dependency>,
 }
 
 impl Selection {
@@ -263,14 +276,33 @@ impl Selection {
             cost: self.cost,
             sites,
             trials: &self.trials,
+            assets: &self.assets,
         }
     }
 }
 
 pub fn ledger(source: &str, target: &str, format: &str) -> Result<String, String> {
-    let (isa, mut regs) = super::registries();
-    let best = select(source, target, &isa, &mut regs, ("auto", None))?
-        .ok_or("use a standalone Linux integer script for the call ledger")?;
+    ledger_at(source, target, format, None)
+}
+
+pub fn ledger_at(
+    source: &str,
+    target: &str,
+    format: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
+    let (mut isa, mut regs) = super::registries();
+    let best = select(
+        source,
+        target,
+        &mut isa,
+        &mut regs,
+        Inputs {
+            scratch: ("auto", None),
+            base_dir,
+        },
+    )?
+    .ok_or("use a standalone Linux integer script for the call ledger")?;
     let report = best.report(target);
     match format {
         "json" => serde_json::to_string_pretty(&report).map_err(|e| e.to_string()),
@@ -305,6 +337,17 @@ fn markdown(report: &Report<'_>) -> String {
             t.offsets, t.alternative, t.before.score, score, t.reason
         )
         .unwrap();
+    }
+    if !report.assets.is_empty() {
+        out.push_str("\n## Embedded files\n\n");
+        for (path, file) in report.assets {
+            writeln!(
+                out,
+                "    {path:?}  {} bytes  BLAKE3 {}",
+                file.bytes, file.blake3
+            )
+            .unwrap();
+        }
     }
     out
 }

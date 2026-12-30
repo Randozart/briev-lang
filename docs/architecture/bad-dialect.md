@@ -79,12 +79,27 @@ share immutable field offsets, type sizes and object extents. A stronger
 base alignment leaves element stride unchanged.
 
 The location resolver checks typed widths, literal indices and direct const
-writes. It folds constant byte offsets and emits ordinary address, multiply
-and add instructions for dynamic terms. The existing register allocator
-handles these temporaries, so the call ledger includes their instruction
-cost. Inspect the emitted assembly for the exact sequence. Target-specific
-address fusion is still pending. Explicit pointer arithmetic and register
-indices require caller-supplied bounds and alignment checks.
+writes. The script compiler installs private memory forms derived from
+the selected core ISA templates. Constant byte offsets fit signed 32 bits
+on x86_64, signed 12 on RV64 or 0 through 4095 natural elements on AArch64.
+x86_64 can load with base, scaled index and displacement together. AArch64
+loads can add an index scaled by one or the access width with no displacement.
+Indexed stores compute the base separately so spills need at most two
+simultaneous input reloads. Fallback arithmetic uses shifts for power-of-two
+strides and multiplication otherwise. Inspect the emitted assembly to see
+the selected sequence. Explicit pointers and register indices still need
+caller-supplied bounds and alignment checks.
+
+### Embedded resources
+
+[sprite.bad](../../examples/bad/sprite.bad) embeds an eight-row arrow.
+All call trials use one snapshot per relative path and reserve the same
+extent. Only the selected program expands those placeholders into numeric
+byte directives. Paths never enter assembler syntax. Each CLI invocation
+reads the assets afresh. External builders can track the sorted `assets`
+map from `brievc bad --portability --calls file.bad --format json`.
+A same-length edit changes the BLAKE3 digest. File embedding requires a
+native host and a supplied source directory.
 
 ### Forward branches
 

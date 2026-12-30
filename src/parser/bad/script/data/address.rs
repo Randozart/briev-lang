@@ -21,6 +21,20 @@ fn location(text: &str) -> Result<(&str, Option<&str>, Option<&str>), String> {
     Ok((name, Some(index), field))
 }
 
+pub(super) struct Address {
+    pub suffix: Option<String>,
+    pub args: Vec<BadOperand>,
+}
+
+impl Address {
+    fn plain(base: BadOperand) -> Self {
+        Self {
+            suffix: None,
+            args: vec![base],
+        }
+    }
+}
+
 impl Script {
     pub(super) fn address(
         &mut self,
@@ -28,7 +42,7 @@ impl Script {
         store: bool,
         size: usize,
         span: Span,
-    ) -> Result<BadOperand, String> {
+    ) -> Result<Address, String> {
         if let Some(raw) = text.strip_prefix('[') {
             let raw = raw
                 .strip_suffix(']')
@@ -73,7 +87,7 @@ impl Script {
             ));
         }
         let base = self.property(name, "addr", 64)?;
-        Ok(self.effective(base, index, (stride, offset), span))
+        Ok(self.effective((base, index), (stride, offset), (store, size), span))
     }
 
     fn raw_address(
@@ -82,7 +96,7 @@ impl Script {
         store: bool,
         size: usize,
         span: Span,
-    ) -> Result<BadOperand, String> {
+    ) -> Result<Address, String> {
         let mut terms = raw.split('+').map(str::trim);
         let first = terms.next().unwrap_or_default();
         let base = self.read(first, 64)?;
@@ -91,7 +105,7 @@ impl Script {
         }
         let Some(term) = terms.next() else {
             self.check_range(first, store, Some(size))?;
-            return Ok(base);
+            return Ok(Address::plain(base));
         };
         let (index, scale) = term.split_once('*').unwrap_or((term, "1"));
         let scale = match scale.trim() {
@@ -119,30 +133,68 @@ impl Script {
             _ => None,
         };
         self.check_range(first, store, limit)?;
-        Ok(self.effective(base, index, (scale, offset), span))
+        Ok(self.effective((base, index), (scale, offset), (store, size), span))
     }
 
     fn effective(
         &mut self,
-        base: BadOperand,
-        index: BadOperand,
+        (base, index): (BadOperand, BadOperand),
         (stride, offset): (usize, usize),
+        (store, size): (bool, usize),
         span: Span,
-    ) -> BadOperand {
-        let delta = match index {
-            BadOperand::Int(n) => {
-                BadOperand::Int(n.wrapping_mul(stride as i64).wrapping_add(offset as i64))
+    ) -> Address {
+        if let BadOperand::Int(n) = index {
+            let delta = n.wrapping_mul(stride as i64).wrapping_add(offset as i64);
+            return self.displaced(base, delta, size, span);
+        }
+        // A store would require three simultaneous source reloads. Keep its
+        // address in a temporary so two scratch registers are always enough.
+        if !store && matches!(stride, 1 | 2 | 4 | 8) {
+            let suffix = Some(format!("idx{stride}"));
+            match self.objects.family.as_str() {
+                "x86_64" if i32::try_from(offset).is_ok() => {
+                    return Address {
+                        suffix,
+                        args: vec![base, index, BadOperand::Int(offset as i64)],
+                    };
+                }
+                "aarch64" if offset == 0 && (stride == 1 || stride == size) => {
+                    return Address {
+                        suffix,
+                        args: vec![base, index],
+                    };
+                }
+                _ => {}
             }
-            _ => {
-                let scaled = if stride == 1 {
-                    index
-                } else {
-                    self.combine("mul", index, BadOperand::Int(stride as i64), span)
-                };
-                self.combine("add", scaled, BadOperand::Int(offset as i64), span)
-            }
+        }
+        let scaled = match stride {
+            1 => index,
+            n if n.is_power_of_two() => self.combine(
+                "shl",
+                index,
+                BadOperand::Int(n.trailing_zeros().into()),
+                span,
+            ),
+            _ => self.combine("mul", index, BadOperand::Int(stride as i64), span),
         };
-        self.combine("add", base, delta, span)
+        let base = self.combine("add", base, scaled, span);
+        self.displaced(base, offset as i64, size, span)
+    }
+
+    fn displaced(&mut self, base: BadOperand, delta: i64, size: usize, span: Span) -> Address {
+        let fits = match self.objects.family.as_str() {
+            "x86_64" => i32::try_from(delta).is_ok(),
+            "aarch64" => delta >= 0 && delta % size as i64 == 0 && delta / size as i64 <= 4095,
+            "riscv64" => (-2048..=2047).contains(&delta),
+            _ => false,
+        };
+        if fits && delta != 0 {
+            return Address {
+                suffix: Some("off".into()),
+                args: vec![base, BadOperand::Int(delta)],
+            };
+        }
+        Address::plain(self.combine("add", base, BadOperand::Int(delta), span))
     }
 
     fn combine(&mut self, op: &str, left: BadOperand, right: BadOperand, span: Span) -> BadOperand {
@@ -151,7 +203,9 @@ impl Script {
         }
         let out = BadOperand::Name(self.fresh());
         let mut args = [left, right];
-        self.prepare_inputs(op, &out, &mut args, span);
+        if op != "shl" {
+            self.prepare_inputs(op, &out, &mut args, span);
+        }
         let [a, b] = args;
         self.body.push(instr(op, vec![out.clone(), a, b], span));
         out

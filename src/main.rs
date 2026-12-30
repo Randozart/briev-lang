@@ -1455,10 +1455,11 @@ fn run_bad_portability(args: &[String]) -> Result<(), String> {
     }
     if let Some(path) = calls {
         let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        let report = briev_compiler::backend::bad::call_selection::ledger(
+        let report = briev_compiler::backend::bad::call_selection::ledger_at(
             &source,
             target.unwrap_or("x86_64"),
             format,
+            std::path::Path::new(path).parent(),
         )?;
         println!("{report}");
         return Ok(());

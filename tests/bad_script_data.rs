@@ -52,6 +52,13 @@ fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     std::fs::write(path.join("main.bad"), src).unwrap();
+    std::fs::create_dir(path.join("assets")).unwrap();
+    std::fs::write(
+        path.join("assets/arrow.sprite"),
+        include_bytes!("../examples/bad/assets/arrow.sprite"),
+    )
+    .unwrap();
+    std::fs::write(path.join("bytes.dat"), (0..=255u8).collect::<Vec<_>>()).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
         .current_dir(path)
         .args(["bad", "main.bad", "--target", cpu])
@@ -84,6 +91,39 @@ fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
 
 fn exercise(cpu: &str) {
     records(cpu);
+    pressure(cpu);
+    run(
+        cpu,
+        "data {\nb.8[32776]\n}\nSTORE.8 [b.addr + 2047], 10\nSTORE.16 [b.addr + 2048], 11\nSTORE.32 [b.addr + 16384], 12\nSTORE [b.addr + 32768], 9\nLOAD.8 x, [b.addr + 2047]\nLOAD.16 y, [b.addr + 2048]\nADD x,y\nLOAD.32 y, [b.addr + 16384]\nADD x,y\nLOAD y, [b.addr + 32768]\nADD x,y\nendprogram x",
+        b"",
+        b"",
+        42,
+    );
+    run(
+        cpu,
+        include_str!("../examples/bad/sprite.bad"),
+        b"",
+        b"",
+        60,
+    );
+    run(
+        cpu,
+        r#"import std.io
+data {
+    const raw = embed "bytes.dat"
+    const copy = embed "bytes.dat"
+}
+CALL write(raw.addr, raw.bytes)
+MOV i, 255
+LOAD.8 last, copy[i]
+ADD last, raw.units
+ADD last, copy.size
+endprogram last"#,
+        b"",
+        &(0..=255u8).collect::<Vec<_>>(),
+        255,
+    );
+    run(cpu, INDEXED, b"", b"", 42);
     let mut expected = "こんにちは、世界！\n".as_bytes().to_vec();
     expected.extend([61, 216, 0, 222, 101, 0, 1, 3, 66, 0, 255, 34, 47, 47]);
     expected.extend([255, 255, 255, 255, 0, 0, 0, 0, 205, 171, 0, 0, 255, 0, 0, 0]);
@@ -282,4 +322,113 @@ fn rejects_invalid_layouts_and_accesses() {
         );
         assert!(bad::generate(&src, "x86_64").is_err(), "{op}");
     }
+}
+
+const INDEXED: &str = "data {\nitems.32[4]\n}\nMOV i, 1\nSTORE.32 items[1], 21\nLOAD.32 x, items[i]\nSTORE.32 [items.addr + i * 4 + 8], x\nLOAD.32 i, [items.addr + i * 4 + 8]\nADD i, x\nendprogram i";
+
+#[test]
+fn native_address_forms() {
+    for (cpu, patterns) in [
+        ("x86_64", ["4(%", ",4)", "8(%"]),
+        ("aarch64", [", #4]", ", lsl #2]", ", #8]"]),
+        ("riscv64", ["4(", "slli", "8("]),
+    ] {
+        let asm = bad::generate(INDEXED, cpu).unwrap();
+        assert!(
+            patterns.iter().all(|pattern| asm.contains(pattern)),
+            "{cpu} expected {patterns:?} in {asm}"
+        );
+    }
+}
+
+#[test]
+fn embedded_file_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let src = "data {\nconst a = embed \"file name\"\nconst b = embed \"file name\"\n}\nLOAD.8 x, a[0]\nendprogram x";
+    assert!(bad::generate(src, "x86_64").is_err());
+    std::fs::write(root.join("main.bad"), src).unwrap();
+    for bytes in [[0, 255], [1, 254]] {
+        std::fs::write(root.join("file name"), bytes).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .args(["bad", "--portability", "--calls"])
+            .arg(root.join("main.bad"))
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["assets"].as_object().unwrap().len(), 1);
+        assert_eq!(report["assets"]["file name"]["bytes"], 2);
+        assert_eq!(
+            report["assets"]["file name"]["blake3"],
+            blake3::hash(&bytes).to_hex().as_str()
+        );
+        let asm = bad::generate_with(src, "x86_64", false, Some(root), true).unwrap();
+        assert_eq!(
+            asm.matches(&format!("{},{}", bytes[0], bytes[1])).count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn invalid_embeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("src");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(dir.path().join("outside"), b"x").unwrap();
+    std::fs::write(root.join("ok"), b"x").unwrap();
+    std::fs::File::create(root.join("large"))
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../outside", root.join("escape")).unwrap();
+    let generate = |row: &str, op: &str| {
+        bad::generate_with(
+            &format!("data {{\n{row}\n}}\n{op}\nendprogram 0"),
+            "x86_64",
+            false,
+            Some(&root),
+            true,
+        )
+    };
+    for path in [
+        "../outside",
+        "escape",
+        "missing",
+        ".",
+        "large",
+        root.join("ok").to_str().unwrap(),
+    ] {
+        assert!(
+            generate(&format!("const a = embed {path:?}"), "").is_err(),
+            "{path}"
+        );
+    }
+    for row in [
+        "a = embed \"ok\"",
+        "const a.8 = embed \"ok\"",
+        "const a = embed ok",
+    ] {
+        assert!(generate(row, "").is_err(), "{row}");
+    }
+    for op in ["STORE.8 a[0], 1", "LOAD.8 x, a[1]", "MOV n, a.scalars"] {
+        assert!(generate("const a = embed \"ok\"", op).is_err(), "{op}");
+    }
+}
+
+fn pressure(cpu: &str) {
+    use std::fmt::Write;
+    let mut src = String::from("data {\nitems.32[2]\n}\n");
+    for i in 0..32 {
+        writeln!(src, "MOV val{i}, 1").unwrap();
+    }
+    src.push_str("MOV base, items.addr\nMOV idx, 1\nMOV v, 10\nSTORE.32 [base + idx * 4], v\nLOAD.32 result, [base + idx * 4]\n");
+    for i in 0..32 {
+        writeln!(src, "ADD result, val{i}").unwrap();
+    }
+    src.push_str("endprogram result");
+    run(cpu, &src, b"", b"", 42);
 }

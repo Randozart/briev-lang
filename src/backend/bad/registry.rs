@@ -1044,6 +1044,75 @@ fn leak_static(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())
 }
 
+// Private addressing forms inherit the core row's register spelling and
+// width. Install them only after the parser claims a standalone script.
+impl BadIsa {
+    pub(super) fn install_memory(&mut self, family: &str) {
+        if self.is_core("__mem_load_off") {
+            return;
+        }
+        for op in ["load", "store", "ldub", "lduh", "lduw", "stb", "sth", "stw"] {
+            let (base, offset, class) = match family {
+                "x86_64" => ("($2)", "$3!($2)", "s32"),
+                "aarch64" => ("[$2]", "[$2, $3]", "int"),
+                "riscv64" => ("0($2)", "$3($2)", "s12"),
+                _ => return,
+            };
+            let form = self.lookup(op, family).unwrap().clone();
+            let template = &form.reg_form;
+            self.memory_form((op, &form), "off", class, template.replace(base, offset));
+            if op.starts_with('s') {
+                continue;
+            }
+            self.indexed_loads(op, &form, base);
+        }
+    }
+
+    fn indexed_loads(&mut self, op: &str, form: &BadIsaLowering, base: &str) {
+        let template = &form.reg_form;
+        let family = form.target.as_str();
+        for scale in [1u32, 2, 4, 8] {
+            let (addr, args) = match family {
+                "x86_64" => (format!("$4!($2,$3,{scale})"), "g s32"),
+                "aarch64" if scale == 1 => ("[$2, $3]".into(), "g"),
+                "aarch64" => (format!("[$2, $3, lsl #{}]", scale.trailing_zeros()), "g"),
+                _ => continue,
+            };
+            self.memory_form(
+                (op, form),
+                &format!("idx{scale}"),
+                args,
+                template.replace(base, &addr),
+            );
+        }
+    }
+
+    fn memory_form(
+        &mut self,
+        (op, original): (&str, &BadIsaLowering),
+        suffix: &str,
+        extra: &str,
+        template: String,
+    ) {
+        let mut row = self.ops[op].clone();
+        let mut form = original.clone();
+        form.operands = format!("g base {extra}")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        form.reg_form = template;
+        form.imm = ImmHandling::Shared;
+        form.alternate = None;
+        form.order = InputOrder::Independent;
+        row.arity = form.operands.len();
+        row.lowerings = vec![form];
+        if extra.starts_with('g') {
+            row.roles.as_mut().unwrap().uses.push(2);
+        }
+        self.ops.insert(format!("__mem_{op}_{suffix}"), row);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
