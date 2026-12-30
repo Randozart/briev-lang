@@ -3,7 +3,7 @@
 //===----------------------------------------------------------------------===//
 //! Opt-in project requirements for a synchronous whole-program check.
 //! Only the existing call-precondition and explicit check gate is supported.
-//! Source annotations and other consumers need their own scope evidence.
+//! Source requirements follow declaration and resolved module identities.
 
 use crate::ast::TopLevel;
 use crate::dbriev::v2::{DataEntry, DataField, DataValue, parse_document_quoted};
@@ -100,9 +100,7 @@ fn string_fields(row: &DataEntry) -> Result<Vec<&str>, String> {
 }
 
 fn register(names: &mut BTreeSet<String>, name: &str) -> Result<(), String> {
-    if !name.starts_with(|c: char| c.is_ascii_lowercase())
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if !crate::parser::policies::valid_name(name) {
         return Err(format!(
             "Invalid policy '{name}'. Use snake_case or camelCase."
         ));
@@ -138,4 +136,122 @@ fn read_group(
         }
     }
     Ok(())
+}
+
+impl PolicyRegistry {
+    pub(crate) fn load(config: Option<&str>) -> Result<Option<Self>, String> {
+        use std::path::Path;
+        let dir = crate::config_resolver::ConfigResolver::resolve_config_dir(config.map(Path::new));
+        let path = if dir == Path::new("__baked__") {
+            Path::new("config").join("policies.dbv")
+        } else {
+            dir.join("policies.dbv")
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(source) => Self::parse(&source)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!(
+                "Cannot read {}: {e}. Check the registry path and permissions.",
+                path.display()
+            )),
+        }
+    }
+
+    pub(crate) fn parse_unit(
+        &self,
+        parser: &mut crate::parser::Parser<'_>,
+    ) -> Result<(Vec<TopLevel>, bool), String> {
+        let mut prefixes = crate::parser::policies::Prefixes::default();
+        let items = parser
+            .program_items(Some(&mut prefixes))
+            .map_err(|e| e.to_string())?;
+        for name in prefixes
+            .headers
+            .iter()
+            .chain(prefixes.locals.iter().map(|(_, name)| name))
+        {
+            if !self.names.contains(name) {
+                return Err(format!(
+                    "Unknown policy '{name}'. Declare it in policies.dbv or correct its spelling."
+                ));
+            }
+        }
+        Ok((
+            items,
+            !prefixes.headers.is_empty() || !self.defaults.is_empty(),
+        ))
+    }
+}
+
+/// Accumulate mandatory checks by module instance. A diamond can gain a
+/// stricter incoming path after the first copy has already been spliced.
+#[derive(Default)]
+pub(crate) struct Inheritance {
+    pub strict: BTreeSet<u32>,
+    pub edges: std::collections::BTreeMap<u32, BTreeSet<u32>>,
+}
+
+impl Inheritance {
+    pub fn apply(mut self, items: &mut [TopLevel], origins: &[Option<u32>]) {
+        let mut pending: Vec<_> = self.strict.iter().copied().collect();
+        while let Some(parent) = pending.pop() {
+            if let Some(children) = self.edges.remove(&parent) {
+                pending.extend(
+                    children
+                        .into_iter()
+                        .filter(|child| self.strict.insert(*child)),
+                );
+            }
+        }
+        for (item, origin) in items.iter_mut().zip(origins) {
+            if origin.is_some_and(|id| self.strict.contains(&id)) {
+                visit_requirements(item, require);
+            }
+        }
+    }
+}
+
+// Verification metadata must not become a scheduling or layout request.
+// Retire this temporary carrier once all checking runs on semantic HIR.
+pub(crate) fn finish_checks(items: &mut [TopLevel]) {
+    for item in items {
+        visit_requirements(item, |annotations| {
+            annotations.retain(|a| a.name != crate::parser::policies::CONTRACT_REQUIREMENT)
+        });
+    }
+}
+
+fn visit_requirements(item: &mut TopLevel, visit: fn(&mut Vec<crate::ast::Annotation>)) {
+    match item {
+        TopLevel::Export(e) => visit_requirements(&mut e.inner, visit),
+        TopLevel::TypeDef(t) => t
+            .body
+            .members
+            .iter_mut()
+            .for_each(|member| visit_requirements(member, visit)),
+        TopLevel::Cell(c) => {
+            for d in &mut c.definitions {
+                visit(&mut d.modifiers);
+            }
+            for t in &mut c.transactions {
+                visit(&mut t.modifiers);
+            }
+        }
+        TopLevel::Trait(t) => t.functions.iter_mut().for_each(|d| visit(&mut d.modifiers)),
+        TopLevel::TypeDefOperator(d) => visit(&mut d.modifiers),
+        _ => {
+            if let Some(modifiers) = crate::parser::policies::modifiers(item) {
+                visit(modifiers)
+            }
+        }
+    }
+}
+
+fn require(modifiers: &mut Vec<crate::ast::Annotation>) {
+    modifiers.push(crate::ast::Annotation {
+        name: crate::parser::policies::CONTRACT_REQUIREMENT.into(),
+        value: None,
+    });
 }

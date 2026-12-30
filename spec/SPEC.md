@@ -220,8 +220,7 @@ A policy directs compilation. A preference ranks legal alternatives, a
 requirement adds an acceptance condition, a reporting request selects
 evidence and an explicit interface request selects a checked external
 boundary. The [design and examples](../docs/architecture/policy-annotations.md)
-illustrate the distinction. The syntax, registry and explanation view are
-staged. Example names are user vocabulary and carry no built-in meaning.
+illustrate the distinction. The full surface remains staged. The native subset is described in §4.5. Example names are user vocabulary and carry no built-in meaning.
 
 A policy must preserve observable Briev behavior, contracts, ownership,
 termination, arithmetic, required diagnostics, reactor classification,
@@ -928,6 +927,14 @@ The following are not Briev syntax:
 - explicit `[true][true]` contracts.
 
 ### 4.5 Policy annotation syntax (staged)
+
+**Implemented subset.** The [native frontend](../docs/architecture/policy-annotations.md#try-a-verification-policy)
+accepts zero-argument DBV contract policies on top-level `defn`, `txn`
+and `node` declarations, including exports. Header defaults propagate
+through resolved source imports to callable bodies. Only mandatory
+`verification.contract_gate = deny` is supported. It strengthens the
+existing call-precondition and explicit check gate. The general grammar
+below also describes planned capabilities.
 
 ```text
 header-policy      ::= "#!" policy-name arguments?
@@ -6995,8 +7002,9 @@ A provider supplied directly by the compiler, such as a platform linkage capabil
 ### 22.9 Policy registry (staged)
 
 Implementation note · The [native library subset](../docs/architecture/policy-annotations.md#native-library-subset--30-december-2026)
-supports explicit DBV input and a whole-check contract gate. Source
-annotations, source definitions and CLI selection remain staged.
+supports explicit DBV input and a whole-check contract gate. Native check
+and build use the selected configuration directory (§4.5). Policy
+definitions authored in Briev remain staged.
 
 The external registry uses structured Data Briev, conventionally
 `config/policies.dbv`. A generated DBVL index must preserve the same

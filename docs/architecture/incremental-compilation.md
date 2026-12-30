@@ -10,6 +10,12 @@ universe. It never restores programs, diagnostics, proofs or test verdicts.
 
 ## Imported module parses · 30 December 2026
 
+The [phase profile](../plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md) compares parse,
+clone and resolution times with 512 declarations. A registered policy
+changes parse inputs. The native policy path reads the registry and
+parses imported units afresh. Reuse will require policy identity and
+fresh module-edge records for that revision.
+
 `ImportResolver::new().with_parse_cache()` retains the last successful
 root's raw imported `.bv` parses, including path-selected formatting.
 `reused_modules()` counts actual hits during the last attempt. Resolution

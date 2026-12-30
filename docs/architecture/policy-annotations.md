@@ -31,8 +31,7 @@ instruction, storage class or calling sequence.
 
 The [SPEC](../../spec/SPEC.md#26-policy-annotations-staged) owns the
 language contract. Examples here illustrate proposed vocabulary. The
-native library supports the narrow registry below. Annotations, automatic
-registry discovery and the explanation view remain staged. The approved design includes **both
+native frontend supports the contract gate below. The explanation view remains staged. The approved design includes **both
 project-defined DBV policies and policies written in Briev itself**.
 
 ## Native library subset · 30 December 2026
@@ -56,6 +55,60 @@ references, duplicate declarations, missing settings, imports, custom
 schemas and unsupported settings fail. The [tests](../../tests/policy_registry.rs)
 exercise renaming and scope restoration. The broader examples below
 remain design examples.
+
+## Try a verification policy
+
+Create a directory named `review` with `policies.dbv` containing the two
+groups below. The names are yours to choose.
+
+```dbv
+as Policy { reviewBuild: declaration; accumulate; };
+as Setting { > reviewBuild; verification; contract_gate; deny; };
+```
+
+Save this as `example.bv`. The header applies to the whole compilation.
+Remove the header to keep just the declaration requirement. Repeating
+the same requirement adds no further obligation.
+
+```briev
+#!reviewBuild
+#reviewBuild
+defn double(x: Int) -> Int { term x * 2; };
+node start [beginprogram][true] { endprogram double(2); };
+```
+
+```sh
+BRIEV_CONFIG_DIR=review brievc check example.bv
+BRIEV_CONFIG_DIR=review brievc build --llvm --out out example.bv
+brievc fmt example.bv --stdout
+```
+
+The native frontend reads `policies.dbv` from the selected configuration
+directory. Explicit build options take precedence over `BRIEV_CONFIG_DIR`,
+then the project and user profile rules apply. With no selected profile
+the fallback is `config/policies.dbv` in the invocation directory. The
+registry is read anew for each compilation. Unregistered annotations fail.
+Formatting preserves names and placement independently of the registry.
+
+The supported local targets are top-level defn, txn and node declarations,
+including exported callables. Only zero-argument requirements are accepted.
+The checker applies a local requirement while checking that body. A root
+header or DBV default covers the whole typed boundary. An imported header
+covers callable bodies in its module and transitive source imports.
+The resolver records edges on fresh imports, exact hits and canonical
+aliases. It propagates requirements after resolution, before dropping
+origin information. An incoming strict edge can therefore strengthen a
+shared module even if another branch imported it first. No requirement
+flows back to a caller or unrelated sibling.
+
+Temporary markers follow the callable through renaming and checking.
+They are removed before final HIR and scheduling. A policy-aware parse
+bypasses cross-revision raw parse reuse. The native fixture key includes
+the registry. Other dialect-specific pipelines, independently compiled
+accelerator modules, generated declarations without a surviving origin,
+parameterized settings and general member annotations remain unqualified.
+The existing default can already be strict. Tests use a permissive ambient
+gate to demonstrate the additional rejection.
 
 ## 1. What a policy can decide
 

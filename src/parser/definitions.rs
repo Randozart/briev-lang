@@ -811,6 +811,13 @@ impl<'a> Parser<'a> {
 
     /// parse top-level items until EOF.
     pub fn parse_program(&mut self) -> Result<Vec<TopLevel>, SyntaxError> {
+        self.program_items(None)
+    }
+
+    pub(crate) fn program_items(
+        &mut self,
+        mut policies: Option<&mut super::policies::Prefixes>,
+    ) -> Result<Vec<TopLevel>, SyntaxError> {
         let mut items = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let mut script_boundary = None;
@@ -820,54 +827,15 @@ impl<'a> Parser<'a> {
             if self.is_at_end() {
                 break;
             }
+            if let Some(prefixes) = policies.as_deref_mut()
+                && prefixes.consume(self, &mut items, script_boundary.is_some())?
+            {
+                continue;
+            }
             if self.parse_script_item(&mut items, &mut script_boundary, &mut errors) {
                 continue;
             }
-            // 2026-08-23 (F3 error recovery): try parsing a top-level item.
-            // On failure, record the error and skip to the next plausible
-            // top-level boundary (closing `}` at col 0 or EOF) so ALL
-            // issues are reported in one pass instead of cascading.
-            // 2026-09-22 (plan 2026-09-22-core-chain-into): `chain` is a
-            // top-level block that desugars to MULTIPLE reactor nodes — it
-            // cannot flow through the single-item parse_top_level. Handle it
-            // here so the desugared nodes splice into the program directly
-            // (the chain never reaches the AST as a variant).
-            // 2026-09-30 (gpu-syntax-decision-record D30): the `### … ###`
-            // module-config block — a single top-of-file fence pair holding
-            // `.dbvl`-style directives. Captured as raw text (config_tuning
-            // re-parses it with the config grammar); never a second time,
-            // never after the first declaration.
-            if self.check(&Token::HashFence) {
-                match self.parse_module_config_block(items.is_empty()) {
-                    Ok(cfg) => items.push(TopLevel::ModuleConfig(cfg)),
-                    Err(e) => errors.push(e),
-                }
-                continue;
-            }
-            if self.check_identifier("chain") {
-                match self.parse_chain() {
-                    Ok(nodes) => items.extend(nodes),
-                    Err(e) => {
-                        self.recover_top_level_error(&e, &mut errors);
-                    }
-                }
-                continue;
-            }
-            // 2026-09-23 (plan 2026-09-23-ebv-gate-fixture, E1): `let
-            // name[…]…: T = T { … };` expands to one element let per element
-            // — same splice shape as `chain`, same eager-expansion
-            // discipline as E11 pin arrays.
-            if self.at_let_array() {
-                match self.parse_let_array() {
-                    Ok(elements) => items.extend(elements),
-                    Err(e) => self.recover_top_level_error(&e, &mut errors),
-                }
-                continue;
-            }
-            match self.parse_top_level() {
-                Ok(item) => items.push(item),
-                Err(e) => self.recover_top_level_error(&e, &mut errors),
-            }
+            self.parse_program_declaration(&mut items, &mut errors);
         }
         let placement = script_boundary.and_then(|(index, span)| {
             crate::plugin::script_plugin::explicit_boundary_error(&items, index)
@@ -880,6 +848,54 @@ impl<'a> Parser<'a> {
         // 2026-08-01 (Phase 4): implicit entry wrapping is owned by the script
         // plugin (script_plugin.rs) — it synthesizes the one-shot opening node.
         Ok(items)
+    }
+
+    fn parse_program_declaration(&mut self, items: &mut Vec<TopLevel>, errors: &mut Vec<String>) {
+        // 2026-08-23 (F3 error recovery): try parsing a top-level item.
+        // On failure, record the error and skip to the next plausible
+        // top-level boundary (closing `}` at col 0 or EOF) so ALL
+        // issues are reported in one pass instead of cascading.
+        // 2026-09-22 (plan 2026-09-22-core-chain-into): `chain` is a
+        // top-level block that desugars to MULTIPLE reactor nodes — it
+        // cannot flow through the single-item parse_top_level. Handle it
+        // here so the desugared nodes splice into the program directly
+        // (the chain never reaches the AST as a variant).
+        // 2026-09-30 (gpu-syntax-decision-record D30): the `### … ###`
+        // module-config block — a single top-of-file fence pair holding
+        // `.dbvl`-style directives. Captured as raw text (config_tuning
+        // re-parses it with the config grammar); never a second time,
+        // never after the first declaration.
+        if self.check(&Token::HashFence) {
+            match self.parse_module_config_block(items.is_empty()) {
+                Ok(cfg) => items.push(TopLevel::ModuleConfig(cfg)),
+                Err(e) => errors.push(e),
+            }
+            return;
+        }
+        if self.check_identifier("chain") {
+            match self.parse_chain() {
+                Ok(nodes) => items.extend(nodes),
+                Err(e) => {
+                    self.recover_top_level_error(&e, errors);
+                }
+            }
+            return;
+        }
+        // 2026-09-23 (plan 2026-09-23-ebv-gate-fixture, E1): `let
+        // name[…]…: T = T { … };` expands to one element let per element
+        // — same splice shape as `chain`, same eager-expansion
+        // discipline as E11 pin arrays.
+        if self.at_let_array() {
+            match self.parse_let_array() {
+                Ok(elements) => items.extend(elements),
+                Err(e) => self.recover_top_level_error(&e, errors),
+            }
+            return;
+        }
+        match self.parse_top_level() {
+            Ok(item) => items.push(item),
+            Err(e) => self.recover_top_level_error(&e, errors),
+        }
     }
 
     fn parse_script_item(

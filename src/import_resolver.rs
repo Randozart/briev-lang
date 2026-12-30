@@ -146,6 +146,10 @@ impl ModuleParses {
 }
 
 pub struct ImportResolver {
+    pub(crate) policies: Option<crate::policy::PolicyRegistry>,
+    policy_graph: crate::policy::Inheritance,
+    policy_ids: HashMap<ModuleKey, u32>,
+    policy_parent: Option<u32>,
     parses: Option<Box<ModuleParses>>,
     canonical_modules: HashMap<PathBuf, ModuleKey>,
     loaded_modules:
@@ -482,6 +486,10 @@ impl ImportResolver {
             in_progress: HashSet::new(),
             registry: HashMap::new(),
             parses: None,
+            policies: None,
+            policy_graph: Default::default(),
+            policy_ids: HashMap::new(),
+            policy_parent: None,
             resolved_paths: Vec::new(),
             input_files: Vec::new(),
             missing_candidates: Vec::new(),
@@ -726,6 +734,9 @@ impl ImportResolver {
         // The resolver records dependencies for one compilation. A new
         // root must repeat lookup even if an earlier resolution failed.
         self.registry = load_module_registry();
+        self.policy_graph = Default::default();
+        self.policy_ids.clear();
+        self.policy_parent = None;
         if let Some(cache) = &mut self.parses {
             cache.hits = 0;
             cache.bytes = 0;
@@ -756,6 +767,9 @@ impl ImportResolver {
             if let (TopLevel::RenderBlock(render), Some(origin)) = (item, origin) {
                 render.source_path = Some(self.modules[*origin as usize].source_path.clone());
             }
+        }
+        if self.policies.is_some() {
+            std::mem::take(&mut self.policy_graph).apply(&mut items, &origins);
         }
         self.item_origins = origins;
         Ok(items)
@@ -807,6 +821,7 @@ impl ImportResolver {
                     importer_reference_names(&items, &origins, importer_origin)
                 })
             };
+            self.policy_parent = importer_origin;
             let (resolved, resolved_origins, resolved_aliases) =
                 self.resolve_import(&import, file_path, importer_refs)?;
             if resolved_origins.contains(&importer_origin) {
@@ -1330,6 +1345,51 @@ impl ImportResolver {
         Ok(items)
     }
 
+    fn canonical_policy_edge(&mut self, identity: &Path) {
+        if self.policies.is_some()
+            && let Some(key) = self.canonical_modules.get(identity).cloned()
+        {
+            self.policy_edge(&key);
+        }
+    }
+
+    fn parse_import_unit(
+        &mut self,
+        key: &ModuleKey,
+        id: u32,
+        path: &Path,
+        source: String,
+    ) -> Result<Vec<TopLevel>, String> {
+        let display = path.to_string_lossy();
+        let Some(registry) = &self.policies else {
+            return self.parse_module(&key.specifier, path, &display, source);
+        };
+        let tokens = crate::pipeline::lex_for_path(&display, &source)?;
+        let mut parser = crate::parser::Parser::new(tokens, &source);
+        let (program, strict) = registry
+            .parse_unit(&mut parser)
+            .map_err(|error| format!("{display}: {error}"))?;
+        if strict {
+            self.policy_graph.strict.insert(id);
+        }
+        self.policy_ids.insert(key.clone(), id);
+        self.policy_edge(key);
+        Ok(program)
+    }
+
+    fn policy_edge(&mut self, key: &ModuleKey) {
+        if self.policies.is_none() {
+            return;
+        }
+        if let (Some(parent), Some(&id)) = (self.policy_parent, self.policy_ids.get(key)) {
+            self.policy_graph
+                .edges
+                .entry(parent)
+                .or_default()
+                .insert(id);
+        }
+    }
+
     fn resolve_import(
         &mut self,
         import: &Import,
@@ -1397,6 +1457,7 @@ impl ImportResolver {
         }
 
         let cache_key = ModuleKey::new(import, source_file);
+        self.policy_edge(&cache_key);
         if let Some((cached, sed_names, cached_origins, cached_aliases)) =
             self.loaded_modules.get(&cache_key)
         {
@@ -1613,6 +1674,7 @@ impl ImportResolver {
         let identity = resolved_path
             .canonicalize()
             .map_err(|error| format!("Cannot resolve {}: {error}", resolved_path.display()))?;
+        self.canonical_policy_edge(&identity);
         if let Some((cached, sed_names, origins, aliases)) = self
             .canonical_modules
             .get(&identity)
@@ -1655,7 +1717,7 @@ impl ImportResolver {
         // declarations today. Data kinds cannot reach here: the `.dbv`/
         // `.dbvl` arm above owns them (explicit data specifiers load typed
         // constants; implicit ones are the diagnostic-enrichment case).
-        let resolved_str = resolved_path.to_string_lossy().to_string();
+        let resolved_str = resolved_path.to_string_lossy();
         let parse_source = match classify(&resolved_path) {
             Some(SourceKind::Rendered) => {
                 crate::pipeline::preprocess_source_for_path(&resolved_str, &source)?.briev_source
@@ -1664,7 +1726,7 @@ impl ImportResolver {
         };
 
         let mut imported_program =
-            self.parse_module(import.path(), &resolved_path, &resolved_str, parse_source)?;
+            self.parse_import_unit(&cache_key, m_id, &resolved_path, parse_source)?;
         self.run_module_prelude(import.path(), &resolved_str, &mut imported_program)?;
         // 2026-09-27 (interop Wave 2 C1 — the graft pattern, bridge design
         // record §"The graft pattern"): a `.sbv` module grafts its

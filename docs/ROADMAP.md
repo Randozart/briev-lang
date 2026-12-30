@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
+Native check and build accept DBV-backed verification policies on top-level
+callables and module headers. A shared import accumulates mandatory checks
+through every incoming path. Other settings, full declaration coverage,
+source definitions and explanations remain open. Next profile filtering,
+deduplication and repeated splicing on the fixed 512-declaration graph.
+
 **[F2, H4 and T11](plans/2026-12-30-094442-frontend-session-and-proof-controls.md).**
 An opt-in resolver reuses raw imported Briev parses and repeats lookup.
 Lifetime proofs now follow possible offset addresses and raw indexed
@@ -14,7 +21,7 @@ children. The [native policy API](architecture/policy-annotations.md#native-libr
 can strengthen call and explicit check verification for a whole check.
 No CLI default changes or automatic proof reuse.
 
-**[T11–T16 policy annotations](architecture/policy-annotations.md) · staged.**
+**[T11–T16 policy annotations](architecture/policy-annotations.md) · partial.**
 The [SPEC](../spec/SPEC.md#26-policy-annotations-staged) now covers
 declaration and header policies, including policies defined in Briev
 itself and external DBV defaults. The compiler at `d63c9d8b5` does not
@@ -102,8 +109,7 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Policy delivery alongside the HIR work.** Start T11 and T12 in
-parallel. Agree on the source policy value and constructor API against
+**Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against
 normalized settings while T13 implements compile-time composition.
 Integrate both before T15. Add T16 explanations and invalidation tests
@@ -243,9 +249,9 @@ The [worked language examples](architecture/semantic-transparency.md) distinguis
 | T9 | Staged | `$when`, `$foreach` and `$hold` | Changed membership and specialization invalidate affected checks and maintained laws |
 | T10 | Staged | Explanations and structured output | Text and JSON report the actual proof, refusal and selected implementation |
 | T11 | Partial | [Typed policy registry](../spec/SPEC.md#229-policy-registry-staged) and project defaults | Rename a policy without rebuilding the compiler. Reject unknown settings, invalid ranges, conflicting combinations and hidden transformation requests. |
-| T12 | Staged | [Policy syntax](../spec/SPEC.md#45-policy-annotation-syntax-staged) on all declaration kinds | Round-trip `#name(args)` and `#!name` through parser, formatter, vocabulary, highlighting, tutorial and LSP. Reject dangling and inapplicable annotations. |
+| T12 | Partial | [Policy syntax](../spec/SPEC.md#45-policy-annotation-syntax-staged) on all declaration kinds | Round-trip `#name(args)` and `#!name` through parser, formatter, vocabulary, highlighting, tutorial and LSP. Reject dangling and inapplicable annotations. |
 | T13 | Staged | [Source-defined policies](../spec/SPEC.md#source-defined-policies-staged) and compile-time composition | Source and DBV equivalents normalize alike. Test visibility, defaults, binding hygiene, work limits, mixed cycles and requests for unavailable facts. |
-| T14 | Staged | [Root, module and declaration inheritance](../spec/SPEC.md#77-policy-inheritance-staged) | Reversed diamonds, re-exports, aliases and provider instances yield the same decisions or conflicts. Overrides cannot weaken requirements. |
+| T14 | Partial | [Root, module and declaration inheritance](../spec/SPEC.md#77-policy-inheritance-staged) | Reversed diamonds, re-exports, aliases and provider instances yield the same decisions or conflicts. Overrides cannot weaken requirements. |
 | T15 | Partial | [Checked consumers](../spec/SPEC.md#26-policy-annotations-staged) for preferences, reports, additional proofs and interfaces | Show distinct legal tradeoffs, reject unknown required bounds and unauthorized providers, verify ABI wrappers and preserve private layout freedom and policy-free behavior. |
 | T16 | Staged | [Policy evidence and reuse](../spec/SPEC.md#236-explanations-and-verified-reuse-staged) | Text and JSON explain origins, conflicts and outcomes. Compare edits to definitions, defaults, arguments, imports, targets and providers against cold HIR, diagnostics, native output and artifacts. |
 

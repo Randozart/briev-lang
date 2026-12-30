@@ -14,6 +14,36 @@ use crate::lexer::{self, Token};
 use std::collections::HashMap;
 use std::ops::Range;
 
+/// Preserve policy spelling and attachment without consulting a machine's
+/// registry. Semantic validation belongs to the build and check paths.
+pub fn format_source(source: &str) -> Result<String, String> {
+    let tokens = lexer::tokenize(source)?;
+    let mut parser = crate::parser::Parser::new(tokens, source);
+    let mut prefixes = crate::parser::policies::Prefixes::default();
+    let items = parser
+        .program_items(Some(&mut prefixes))
+        .map_err(|e| format!("parse failed: {e}"))?;
+    if prefixes.headers.is_empty() && prefixes.locals.is_empty() {
+        return format_program_with_comments(&items, source);
+    }
+    let mut formatted = String::new();
+    for name in prefixes.headers {
+        formatted.push_str(&format!("#!{name}\n"));
+    }
+    let mut local_text = vec![String::new(); items.len()];
+    for (index, name) in prefixes.locals {
+        local_text[index].push_str(&format!("#{name}\n"));
+    }
+    for (index, item) in items.iter().enumerate() {
+        if !formatted.is_empty() {
+            formatted.push('\n');
+        }
+        formatted.push_str(&local_text[index]);
+        formatted.push_str(&crate::ast::format_program(std::slice::from_ref(item)));
+    }
+    preserve_comments(source, &lexer::tokenize(source)?, &formatted)
+}
+
 /// Format `items` and reattach every source comment (including `///`/`//!`
 /// doc comments and SPDX headers) at the corresponding position in the
 /// canonical output.

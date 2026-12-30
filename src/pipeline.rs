@@ -1607,6 +1607,8 @@ fn validate_bad_gpu_target(
 }
 
 struct ParsedFrontend {
+    policies: Option<crate::policy::PolicyRegistry>,
+    strict: bool,
     preprocessed: PreprocessedSource,
     source: String,
     items: Vec<TopLevel>,
@@ -1661,7 +1663,20 @@ fn prepare_parsed_frontend(
     let preprocessed = preprocess_source_for_path(file_path, &authored)?;
     let prelexed = preprocessed.briev_source.clone();
     let tokens = lex_for_path(file_path, &prelexed)?;
-    let (mut items, parse_warnings) = parse_with_warnings(file_path, &tokens, &prelexed)?;
+    let policies = crate::policy::PolicyRegistry::load(opts.config_dir.as_deref())?;
+    let mut parser = crate::parser::Parser::new(tokens, &prelexed);
+    let (mut items, strict) = match &policies {
+        Some(registry) => registry
+            .parse_unit(&mut parser)
+            .map_err(|e| format!("{file_path}: {e}"))?,
+        None => (
+            parser
+                .parse_program()
+                .map_err(|e| format!("{file_path}: parse error: {e}"))?,
+            false,
+        ),
+    };
+    let parse_warnings = parser.warnings;
     for warning in &parse_warnings {
         eprintln!("warning: {warning}");
     }
@@ -1703,6 +1718,8 @@ fn prepare_parsed_frontend(
     )?;
 
     Ok(ParsedFrontend {
+        policies,
+        strict,
         preprocessed,
         source: prelexed,
         items,
@@ -1901,6 +1918,8 @@ pub fn prepare_frontend(
     plugins.check_outputs_only = !publish_plugin_outputs;
     let setup = lap(&mut rolling_start);
     let ParsedFrontend {
+        policies,
+        strict,
         mut preprocessed,
         source: prelexed,
         mut items,
@@ -1910,6 +1929,7 @@ pub fn prepare_frontend(
     let root_facts = capture_root_facts(&items);
     rolling_start = timings_enabled.then(std::time::Instant::now);
     let mut resolver = prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
+    resolver.policies = policies;
     validate_bad_gpu_target(&items, opts.backend, check_bad_gpu_target)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
     preprocessed.style_css = take_imported_stylesheets(
@@ -1920,13 +1940,23 @@ pub fn prepare_frontend(
     let resolve_imports = lap(&mut rolling_start);
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
     let resolved_plugins = lap(&mut rolling_start);
-    let universe = prepare_typed_boundary(
-        file_path,
-        opts,
-        isr_mechanism.as_deref(),
-        &mut plugins,
-        &mut items,
-    )?;
+    let mut prepare = || {
+        prepare_typed_boundary(
+            file_path,
+            opts,
+            isr_mechanism.as_deref(),
+            &mut plugins,
+            &mut items,
+        )
+    };
+    let universe = if strict {
+        crate::config_tuning::with_strict_contract_gate(prepare)
+    } else {
+        prepare()
+    }?;
+    if resolver.policies.is_some() {
+        crate::policy::finish_checks(&mut items);
+    }
     let typing = lap(&mut rolling_start);
     if let (Some(setup), Some(parse), Some(resolve_imports), Some(resolved_plugins), Some(typing)) =
         (setup, parse, resolve_imports, resolved_plugins, typing)
