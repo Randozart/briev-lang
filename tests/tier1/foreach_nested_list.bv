@@ -1,0 +1,7 @@
+let done: Bool = false;
+node main [done == false][done == true] {
+    foreach row in [[1, 2], [3, 3]] { println!(row[1] as String); };
+    foreach row in [["a"], []] { println!(row.Count#() as String); };
+    done = true;
+    term;
+};

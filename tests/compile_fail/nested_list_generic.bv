@@ -1,0 +1,5 @@
+// EXPECT-ERROR: inferred list element
+defn identity<T>(values: List<T>) -> List<T> { term values; };
+defn probe() -> List<List<Int>> {
+    term identity([[1, 2], [3, "bad"]]);
+};

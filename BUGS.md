@@ -1,3 +1,13 @@
+## 2026-12-31 — Bare list literals lost their type before native lowering (#337)
+
+At 767124455, checking `foreach event in ["A", "B"]` succeeded and
+building it panicked. The initial #338 fix preserved the outer type,
+but checking `[[1, 2], [3, "bad"]]` still succeeded and the emitted
+module used a pointer as an integer. The checker now validates nested
+elements before preserving the collection type at these boundaries.
+The [regression cases](docs/plans/2026-12-31-083958-recursive-list-validation.md)
+cover foreach sources, methods and generic arguments.
+
 ## 2026-12-31 — Contradicting one alternative could prove a whole disjunction
 
 At 5825410a6 the [call-site checker](src/proof_engine/callgate.rs)

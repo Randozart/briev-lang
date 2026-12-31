@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Native list literals (#337)](plans/2026-12-31-083958-recursive-list-validation.md).**
+Bare lists retain their inferred type through lowering at foreach and method
+boundaries. These sites and generic list arguments check nested elements
+before lowering. The typed block remains a bridge until HIR carries that
+fact directly.
+
 **[F2 import resolution](plans/2026-12-30-141637-resolver-declaration-cost.md).**
 The resolver now compares declaration dumps only for cross-origin name
 matches, borrows keys and skips reference closure for unrestricted imports.

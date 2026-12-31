@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
-//! Preserve inferred collection types at generic call boundaries.
+//! Preserve collection types at call and foreach boundaries.
 
 use super::*;
 
@@ -15,6 +15,19 @@ use super::*;
 // directly through lowering. The block stays at the argument's evaluation site;
 // it neither hoists effects nor evaluates a literal twice.
 pub(super) fn elaborate(expr: &mut Expr, ctx: &mut TypecheckContext, errors: &mut Vec<TypeError>) {
+    // Method checking requires the argument's inferred type to equal the
+    // substituted parameter type. Keep that same type without repeating
+    // member dispatch, receiver offset or generic substitution here.
+    if let Expr::MethodCall(_, _, args, _) = expr {
+        for arg in args.iter_mut().filter(|a| matches!(a, Expr::List(_))) {
+            let result =
+                infer_type_only(arg, ctx).and_then(|ty| preserve_inferred_list(arg, &ty, ctx));
+            if let Err(error) = result {
+                errors.push(error);
+            }
+        }
+        return;
+    }
     let Expr::Call(name, args, _) = expr else {
         return;
     };
@@ -39,8 +52,81 @@ pub(super) fn elaborate(expr: &mut Expr, ctx: &mut TypecheckContext, errors: &mu
     let declared = ctx.fn_param_types.get(name).cloned().unwrap_or_default();
     for (arg, param) in args.iter_mut().zip(declared) {
         let ty = substitute_type(&param, &subst);
-        preserve_literal_type(arg, ty, ctx);
+        if !matches!(arg, Expr::List(_)) {
+            continue;
+        }
+        let result =
+            infer_type_only(arg, ctx).and_then(|inferred| preserve_list(arg, &ty, &inferred, ctx));
+        if let Err(error) = result {
+            errors.push(error);
+        }
     }
+}
+
+pub(super) fn preserve_inferred_list(
+    list: &mut Expr,
+    ty: &Type,
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    preserve_list(list, ty, ty, ctx)
+}
+
+// 2026-12-31 (#337): inference samples the first element. Check every
+// leaf before lowering, including the first row. Only the inferred list
+// constructor guarantees a single element parameter. Other collections
+// retain their own literal construction rules. Retire this walk when
+// inference checks every element against its contextual type directly.
+fn preserve_list(
+    list: &mut Expr,
+    target: &Type,
+    inferred: &Type,
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    let (Expr::List(elems), Type::Applied(base, _)) = (&*list, inferred) else {
+        return Ok(());
+    };
+    if let Some(element) = list_element(target, base) {
+        validate_elements(elems, element, base, ctx)?;
+    }
+    preserve_literal_type(list, target.clone(), ctx);
+    Ok(())
+}
+
+fn list_element<'a>(ty: &'a Type, base: &str) -> Option<&'a Type> {
+    let Type::Applied(name, args) = ty else {
+        return None;
+    };
+    let [element] = args.as_slice() else {
+        return None;
+    };
+    (name == base).then_some(element)
+}
+
+fn validate_elements(
+    elems: &[Expr],
+    expected: &Type,
+    base: &str,
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    let nested = list_element(expected, base);
+    for expr in elems {
+        if let (Expr::List(row), Some(inner)) = (expr, nested) {
+            validate_elements(row, inner, base, ctx)?;
+            continue;
+        }
+        let found = infer_type_only(expr, ctx)?;
+        if types_compatible(expected, &found, ctx)
+            || (nested.is_none() && try_coerce_via_parse(expr, &found, expected, ctx))
+        {
+            continue;
+        }
+        return Err(TypeError::TypeMismatch {
+            expected: expected.to_string(),
+            found: found.to_string(),
+            context: "inferred list element".into(),
+        });
+    }
+    Ok(())
 }
 
 fn preserve_literal_type(arg: &mut Expr, ty: Type, ctx: &TypecheckContext) {

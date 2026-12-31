@@ -1,0 +1,12 @@
+obj Panel {
+    rows: List<List<Int>>;
+    defn set_rows(v: List<List<Int>>) [true][rows.Count#() == v.Count#()] { rows = v; };
+};
+let done: Bool = false;
+node main [done == false][done == true] {
+    let p = Panel { rows: [] };
+    p.set_rows([[1, 2], [3, 4]]);
+    println!(p.rows[1][1] as String);
+    done = true;
+    term;
+};

@@ -1,0 +1,5 @@
+// EXPECT-ERROR: inferred list element
+defn probe() -> Void {
+    foreach value in [1, "two"] { println!(value as String); };
+    term;
+};

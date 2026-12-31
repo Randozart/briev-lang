@@ -4061,6 +4061,9 @@ fn elaborate_foreach(
     };
     if let Some(range) = counted_range(list, &list_ty) {
         *list = range;
+    } else if let Err(error) = call_literals::preserve_inferred_list(list, &list_ty, ctx) {
+        errors.push(error);
+        return;
     }
     let element = foreach_item_type(ctx, &list_ty);
     let exit = enter_foreach(ctx, item, element, list, body);

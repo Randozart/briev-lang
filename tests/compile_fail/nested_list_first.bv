@@ -1,0 +1,7 @@
+// EXPECT-ERROR: inferred list element
+let done: Bool = false;
+node main [done == false][done == true] {
+    foreach row in [[1, "bad"], [2, 3]] { println!(row.Count#() as String); };
+    done = true;
+    term;
+};
