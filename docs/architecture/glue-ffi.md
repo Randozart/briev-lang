@@ -346,14 +346,30 @@ the `values:` block was added 2026-11-16).
     `native.c_type.<cat>` / `native.ret.<cat>` — marshalling snippets
     (tuple-parse for Python, direct-sig for JNI/Lua).
   - JNI-style shims also use `native.sig.<cat>` (direct signature params) +
-    `native.ret_jni.<cat>`.
+    `native.ret_jni.<cat>`. A missing required conversion stops rendering
+    with the missing template name. Explicit empty parse snippets are valid
+    for direct parameters.
+  - Optional `native.declare.<cat>`, `native.arg.<cat>` and
+    `native.cleanup.<cat>` supply temporary declarations, the C argument
+    expression and reverse-order cleanup. Each can use the zero-based
+    `{{index}}` and the authored `{{name}}`. Without an argument template
+    the renderer passes the named local.
+
+The [Java descriptor](../../lib/glue/java/glue.dbv) converts JNI booleans
+to the one-byte Bool ABI. Its CStr bridge uses JNI modified UTF-8. A Java
+null input raises NullPointerException. Acquisition failure skips the
+native call and unwinds earlier borrows. Construct the host result before
+releasing inputs because the returned pointer can alias an argument.
+The [round trip](../../tests/c_driver_java.rs) exercises this under
+`-Xcheck:jni`. The bridge does not infer a deallocator for returned C
+pointers or support retention of borrowed inputs.
 
 **Renderer variables** per export: `{{name}}`, `{{name_upper}}` (camelCase),
 `{{bridge_name}}`, `{{params}}` (param_decl + native types), `{{ffi_params}}`,
 `{{args}}`, `{{c_types}}`, `{{args_abi}}` (to_abi), `{{return_expr}}`
 (from_abi), `{{return}}`, `{{c_return}}`, `{{s_param}}` (state arg),
 `{{s_ffi_param}}`, `{{s_ffi_type}}`, `{{exports}}`, `{{ffi_decls}}`; native
-shims add `{{parse_code}}`, `{{ret_c}}`, `{{call}}`, `{{build_code}}`,
+shims add `{{declare_code}}`, `{{parse_code}}`, `{{cleanup_code}}`, `{{ret_c}}`, `{{call}}`, `{{build_code}}`,
 `{{sig_params}}`, `{{ret_jni}}`, `{{nargs}}`, `{{nargs_arr}}`. Each is
 explained with a real example in `docs/guides/add-an-ffi-target.md` §4.
 

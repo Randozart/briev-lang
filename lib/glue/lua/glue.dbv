@@ -1,4 +1,4 @@
-lua: { version: 1; types_module: "glue/lua/types.bv"; extension: "lua"; bridge_kind: "native_module"; calling_convention: "c_abi"; module_init: true; protocols: { "Bool": { native: "boolean"; c_abi: "long long" }; "Char": { native: "string"; c_abi: "long long" }; "Data": { native: "string"; c_abi: "long long" }; "Float": { native: "number"; c_abi: "double" }; "Int": { native: "integer"; c_abi: "long long" }; "String": { native: "string"; c_abi: "long long" } }; conversions: { to_abi: { "Int": "{name}"; "Float": "{name}"; "String": "{name}" }; from_abi: { "Int": "result_abi"; "Float": "result_abi"; "String": "result_abi" } }; state: { decl: ""; arg: "state"; ffi_type: "" }; param_decl: "{name} {type}"; native_include_cmd: "for L in ~/briev-tools/lua-*/src /usr/include/lua5.4 /usr/include; do [ -f \"$L/lua.h\" ] && echo \"-I$L\" && break; done"; native_suffix: ".so" };
+lua: { version: 1; types_module: "glue/lua/types.bv"; extension: "lua"; bridge_kind: "native_module"; calling_convention: "c_abi"; module_init: true; protocols: { "Bool": { native: "boolean"; c_abi: "long long" }; "Char": { native: "string"; c_abi: "long long" }; "Data": { native: "string"; c_abi: "long long" }; "Float": { native: "number"; c_abi: "double" }; "Int": { native: "integer"; c_abi: "long long" }; "String": { native: "string"; c_abi: "long long" } }; conversions: { to_abi: { "Int": "{name}"; "Float": "{name}"; "String": "{name}" }; from_abi: { "Int": "result_abi"; "Float": "result_abi"; "String": "result_abi" } }; state: { decl: ""; arg: "state"; ffi_type: "" }; param_decl: "{name} {type}"; native_include_cmd: "V=$(lua -e 'io.write(_VERSION:sub(5))' 2>/dev/null); for L in /usr/include/lua$V /usr/include ~/briev-tools/lua-*/src ~/briv-tools/lua-*/src; do [ -f \"$L/lua.h\" ] && echo \"-I$L\" && break; done"; native_suffix: ".so" };
 
 lua.templates.0: "native.module" "#include <lua.h>\n#include <lauxlib.h>\n#include <stdint.h>\n\ntypedef struct BrievState BrievState;\nextern BrievState* __briev_init_state(void);\nextern void __glue_release(BrievState* state);\n\n{{export_protos}}\n\nstatic BrievState* g_state = NULL;\n\n{{methods}}\n\nint luaopen_{{bridge_name}}(lua_State* L) {\n    g_state = __briev_init_state();\n    luaL_Reg reg[] = {\n{{method_defs}}\n        {NULL, NULL}\n    };\n    luaL_newlib(L, reg);\n    return 1;\n}\n";
 lua.templates.1: "native.method" "static int lua_{{name}}(lua_State* L) {\n    int _i = 1;\n{{parse_code}}\n    {{ret_c}} r = {{call}};\n{{build_code}}\n}\n";
@@ -13,5 +13,9 @@ lua.templates.9: "native.c_type.Float" "double";
 lua.templates.10: "native.ret.Float" "double";
 lua.templates.11: "native.parse.String" "    const char* {{name}} = luaL_checkstring(L, _i++);";
 lua.templates.12: "native.build.String" "    lua_pushstring(L, (const char*)r);\n    return 1;";
-lua.templates.13: "native.c_type.String" "long long";
-lua.templates.14: "native.ret.String" "long long";
+lua.templates.13: "native.c_type.String" "const char*";
+lua.templates.14: "native.ret.String" "const char*";
+lua.templates.15: "native.parse.Bool" "    luaL_checktype(L, _i, LUA_TBOOLEAN);\n    int8_t {{name}} = lua_toboolean(L, _i++);\n";
+lua.templates.16: "native.build.Bool" "    lua_pushboolean(L, r);\n    return 1;";
+lua.templates.17: "native.c_type.Bool" "int8_t";
+lua.templates.18: "native.ret.Bool" "int8_t";

@@ -160,10 +160,20 @@ Then, **per protocol category**, four snippets that marshal each type:
 
 | Template | When it's used | Placeholder |
 |----------|----------------|-------------|
-| `native.parse.<cat>` | reads one argument from the host | `{{name}}` |
+| `native.declare.<cat>` | optional temporary declaration before parsing | `{{name}}`, `{{index}}` |
+| `native.parse.<cat>` | reads one argument from the host, possibly empty for direct arguments | `{{name}}`, `{{index}}` |
+| `native.arg.<cat>` | optional call expression, defaults to the parameter name | `{{name}}`, `{{index}}` |
+| `native.cleanup.<cat>` | optional release after result conversion | `{{name}}`, `{{index}}` |
 | `native.build.<cat>` | pushes the return value back to the host | — |
 | `native.c_type.<cat>` | the C type of a parameter in the extern prototype | — |
 | `native.ret.<cat>` | the C type of the return | — |
+
+The index starts at zero. Place `{{declare_code}}` before `{{parse_code}}`
+and `{{cleanup_code}}` after constructing the host result, before returning.
+Cleanup runs in reverse parameter order. Follow the [Java example](../../lib/glue/java/glue.dbv)
+for handling a failure partway through acquisition. Every used parameter
+needs a C type and parse entry. Every result needs a return type and build
+entry. Missing entries produce a diagnostic.
 
 Here is the **real Lua `native.method`** and its pieces:
 

@@ -675,7 +675,7 @@ pub fn run_extension_cli(file_path: &str, language: &str, out_dir: &str) -> Resu
     }
 
     // Render the native shim (.c).
-    let shim = render_native_shim(&info, &target, &type_protocols, bridge_name);
+    let shim = render_native_shim(&info, &target, &type_protocols, bridge_name)?;
     let shim_path = lib_dir.join(format!("{}_module.c", bridge_name));
     std::fs::write(&shim_path, &shim).map_err(|e| format!("write shim: {}", e))?;
 
@@ -759,55 +759,89 @@ fn run_recipe_cmd(cmd: &Option<String>) -> Option<String> {
     }
 }
 
+// 2026-12-31 (#342): never supply another host's conversion on a
+// missing category. Keep parameter setup and cleanup paired in the
+// descriptor until the bridge has typed marshalling operations.
+fn native_template<'a>(target: &'a GlueTarget, key: &str) -> Result<&'a str, String> {
+    target.templates.get(key).map(String::as_str).ok_or_else(|| {
+        format!("Missing native conversion '{key}'. Add the template to the target descriptor or use a supported boundary type.")
+    })
+}
+
+#[derive(Default)]
+struct NativeParams {
+    declarations: String,
+    parse: String,
+    cleanup: Vec<String>,
+    signature: Vec<String>,
+    args: Vec<String>,
+    prototype: Vec<String>,
+}
+
+fn native_params(
+    export: &ExportDecl,
+    target: &GlueTarget,
+    protocols: &HashMap<String, String>,
+    method: &str,
+) -> Result<NativeParams, String> {
+    let mut params = NativeParams::default();
+    if export.needs_state {
+        params.args.push("g_state".into());
+        params.prototype.push("BrievState* state".into());
+    }
+    for (index, (name, ty)) in export.params.iter().enumerate() {
+        let key = native_key(ty, protocols);
+        let vars = HashMap::from([
+            ("name".into(), name.clone()),
+            ("index".into(), index.to_string()),
+        ]);
+        let required = |slot: &str| {
+            native_template(target, &format!("native.{slot}.{key}"))
+                .map(|t| render_template(t, &vars))
+        };
+        let optional = |slot: &str| {
+            target
+                .templates
+                .get(&format!("native.{slot}.{key}"))
+                .map(|t| render_template(t, &vars))
+        };
+        params.prototype.push(required("c_type")?);
+        params.parse.push_str(&required("parse")?);
+        params
+            .args
+            .push(optional("arg").unwrap_or_else(|| name.clone()));
+        // 2026-08-04: direct host parameters use the descriptor signature
+        // instead of tuple parsing. Keep them separate from the C prototype.
+        if method.contains("{{sig_params}}") {
+            params.signature.push(required("sig")?);
+        }
+        if let Some(decl) = optional("declare") {
+            params.declarations.push_str(&decl);
+        }
+        if let Some(cleanup) = optional("cleanup") {
+            params.cleanup.push(cleanup);
+        }
+    }
+    Ok(params)
+}
+
 /// Render the native shim (.c) from the language's `native.*` templates.
 fn render_native_shim(
     info: &BridgeInfo,
     target: &GlueTarget,
     type_protocols: &HashMap<String, String>,
     bridge_name: &str,
-) -> String {
-    let mut methods = String::new();
-    let mut method_defs = String::new();
-    let mut protos = String::new();
-    let method_tpl = target.templates.get("native.method");
-    let method_def_tpl = target.templates.get("native.method_def");
-    for (i, export) in info.exports.iter().enumerate() {
-        if i > 0 {
-            methods.push('\n');
-            method_defs.push('\n');
-            protos.push('\n');
-        }
-        // Per-param native parse snippets + call args.
-        let mut parse_code = String::new();
-        let mut sig_params: Vec<String> = Vec::new();
-        let mut call_args: Vec<String> = Vec::new();
-        if export.needs_state {
-            call_args.push("g_state".to_string());
-        }
-        for (name, ty) in &export.params {
-            let key = native_key(ty, type_protocols);
-            let parse_tpl = tpl_for(target, &format!("native.parse.{}", key), "");
-            let mut pvars: HashMap<String, String> = HashMap::new();
-            pvars.insert("name".to_string(), name.clone());
-            parse_code.push_str(&render_template(&parse_tpl, &pvars));
-            // 2026-08-04 (ship common languages): JNI-style native shims take
-            // the host values DIRECTLY as signature params (`jlong name`,
-            // `jstring jname`) rather than parsing a tuple. Each language
-            // declares its signature form via `native.sig.<cat>`.
-            let sig_tpl = tpl_for(target, &format!("native.sig.{}", key), "jlong {{name}}");
-            let mut svars: HashMap<String, String> = HashMap::new();
-            svars.insert("name".to_string(), name.clone());
-            sig_params.push(render_template(&sig_tpl, &svars));
-            call_args.push(name.clone());
-        }
-        let ret_key = native_key(&export.return_type, type_protocols);
-        let ret_c = tpl_for(target, &format!("native.ret.{}", ret_key), "long long");
-        let build = tpl_for(
-            target,
-            &format!("native.build.{}", ret_key),
-            "return PyLong_FromLongLong(r);",
-        );
-        let ret_jni = tpl_for(target, &format!("native.ret_jni.{}", ret_key), "jlong");
+) -> Result<String, String> {
+    let method = native_template(target, "native.method")?;
+    let module = native_template(target, "native.module")?;
+    let mut methods = Vec::new();
+    let mut defs = Vec::new();
+    let mut protos = Vec::new();
+    for export in &info.exports {
+        let params = native_params(export, target, type_protocols, method)?;
+        let key = native_key(&export.return_type, type_protocols);
+        let ret_c = native_template(target, &format!("native.ret.{key}"))?;
+        let build = native_template(target, &format!("native.build.{key}"))?;
         // 2026-08-03 (node bridge): the shim calls each export under a unique
         // C identifier (`__briev_export_<name>`) aliased to the real symbol via
         // an `asm("...")` label. An export named like a libc/Python/Node header
@@ -815,73 +849,67 @@ fn render_native_shim(
         // the host's prototype at COMPILE time (conflicting types) and be
         // interposed at LINK time (read → libc read(2) → -1).
         let call_name = format!("__briev_export_{}", export.name);
-        let mut vars: HashMap<String, String> = HashMap::new();
-        vars.insert("name".to_string(), export.name.clone());
-        vars.insert("name_upper".to_string(), to_camel_case(&export.name));
-        vars.insert("bridge_name".to_string(), bridge_name.to_string());
-        vars.insert("parse_code".to_string(), parse_code);
-        vars.insert("ret_c".to_string(), ret_c.clone());
-        vars.insert(
-            "call".to_string(),
-            format!("{}({})", call_name, call_args.join(", ")),
-        );
-        vars.insert("build_code".to_string(), build);
-        vars.insert("sig_params".to_string(), sig_params.join(", "));
-        // 2026-08-04 (JNI): a comma before the first host param in the
-        // signature (`jclass cls, jlong count`) — absent for 0-param exports.
-        vars.insert(
-            "sig_comma".to_string(),
-            if export.params.is_empty() {
-                String::new()
-            } else {
-                ", ".to_string()
-            },
-        );
-        vars.insert("ret_jni".to_string(), ret_jni);
-        // Node native shim: argc is the real param count; array sizes must be
-        // >= 1 (a 0-param export like `read()` must not emit `argv[0]`).
         let nargs = export.params.len();
-        vars.insert("nargs".to_string(), nargs.to_string());
-        vars.insert("nargs_arr".to_string(), nargs.max(1).to_string());
-        if let Some(t) = method_tpl {
-            methods.push_str(&render_template(t, &vars));
+        let mut vars = HashMap::from([
+            ("name".into(), export.name.clone()),
+            ("name_upper".into(), to_camel_case(&export.name)),
+            ("bridge_name".into(), bridge_name.to_owned()),
+            ("declare_code".into(), params.declarations),
+            ("parse_code".into(), params.parse),
+            (
+                "cleanup_code".into(),
+                params.cleanup.into_iter().rev().collect(),
+            ),
+            ("ret_c".into(), ret_c.to_owned()),
+            (
+                "call".into(),
+                format!("{}({})", call_name, params.args.join(", ")),
+            ),
+            ("build_code".into(), build.to_owned()),
+            ("sig_params".into(), params.signature.join(", ")),
+            // 2026-08-04: no leading comma for zero host parameters.
+            (
+                "sig_comma".into(),
+                if nargs == 0 {
+                    String::new()
+                } else {
+                    ", ".into()
+                },
+            ),
+            ("nargs".into(), nargs.to_string()),
+            // Node arrays must have at least one slot even for read().
+            ("nargs_arr".into(), nargs.max(1).to_string()),
+        ]);
+        if method.contains("{{ret_jni}}") {
+            vars.insert(
+                "ret_jni".into(),
+                native_template(target, &format!("native.ret_jni.{key}"))?.into(),
+            );
         }
-        if let Some(t) = method_def_tpl {
-            method_defs.push_str(&render_template(t, &vars));
+        methods.push(render_template(method, &vars));
+        if let Some(t) = target.templates.get("native.method_def") {
+            defs.push(render_template(t, &vars));
         }
-        // Extern prototype for the export (the shim calls it directly).
-        let mut proto_params: Vec<String> = Vec::new();
-        if export.needs_state {
-            proto_params.push("BrievState* state".to_string());
-        }
-        for (name, ty) in &export.params {
-            let key = native_key(ty, type_protocols);
-            proto_params.push(format!(
-                "{} {}",
-                tpl_for(target, &format!("native.c_type.{}", key), "long long"),
-                name
-            ));
-        }
-        protos.push_str(&format!(
+        protos.push(format!(
             "extern {} {}({}) asm(\"{}\");",
             ret_c,
             call_name,
-            proto_params.join(", "),
+            if params.prototype.is_empty() {
+                "void".into()
+            } else {
+                params.prototype.join(", ")
+            },
             export.name
         ));
     }
-
-    let module_tpl = target.templates.get("native.module");
-    let mut vars: HashMap<String, String> = HashMap::new();
-    vars.insert("bridge_name".to_string(), bridge_name.to_string());
-    vars.insert("export_protos".to_string(), protos);
-    vars.insert("methods".to_string(), methods);
-    vars.insert("method_defs".to_string(), method_defs);
-    vars.insert("nmethods".to_string(), info.exports.len().to_string());
-    match module_tpl {
-        Some(t) => render_template(t, &vars),
-        None => String::new(),
-    }
+    let vars = HashMap::from([
+        ("bridge_name".into(), bridge_name.to_owned()),
+        ("export_protos".into(), protos.join("\n")),
+        ("methods".into(), methods.join("\n")),
+        ("method_defs".into(), defs.join("\n")),
+        ("nmethods".into(), info.exports.len().to_string()),
+    ]);
+    Ok(render_template(module, &vars))
 }
 
 /// The native-template key for a type string: its protocol category (via the
@@ -892,14 +920,6 @@ fn native_key(ty: &str, type_protocols: &HashMap<String, String>) -> String {
         None => ty.to_string(),
     };
     cat
-}
-
-fn tpl_for(target: &GlueTarget, key: &str, default: &str) -> String {
-    target
-        .templates
-        .get(key)
-        .cloned()
-        .unwrap_or_else(|| default.to_string())
 }
 
 /// camelCase a snake_case export name for host conventions: `feature_hash` →
@@ -1257,6 +1277,51 @@ fn render_template(template: &str, vars: &HashMap<String, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_shims_require_host_conversions_without_a_jdk() {
+        let src = include_str!("../../examples/glue-host/boundary.bv");
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let items = crate::parser::Parser::new(tokens, src)
+            .parse_program()
+            .unwrap();
+        let info = extract_bridge_info(&items, "boundary", None);
+        assert_eq!(info.exports.len(), 5);
+        let protocols = HashMap::from([
+            ("CStr".into(), "String".into()),
+            ("CDouble".into(), "Float".into()),
+        ]);
+        let render =
+            |target: &GlueTarget| render_native_shim(&info, target, &protocols, "boundary");
+        let mut java = crate::glue::config::load_glue_language("java").unwrap();
+        let shim = render(&java).unwrap();
+        assert!(shim.contains("jboolean JNICALL Java_boundary_Negate"));
+        assert!(shim.contains("extern const char* __briev_export_echo(const char*)"));
+        assert_eq!(shim.matches("GetStringUTFChars").count(), 4);
+        assert_eq!(shim.matches("ReleaseStringUTFChars").count(), 4);
+        let join = shim.split("Java_boundary_Join").nth(1).unwrap();
+        assert!(join.find("NewStringUTF").unwrap() < join.find("ReleaseStringUTFChars").unwrap());
+        for key in [
+            "native.build.Bool",
+            "native.ret.Bool",
+            "native.sig.Bool",
+            "native.ret_jni.Bool",
+            "native.c_type.String",
+            "native.parse.String",
+        ] {
+            let removed = java.templates.remove(key).unwrap();
+            assert!(render(&java).unwrap_err().contains(key));
+            java.templates.insert(key.into(), removed);
+        }
+        for host in ["node", "lua", "python"] {
+            let target = crate::glue::config::load_glue_language(host).unwrap();
+            let shim = render(&target).unwrap();
+            assert!(
+                shim.contains("extern int8_t __briev_export_negate(int8_t)"),
+                "{host}"
+            );
+        }
+    }
 
     #[test]
     fn test_serialize_exports_tagged_empty() {

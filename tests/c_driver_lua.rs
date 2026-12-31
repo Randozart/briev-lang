@@ -16,6 +16,9 @@ fn has(cmd: &str) -> bool {
 }
 
 fn lua_bin() -> Option<std::path::PathBuf> {
+    if has("lua") && std::path::Path::new("/usr/include/lua.h").exists() {
+        return Some("lua".into());
+    }
     let home = std::env::var("HOME").unwrap_or_default();
     let tools = std::path::Path::new(&home).join("briv-tools");
     if let Ok(entries) = std::fs::read_dir(&tools) {
@@ -76,6 +79,7 @@ assert(b.echo('hello') == 'hello', 'echo')
 assert(b.greet('world') == 'world', 'greet')
 assert(b.identity(3.5) == 3.5, 'identity')
 assert(b.join('foo', 'bar') == 'foobar', 'join')
+assert(b.negate(true) == false and b.negate(false) == true, 'negate')
 print('LUA OK')
 "#,
     )

@@ -1,3 +1,12 @@
+## 2026-12-31 — Java and Lua native conversion failures (#342)
+
+The boundary fixture exposed integer prototypes for C strings and Python
+return code in other hosts. [The renderer](src/glue/export.rs) now requires
+the selected descriptor to supply conversions. Java releases acquired
+strings after result conversion and on partial failure. The [test](tests/c_driver_java.rs)
+exercises both Boolean values, repeated aliases and recovery from null.
+Lua now uses the matching interpreter headers when installed.
+
 ## 2026-12-31 — Declared method hidden by intrinsic result in final HIR
 
 At fb02f5f7a an object declaring Boolean `Count()` could pass checking

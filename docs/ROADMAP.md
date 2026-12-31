@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Native extensions and ownership costs](plans/2026-12-31-182427-jni-ownership-profile.md).**
+Java now copies borrowed string results before releasing inputs and
+handles Boolean exports (#342). Native descriptors must supply their
+required conversions. Field loads took 76.3% of client ownership solve
+time and 75.3% on the full Codebender root in instrumented runs.
+
 **[Initializer ownership and final member typing](plans/2026-12-31-142237-initializer-cost.md).**
 Both ownership solvers now aggregate overlapping inputs in a bounded
 temporary bitmap on wide reads. The declaration index took only 10–12 ms
@@ -195,9 +201,12 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Compilation speed.** Profile the remaining [ownership propagation](plans/2026-12-31-142237-initializer-cost.md)
-cost on the pinned application and client. Separate raw, named-field and
-copy reads from stores. Compare page traffic and total checking time.
+**Verification.** Track proof provenance (#343), loop-entry lengths (#344),
+Boolean call summaries (#345) and immutable field and length facts (#346).
+
+**Compilation speed.** Split [field-load costs](plans/2026-12-31-182427-jni-ownership-profile.md)
+between raw storage, matching fields and merging results. Count pages
+that add facts and compare total check time on both pinned roots.
 Avoid per-reader alias snapshots, which barely changed page visits.
 Keep graph caching deferred. Preserve all reclamation decisions and
 ordered foreign ownership diagnostics.

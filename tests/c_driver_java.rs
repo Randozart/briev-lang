@@ -4,7 +4,7 @@
 // composite String crosses via GetStringUTFChars / NewStringUTF on the
 // NUL-invariant data); `briev export <bridge> java` renders the Java class
 // with `native` methods. Toolchain-guarded: finds javac/java on PATH or the
-// portable ~/briv-tools/jdk-* JDK.
+// portable ~/briev-tools/jdk-* JDK.
 
 mod common;
 
@@ -24,7 +24,12 @@ fn jdk_bin() -> Option<std::path::PathBuf> {
         }
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    let tools = std::path::Path::new(&home).join("briv-tools");
+    ["briev-tools", "briv-tools"]
+        .into_iter()
+        .find_map(|dir| portable_jdk(&std::path::Path::new(&home).join(dir)))
+}
+
+fn portable_jdk(tools: &std::path::Path) -> Option<std::path::PathBuf> {
     if let Ok(entries) = std::fs::read_dir(&tools) {
         for entry in entries.flatten() {
             let dir = entry.path();
@@ -52,7 +57,7 @@ fn java_roundtrip() {
         }
     }
     let Some(jbin) = jdk_bin() else {
-        eprintln!("SKIP: JDK not found (PATH or ~/briv-tools/jdk-*)");
+        eprintln!("SKIP: JDK not found (PATH or ~/briev-tools/jdk-*)");
         return;
     };
     let brievc = env!("CARGO_BIN_EXE_brievc");
@@ -78,10 +83,6 @@ fn java_roundtrip() {
         .expect("failed brievc extension java");
     if !ext.status.success() {
         let stderr = String::from_utf8_lossy(&ext.stderr);
-        if stderr.contains("jni.h") {
-            eprintln!("SKIP: JNI headers not installed");
-            return;
-        }
         panic!("java ext failed: {stderr}");
     }
     assert!(
@@ -109,6 +110,18 @@ public class Main {
         if (!boundary.Greet("world").equals("world")) throw new RuntimeException("greet");
         if (boundary.Identity(3.5) != 3.5) throw new RuntimeException("identity");
         if (!boundary.Join("foo", "bar").equals("foobar")) throw new RuntimeException("join");
+        if (boundary.Negate(true) || !boundary.Negate(false)) throw new AssertionError("negate");
+        for (String value : new String[] {"", "héllo", "a\0b", "🚀"}) {
+            for (int i = 0; i < 128; i++) {
+                if (!value.equals(boundary.Echo(value))) throw new AssertionError("alias");
+            }
+        }
+        try {
+            boundary.Join("already acquired", null);
+            throw new AssertionError("null input accepted");
+        } catch (NullPointerException expected) {
+            if (!"ok".equals(boundary.Join("o", "k"))) throw new AssertionError("cleanup");
+        }
         System.out.println("JAVA OK");
     }
 }
@@ -132,6 +145,7 @@ public class Main {
     let run = Command::new(&java)
         .current_dir(&src)
         .args([
+            "-Xcheck:jni".to_string(),
             format!("-Djava.library.path={}", base.to_string_lossy()),
             "Main".to_string(),
         ])
@@ -142,5 +156,13 @@ public class Main {
         "java failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert!(String::from_utf8_lossy(&run.stdout).contains("JAVA OK"));
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        output.contains("JAVA OK") && !output.contains("WARNING in native method"),
+        "{output}"
+    );
 }

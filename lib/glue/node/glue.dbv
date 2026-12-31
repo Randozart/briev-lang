@@ -26,7 +26,11 @@ node.templates.10: "native.parse.Float" "    double {{name}};\n    if (napi_get_
 node.templates.11: "native.build.Float" "    napi_value result;\n    napi_create_double(env, r, &result);\n    return result;";
 node.templates.12: "native.c_type.Float" "double";
 node.templates.13: "native.ret.Float" "double";
-node.templates.14: "native.parse.String" "    size_t {{name}}_len = 0;\n    if (napi_get_value_string_utf8(env, argv[_i], NULL, 0, &{{name}}_len) != napi_ok) return NULL;\n    if ({{name}}_len >= 4096) { napi_throw_error(env, NULL, \"string too long\"); return NULL; }\n    size_t {{name}}_written = 0;\n    if (napi_get_value_string_utf8(env, argv[_i], _sbufs[_i], 4096, &{{name}}_written) != napi_ok) return NULL;\n    long long {{name}} = (long long)_sbufs[_i];\n    _i++;";
+node.templates.14: "native.parse.String" "    size_t {{name}}_len = 0;\n    if (napi_get_value_string_utf8(env, argv[_i], NULL, 0, &{{name}}_len) != napi_ok) return NULL;\n    if ({{name}}_len >= 4096) { napi_throw_error(env, NULL, \"string too long\"); return NULL; }\n    size_t {{name}}_written = 0;\n    if (napi_get_value_string_utf8(env, argv[_i], _sbufs[_i], 4096, &{{name}}_written) != napi_ok) return NULL;\n    const char* {{name}} = _sbufs[_i];\n    _i++;";
 node.templates.15: "native.build.String" "    napi_value result;\n    napi_create_string_utf8(env, (const char*)r, NAPI_AUTO_LENGTH, &result);\n    return result;";
-node.templates.16: "native.c_type.String" "long long";
-node.templates.17: "native.ret.String" "long long";
+node.templates.16: "native.c_type.String" "const char*";
+node.templates.17: "native.ret.String" "const char*";
+node.templates.18: "native.parse.Bool" "    bool {{name}};\n    if (napi_get_value_bool(env, argv[_i++], &{{name}}) != napi_ok) { napi_throw_type_error(env, NULL, \"expected boolean\"); return NULL; }\n";
+node.templates.19: "native.build.Bool" "    napi_value result;\n    napi_get_boolean(env, r != 0, &result);\n    return result;";
+node.templates.20: "native.c_type.Bool" "int8_t";
+node.templates.21: "native.ret.Bool" "int8_t";
