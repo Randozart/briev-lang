@@ -7,11 +7,20 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Scalar constants, checked calls and object policies](plans/2026-12-31-121319-checked-constants-methods-policies.md).**
+PR #340 adds regression coverage for independent returns. Body verification
+now uses immutable scalar literal globals in supported reads (#341).
+Checked HIR call targets distinguish declared signatures for pointer
+analysis. Preserve this identity across later revisions only after
+rechecking it. Local DBV requirements now reach object members and
+survive import edits. Additional setting families and compile-time policy
+composition remain open.
+
 **[Member results and call-site arithmetic](plans/2026-12-31-095913-graph-edit-profile-hir.md).**
 Typed HIR specializes object method results from the receiver and checks
 them again during verification. Changes in receiver eligibility invalidate
-session results. Carry resolved declaration identity into HIR next for
-overloads and method-local generics. Unreachable paths and arithmetic
+session results. Typed results for overloads and method-local generics still need
+checked identity after rewriting. Unreachable paths and arithmetic
 overflow can no longer supply invented weights or coefficients to the
 linear call-site checker.
 
@@ -75,7 +84,7 @@ the difference. Keep the control and avoid attributing that cost to proof
 search. Graph setup took 87% of measured setup and traversal in a synthetic
 probe. On [four real edits](plans/2026-12-31-095913-graph-edit-profile-hir.md),
 repeated setup and closure took 0.53–0.60% of frontend time. Defer graph
-caching and profile the remaining checker phases on larger imports.
+caching. The large import profile above redirects the next investigation to ownership.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
@@ -177,6 +186,12 @@ on either edge. No elapsed-time improvement has been established.
 **Status key.** Verified means the stated criterion has evidence on the named revision. Partial means a subset has evidence. Open means completion still needs evidence. Staged means the SPEC settles the design and complete compiler support is pending. Blocked names a prerequisite. A queued assignment does not imply a running worker.
 
 ## Next batch
+
+**Compilation speed.** [Codebender measurements](plans/2026-12-31-121319-checked-constants-methods-policies.md)
+put 91–92% of full check time in global initializer ownership validation
+on two large roots. Split declaration indexing from initializer analysis
+and measure both before changing either. Preserve every reclamation
+decision and foreign ownership diagnostic. Keep graph caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

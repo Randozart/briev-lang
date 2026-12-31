@@ -1,3 +1,12 @@
+## 2026-12-31 — Literal globals, member identity and object formatting
+
+At 8abde6180 the verifier skipped constant getters and callers that
+needed their summaries (#341). A second same-name method obscured a
+unique checked signature. Formatting an object could erase all its
+callables, including those covered by a policy. The [controls](docs/plans/2026-12-31-121319-checked-constants-methods-policies.md)
+exercise lexical binding, ambiguous declarations, receiver offset and
+formatting through the native frontend.
+
 ## 2026-12-31 — Unreachable bounds, coefficient overflow and member results
 
 At 014f67923 a disconnected graph could prove a large finite bound.

@@ -14,6 +14,19 @@ use crate::lexer::{self, Token};
 use std::collections::HashMap;
 use std::ops::Range;
 
+// 2026-12-31: the canonical object printer cannot yet reproduce
+// component laws or operator bindings. Preserve the source until it can.
+fn needs_original_object(item: &TopLevel) -> bool {
+    let TopLevel::TypeDef(t) = item else {
+        return false;
+    };
+    !t.body.members.is_empty()
+        && (!t.body.op_bindings.is_empty()
+            || !t.body.operators.is_empty()
+            || !t.body.hold_laws.is_empty()
+            || !t.body.modes.is_empty())
+}
+
 /// Preserve policy spelling and attachment without consulting a machine's
 /// registry. Semantic validation belongs to the build and check paths.
 pub fn format_source(source: &str) -> Result<String, String> {
@@ -23,6 +36,9 @@ pub fn format_source(source: &str) -> Result<String, String> {
     let items = parser
         .program_items(Some(&mut prefixes))
         .map_err(|e| format!("parse failed: {e}"))?;
+    if items.iter().any(needs_original_object) {
+        return Ok(source.to_owned());
+    }
     if prefixes.headers.is_empty() && prefixes.locals.is_empty() {
         return format_program_with_comments(&items, source);
     }

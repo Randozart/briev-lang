@@ -253,6 +253,19 @@ fn visit_requirements(item: &mut TopLevel, visit: fn(&mut Vec<crate::ast::Annota
 // inheritance. Reject an empty scope until a non-callable consumer exists.
 pub(crate) fn require_local(item: &mut TopLevel) -> bool {
     match item {
+        TopLevel::TypeDef(t)
+            if t.body.members.iter().any(|m| {
+                matches!(
+                    m,
+                    TopLevel::Definition(_)
+                        | TopLevel::Transaction(_)
+                        | TopLevel::TypeDefOperator(_)
+                )
+            }) =>
+        {
+            visit_requirements(item, require);
+            true
+        }
         TopLevel::Cell(c) if !c.definitions.is_empty() || !c.transactions.is_empty() => {
             visit_requirements(item, require);
             true

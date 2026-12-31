@@ -145,7 +145,14 @@ bridges one immutable check and its pre-guard lowering. The checker records
 a member's owner, declared parameter types and validated receiver offset.
 Lowering matches the live expression by address and assigns the evidence to
 its NodeId. Only a unique declaration matching that owner, name and signature
-can narrow the candidate set. The temporary map dies before elaboration.
+can narrow the candidate set. The [HIR call target](../plans/2026-12-31-121319-checked-constants-methods-policies.md)
+pairs the declaration ID with the receiver offset. The written arity
+must agree with both. Match the declared signature before substituting
+owner arguments. A distinct overload no longer obscures a checked
+signature, but duplicate signatures and conflicting observations cannot
+select one declaration. Pointer analysis consumes the target only in
+that pre-guard revision. Later typed HIR still needs fresh evidence to
+select between conflicting result types. The temporary map dies before elaboration.
 The [shared member checker](../plans/2026-12-29-161657-borrowed-member-dispatch.md)
 borrows the original statements of cell transactions and definitions,
 object members, operators and trait defaults. The context needs only the

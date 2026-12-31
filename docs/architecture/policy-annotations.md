@@ -91,8 +91,13 @@ registry is read anew for each compilation. Unregistered annotations fail.
 Formatting preserves names and placement independently of the registry.
 
 The supported local targets are top-level defn, txn and node declarations,
-including exported callables. A top-level cell with callable members also
-accepts a prefix. For example, `#reviewBuild cell Meter { ... };` checks
+including exported callables. Top-level cells and objects with callable
+members also accept a prefix. An [object policy](../plans/2026-12-31-121319-checked-constants-methods-policies.md) covers
+definitions, transactions, nodes and operator bodies. Imported objects
+are checked under the accumulated header requirements and their own
+prefix. Formatting keeps the original file when an object with members
+also contains operator bindings or component clauses the canonical printer
+cannot yet reproduce. For example, `#reviewBuild cell Meter { ... };` checks
 each member definition and transaction under the requirement. Siblings
 retain the ambient policy. A cell with no callable members is rejected
 as a local target. Only zero-argument requirements are accepted.

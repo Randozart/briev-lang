@@ -315,3 +315,41 @@ fn cell_format_preserves_ports_pins_and_requirements() {
     }
     assert_eq!(format_source(&text).unwrap(), text);
 }
+
+#[test]
+fn object_policy_checks_members_and_tracks_import_edits() {
+    let dir = project();
+    let source = format!("obj Gauge {{ reading: Int; {UNPROVEN} }};");
+    compile(&dir, &source).unwrap();
+    let strict = format!("#strict {source}");
+    let err = compile(&dir, &strict).unwrap_err();
+    assert!(err.contains("cannot be proven"), "{err}");
+    let good = strict.replace("check x > 0", "check 1 > 0");
+    let formatted = briev_compiler::formatter::format_source(&good).unwrap();
+    assert!(formatted.contains("#strict\nobj Gauge"), "{formatted}");
+    compile(&dir, &format!("{formatted}\n{UNPROVEN}")).unwrap();
+    assert!(compile(&dir, "#strict obj Empty { reading: Int; };").is_err());
+    let root = "import \"./gauge.bv\";";
+    for (text, reject) in [(&source, false), (&strict, true), (&source, false)] {
+        std::fs::write(dir.path().join("gauge.bv"), text).unwrap();
+        let result = compile(&dir, root);
+        assert_eq!(result.is_err(), reject, "{result:?}");
+    }
+}
+
+#[test]
+fn object_policy_preserves_bindings_and_generic_headers() {
+    let source = "#strict obj Box<T: Int>(input: T) -> output: T { value: T; defn get() -> T {term value;}; };";
+    let formatted = briev_compiler::formatter::format_source(source).unwrap();
+    assert!(
+        formatted.contains("obj Box<T: Int>(input: T) -> output: T"),
+        "{formatted}"
+    );
+    assert_eq!(
+        briev_compiler::formatter::format_source(&formatted).unwrap(),
+        formatted
+    );
+    let complex = "#strict obj Box { value: Int; op CopyFrom: peek(#Rh); defn peek() -> Int {term value;}; };";
+    let retained = briev_compiler::formatter::format_source(complex).unwrap();
+    assert!(retained.contains("op CopyFrom: peek(#Rh);") && retained.contains("defn peek"));
+}

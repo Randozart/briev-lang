@@ -330,7 +330,7 @@ mod tests {
         (defn, universe)
     }
 
-    fn parse_raw_items(src: &str) -> Vec<TopLevel> {
+    pub(super) fn parse_raw_items(src: &str) -> Vec<TopLevel> {
         let tokens = crate::lexer::tokenize(src).expect("tokenize");
         crate::parser::Parser::new(tokens, src)
             .parse_program()
@@ -814,6 +814,88 @@ mod point_bound_tests {
         let (items, _universe) =
             crate::library::parse_and_check("<test>", src).expect("parse_and_check");
         items
+    }
+
+    #[test]
+    fn literal_globals_reach_contracts_bodies_and_summaries() {
+        let items = parse_program(
+            "const FLOOR: Int = -8;
+             const CAP: Int = 8;
+             const ENABLED: Bool = true;
+             defn floor_value() -> Int { term FLOOR; };
+             defn getter() [true][term == -8] -> Int { term floor_value(); };
+             defn clamp(x: Int) [x > CAP][term == CAP] -> Int { term CAP; };
+             defn flag() [true][term == ENABLED] -> Bool { term ENABLED; };
+             defn table(x: Int) [x >= CAP][term == CAP] -> Int {
+                when { x >= CAP => { term CAP; }, _ => { term FLOOR; }, }; term FLOOR;
+             };
+             defn wrong() [true][term == CAP] -> Int { term FLOOR; };",
+        );
+        let report = verify_bodies(&items);
+        for name in ["getter", "clamp", "flag", "table"] {
+            assert!(report.proven.iter().any(|n| n == name), "{report:?}");
+        }
+        assert!(
+            report.violated.iter().any(|v| v.starts_with("wrong:")),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn literal_globals_respect_lexical_shadowing() {
+        let items = parse_program(
+            "const limit: Int = 8;
+             defn parameter(limit: Int) [limit == 3][term == 3] -> Int {term limit;};
+             defn local() [true][term == 9] -> Int {let limit: Int = limit + 1; term limit;};
+             defn branch(x: Int) [x > 0][term == 8] -> Int {
+                when x < 0 {let limit: Int = 2; term limit;}; term limit;
+             };",
+        );
+        let report = verify_bodies(&items);
+        assert_eq!(report.proven.len(), 3, "{report:?}");
+        assert!(report.violated.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn literal_globals_refuse_unresolved_values() {
+        for decl in [
+            "let cap: Int = 8;",
+            "const cap: Int = 4 + 4;",
+            "const cap: Int = 8; const cap: Int = 9;",
+            "const cap: Int = 8; let cap: Int = 8;",
+            "const cap: Float = 8.0;",
+            "const cap: Bool = 8;",
+        ] {
+            let items = super::tests::parse_raw_items(&format!(
+                "{decl} defn read() [true][term == 8] -> Int {{ term cap; }};"
+            ));
+            let report = verify_bodies(&items);
+            assert!(
+                report.skipped.iter().any(|e| e.contains("global cap")),
+                "{decl} {report:?}"
+            );
+            assert!(
+                report.proven.is_empty() && report.violated.is_empty(),
+                "{report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_globals_never_replace_a_write_or_narrow_target() {
+        let items = super::tests::parse_raw_items(
+            "const cap: Int = 8; defn write() [true][term == 8] -> Int { cap = 9; term cap; };",
+        );
+        let report = verify_bodies(&items);
+        assert!(
+            report.skipped.iter().any(|e| e.contains("global cap")),
+            "{report:?}"
+        );
+        let items = parse_program(
+            "const limit: Int = 8; defn getter() [true][term == 8] -> Int {term limit;};",
+        );
+        let report = verify_bodies_in_universe(&items, &TypeUniverse::new(), 32);
+        assert_eq!(report.skipped.len(), 1, "{report:?}");
     }
 
     fn bounded_report(body: &str) -> BodyReport {

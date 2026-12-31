@@ -273,6 +273,7 @@ macro_rules! z3_profile_record {
 
 mod calls;
 mod interval;
+mod literals;
 use interval::{Interval as Bound, Relation};
 
 /// Tri-state outcome of evaluating a postcondition on one symbolic path.
@@ -609,11 +610,13 @@ pub fn verify_bodies_with_checked_outputs(
     let globals = crate::domain::global_names(items);
     // C3: value summaries let a body be proved through the helpers it calls.
     // Computed once, up front, so the result never depends on item order.
-    let sums = build_summaries(items, resolve, &globals);
+    let normalized = literals::normalize(items, resolve);
+    let items = || normalized.iter().map(|item| item.as_ref());
+    let sums = build_summaries(items(), resolve, &globals);
     // Declared postconditions, usable as facts about a call term. Computed once so
     // a verdict never depends on item order.
-    let contracts = build_call_contracts(items);
-    for (item_index, item) in items.iter().enumerate() {
+    let contracts = build_call_contracts(items());
+    for (item_index, item) in items().enumerate() {
         let Some((name, contract, body)) = proof_target(item) else {
             continue;
         };
@@ -1129,7 +1132,7 @@ type CallContracts = HashMap<String, (Vec<String>, Expr, usize)>;
 /// `byte_raw`) and recursive helpers (`pow2`, `pow10`, `trunc`) usable at call
 /// sites: their bodies can never earn a value summary, but their contracts are
 /// declared.
-fn build_call_contracts(items: &[TopLevel]) -> CallContracts {
+fn build_call_contracts<'a>(items: impl Iterator<Item = &'a TopLevel>) -> CallContracts {
     let mut out: CallContracts = HashMap::new();
     let mut collect = |name: &str,
                        params: &[(String, Type)],
@@ -4406,13 +4409,12 @@ struct Summary {
 /// retried next round. Recursion therefore never acquires a summary — the sound
 /// answer, since a self-referential summary would be a guess rather than a
 /// proof.
-fn build_summaries(
-    items: &[TopLevel],
+fn build_summaries<'a>(
+    items: impl Iterator<Item = &'a TopLevel>,
     resolve: &crate::domain::TypeResolver<'_>,
     globals: &std::collections::HashSet<String>,
 ) -> HashMap<String, Summary> {
     let candidates: Vec<(&str, Vec<String>, &[Statement])> = items
-        .iter()
         .filter(|item| crate::domain::unsupported_declaration(item, resolve, globals).is_none())
         .filter_map(summary_candidate)
         .collect();

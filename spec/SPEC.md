@@ -930,9 +930,12 @@ The following are not Briev syntax:
 
 **Implemented subset.** The [native frontend](../docs/architecture/policy-annotations.md#try-a-verification-policy)
 accepts zero-argument DBV contract policies on top-level `defn`, `txn`
-and `node` declarations, including exports. A local policy on a top-level
-`cell` covers its definitions and transactions, including nodes. A cell
-without a callable member cannot take this requirement. Header defaults propagate
+and `node` declarations, including exports. A local policy on a top-level `cell` or `obj`
+covers its definitions and transactions, including nodes and object
+operator bodies. The declaration must have a callable member. For example,
+`#strict obj Gauge { defn read() -> Int { term 1; }; };` checks the
+member when the registry defines `strict`. Sibling declarations retain
+their own policies. Header defaults propagate
 through resolved source imports to callable bodies. Only mandatory
 `verification.contract_gate = deny` is supported. It strengthens the
 existing call-precondition and explicit check gate. The general grammar

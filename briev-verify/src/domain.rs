@@ -41,40 +41,37 @@ impl ScalarModel {
 
 pub type TypeResolver<'a> = dyn Fn(&Type) -> ScalarModel + 'a;
 
-/// Keep globals outside the model until their initialization and state semantics
-/// are represented. Rejecting a shadowed name is conservative, never a proof.
+/// Keep unresolved globals outside the state-free model. The same
+/// enumeration must detect collisions before specializing constant reads.
 pub(crate) fn global_names(items: &[TopLevel]) -> HashSet<String> {
     let mut names = HashSet::new();
     for item in items {
-        match item {
-            TopLevel::Constant(c) => {
-                names.insert(c.name.clone());
-            }
-            TopLevel::StateDecl(s) => {
-                names.insert(s.name.clone());
-            }
-            TopLevel::CompileTimeLet(name, _) | TopLevel::CompileTimeConst(name, _) => {
-                names.insert(name.clone());
-            }
-            TopLevel::Statement(statement) => {
-                if let Statement::Let {
-                    name,
-                    names: bindings,
-                    ..
-                } = &**statement
-                {
-                    names.insert(name.clone());
-                    names.extend(bindings.iter().cloned());
-                }
-            }
-            TopLevel::Export(e) => names.extend(global_names(std::slice::from_ref(&*e.inner))),
-            TopLevel::SyncGroup { item, .. } => {
-                names.extend(global_names(std::slice::from_ref(&**item)))
-            }
-            _ => {}
-        }
+        visit_globals(item, &mut |name| {
+            names.insert(name.to_owned());
+        });
     }
     names
+}
+
+pub(crate) fn visit_globals<'a>(item: &'a TopLevel, add: &mut impl FnMut(&'a str)) {
+    match item {
+        TopLevel::Constant(c) => add(&c.name),
+        TopLevel::Init(i) => add(&i.name),
+        TopLevel::Data(t) => add(&t.name),
+        TopLevel::StateDecl(s) => add(&s.name),
+        TopLevel::CompileTimeLet(name, _) | TopLevel::CompileTimeConst(name, _) => add(name),
+        TopLevel::Statement(statement) => {
+            if let Statement::Let { name, names, .. } = &**statement {
+                add(name);
+                for binding in names {
+                    add(binding);
+                }
+            }
+        }
+        TopLevel::Export(e) => visit_globals(&e.inner, add),
+        TopLevel::SyncGroup { item, .. } => visit_globals(item, add),
+        _ => {}
+    }
 }
 
 /// Inspect the original declaration before loop extraction or helper inlining

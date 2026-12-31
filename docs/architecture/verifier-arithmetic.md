@@ -104,12 +104,20 @@ restriction and from raw `Div#`/`Rem#` intrinsic use.
 Body proofs now retain declaration types before helper summarization and loop
 obligation extraction. The compiler supplies its resolved type universe and
 actual LLVM target width, including profile/triple/layout overrides. Admission
-requires standard signed 64-bit scalar semantics; declared Boolean storage, floating,
+requires standard signed 64-bit word or Boolean semantics. Floating,
 unsigned, narrower, structured, unresolved and operator-overridden types are
 explicitly skipped. Fixed-width storage metadata must agree with the model even
 when the casting graph would fall back to a target-wide integer. Other backends
-currently receive no arithmetic model. Globals remain outside the state-free
-model, and a genuine global reference is skipped conservatively. Scope-aware
+currently receive no arithmetic model. The [literal projection](../plans/2026-12-31-121319-checked-constants-methods-policies.md)
+substitutes unique immutable signed 64-bit decimal and Boolean literals
+in scalar reads before admission, summary construction and contract
+collection. A negative decimal must fit the model. Projection borrows
+unaffected items and retains the original declaration indices. Every
+remaining global reference still faces the state-free admission check.
+Mutable storage, ambiguous bindings, expressions requiring evaluation,
+unsupported scalar types and assignment targets receive no substitution.
+A condition table can use literals in wildcard guards and arm bodies.
+Unmodelled patterns remain subject to the ordinary admission rules. Scope-aware
 admission resolves parameters and locals before globals: parameters shadow
 same-named globals throughout the contract and body, a `let` shadows after its
 initializer, and the admission walk treats guard, block and foreach bodies as

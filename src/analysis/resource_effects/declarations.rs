@@ -91,12 +91,7 @@ pub(crate) struct Declarations<'a> {
     names: HashMap<&'a str, Vec<DefId>>,
 }
 
-/// The receiver occupies formal zero only for explicit receivers and UFCS.
-#[derive(Clone, Copy)]
-pub(crate) struct Target {
-    pub id: DefId,
-    pub offset: usize,
-}
+pub(crate) use crate::hir::ids::CallTarget as Target;
 
 impl<'a> Declarations<'a> {
     pub fn new(items: &'a [TopLevel], ids: &mut IdSupply) -> Self {
@@ -233,9 +228,11 @@ impl<'a> Declarations<'a> {
     ) -> Option<Target> {
         let mut candidates = self
             .named(name.trim_end_matches('#'))
-            .filter(|d| d.owner == Some(owner));
+            .filter(|d| d.member && d.owner == Some(owner))
+            .filter(|d| d.params.iter().map(|(_, ty)| ty).eq(params));
         let d = candidates.next()?;
-        if candidates.next().is_some() || !d.params.iter().map(|(_, ty)| ty).eq(params) {
+        let supplied = params.len().checked_sub(offset)?;
+        if candidates.next().is_some() || d.method_offset(supplied)? != offset {
             return None;
         }
         Some(Target { id: d.id, offset })
@@ -291,5 +288,32 @@ fn other_name(item: &TopLevel) -> Option<&str> {
             _ => None,
         },
         _ => crate::macros::selection::top_level_name(item),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checked_member_requires_one_matching_signature_and_offset() {
+        let src = "obj Meter<T> {
+            defn pick(x: T) -> T {term x;};
+            defn pick(x: Float) -> Float {term x;};
+            defn same(x: Int) -> Int {term x;};
+            defn same(y: Int) -> Int {term y;};
+        };";
+        let items = crate::parser::Parser::new(crate::lexer::tokenize(src).unwrap(), src)
+            .parse_program()
+            .unwrap();
+        let table = Declarations::new(&items, &mut IdSupply::default());
+        let params = [Type::Custom("T".into())];
+        let selected = table.selected_member("pick", "Meter", &params, 0).unwrap();
+        assert_eq!(table.get(selected.id).params[0].1, params[0]);
+        assert!(table.selected_member("pick", "Meter", &params, 1).is_none());
+        assert!(
+            table
+                .selected_member("same", "Meter", &[Type::int()], 0)
+                .is_none()
+        );
     }
 }

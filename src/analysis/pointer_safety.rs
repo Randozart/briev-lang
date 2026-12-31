@@ -189,14 +189,10 @@ fn call_sites(
                 args,
                 ..
             } => {
-                let selected = match ids.dispatch(expr.id) {
-                    Some(Dispatch::Member {
-                        owner,
-                        params,
-                        offset,
-                    }) => declarations.selected_member(name, owner, params, *offset),
-                    _ => None,
-                };
+                let selected =
+                    ids.member_target(expr.id, name, args.len(), |name, owner, params, offset| {
+                        declarations.selected_member(name, owner, params, offset)
+                    });
                 let owner = bindings.receiver_owner(receiver, globals);
                 let unknown = selected.is_none() && owner.is_none();
                 let targets = selected

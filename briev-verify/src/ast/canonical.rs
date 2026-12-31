@@ -42,6 +42,33 @@ pub fn format_program(items: &[TopLevel]) -> String {
     out
 }
 
+fn format_header(
+    out: &mut String,
+    params: &[TypeParam],
+    inputs: &[(String, Type)],
+    outputs: &[(String, Type)],
+) {
+    if !params.is_empty() {
+        let params = params
+            .iter()
+            .map(|p| match &p.bound {
+                Some(bound) => format!("{}: {bound}", p.name),
+                None => p.name.clone(),
+            })
+            .collect::<Vec<_>>();
+        let _ = write!(out, "<{}>", params.join(", "));
+    }
+    if !inputs.is_empty() {
+        out.push('(');
+        format_named_types(out, inputs);
+        out.push(')');
+    }
+    if !outputs.is_empty() {
+        out.push_str(" -> ");
+        format_named_types(out, outputs);
+    }
+}
+
 // 2026-12-31: policy formatting must preserve the declaration being
 // checked. Keep cells on the shared member printers until the syntax
 // tree retains declaration text directly.
@@ -53,26 +80,7 @@ fn format_cell(out: &mut String, level: usize, cell: &CellDef) {
         "cell"
     };
     let _ = write!(out, "{keyword} {}", cell.name);
-    if !cell.type_params.is_empty() {
-        let params = cell
-            .type_params
-            .iter()
-            .map(|p| match &p.bound {
-                Some(bound) => format!("{}: {bound}", p.name),
-                None => p.name.clone(),
-            })
-            .collect::<Vec<_>>();
-        let _ = write!(out, "<{}>", params.join(", "));
-    }
-    if !cell.ports_in.is_empty() {
-        out.push('(');
-        format_named_types(out, &cell.ports_in);
-        out.push(')');
-    }
-    if !cell.ports_out.is_empty() {
-        out.push_str(" -> ");
-        format_named_types(out, &cell.ports_out);
-    }
+    format_header(out, &cell.type_params, &cell.ports_in, &cell.ports_out);
     if let Some(path) = &cell.extern_source {
         let _ = write!(out, " from {path:?};");
         return;
@@ -993,17 +1001,7 @@ fn format_enum_into(e: &EnumDefinition, out: &mut String, level: usize) {
 }
 
 /// 2026-08-05: format a `type` item.
-fn format_typedef_into(t: &TypeDef, out: &mut String, level: usize) {
-    indent(out, level);
-    let _ = write!(out, "type {}", t.name);
-    if !t.type_params.is_empty() {
-        let params: Vec<String> = t.type_params.iter().map(|p| p.name.clone()).collect();
-        let _ = write!(out, "<{}>", params.join(", "));
-    }
-    if let Some(protocol) = &t.protocol {
-        let _ = write!(out, ": {}", protocol);
-    }
-    let _ = write!(out, " {{ ");
+fn format_type_slots(t: &TypeDef, out: &mut String) {
     let atomic = atomic_field_map(&t.body.metadata);
     for (i, slot) in t.body.slots.iter().enumerate() {
         if i > 0 {
@@ -1018,9 +1016,39 @@ fn format_typedef_into(t: &TypeDef, out: &mut String, level: usize) {
         }
         let _ = write!(out, "{}: {};", slot.name, slot.ty);
     }
+}
+
+fn format_typedef_into(t: &TypeDef, out: &mut String, level: usize) {
+    indent(out, level);
+    let object =
+        t.coll || !t.body.members.is_empty() || !t.ports_in.is_empty() || !t.ports_out.is_empty();
+    if t.seq {
+        out.push_str("seq ");
+    }
+    if t.coll {
+        out.push_str("coll ");
+    }
+    out.push_str(if object { "obj " } else { "type " });
+    out.push_str(&t.name);
+    format_header(out, &t.type_params, &t.ports_in, &t.ports_out);
+    if let Some(protocol) = &t.protocol {
+        let _ = write!(out, ": {}", protocol);
+    }
+    let _ = write!(out, " {{ ");
+    format_type_slots(t, out);
     // 2026-08-13 (layout-keywords plan): TypeDef metadata round-trips via the
     // shared printer (spec form for physical-layout keys, `attr` otherwise).
     print_metadata_clauses(out, &t.body.metadata);
+    for member in &t.body.members {
+        out.push('\n');
+        format_item_into(member, out, level + 1);
+    }
+    if !t.body.members.is_empty() {
+        out.push('\n');
+        indent(out, level);
+        out.push_str("};");
+        return;
+    }
     let _ = write!(out, " }};");
 }
 
