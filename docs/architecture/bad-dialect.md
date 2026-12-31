@@ -153,8 +153,12 @@ need memory transfers inside that helper.
 
 The [local allocator](../../src/parser/bad/script/packed/allocation.rs)
 considers the entry and each definition separately. All packed operations
-must form one uninterrupted run of 2–256 plain instructions of equal
-width. It requires local definitions before use, named results, at most
+must share one width and fit within 2–256 lines of straight-line code.
+The compiler may defer independent scalar MOV, ADD, SUB and MUL until
+after the leaf, keeping them in order. It rejects this scheduling if a
+scalar writes a packed pointer, a pointer uses a numbered alias, or an
+intervening instruction touches memory, calls a function or changes control
+flow. It requires local definitions before use, named results, at most
 three distinct bracketed addresses and no semicolon-separated statements
 in the containing body. It checks every address before calling the leaf
 and retains the original load and store order inside it.
@@ -163,8 +167,16 @@ The allocator uses caller-saved XMM5–15 or V16–31, one register for
 four lanes or a pair for eight. It allocates a fresh result before
 recycling dead inputs. The packed ledger shows result ← left, right
 for arithmetic and the vector register for LOAD or STORE. These assignments are local to the helper.
-If registers run out, a call or label splits the run, or the target is
-RV64, ordinary lowering uses private 16- or 32-byte slots per definition.
+When registers fill, the allocator picks a value outside the current
+inputs whose next read is furthest away. It saves the entire value in
+a reusable stack slot and reloads it into scratch registers when needed.
+The ledger identifies each spill and reload by name, register and byte
+offset from the adjusted stack pointer. The leaf reserves up to 1 KiB
+for spill data plus eight bytes of padding on x86_64 when spilling.
+It restores the stack before returning.
+
+A run beyond this budget, a call or label inside the run, or RV64
+uses the ordinary lowering with private 16- or 32-byte slots per definition.
 Calls preserve those slots. This assumes one active invocation per definition.
 
 | Operation | Baseline x86_64 per half | AVX2 wide | AArch64 per half | RV64 per lane |

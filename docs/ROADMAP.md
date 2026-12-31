@@ -53,8 +53,10 @@ covers four and eight wrapping 32-bit lanes with explicit AVX2 dispatch.
 [Named vectors](plans/2026-12-31-120139-bad-vector-values.md) add LOAD,
 STORE, SUB, MUL, AND, OR and XOR with private storage.
 [Local vector allocation](plans/2026-12-31-123929-bad-vector-allocation.md)
-keeps closed packed sequences in XMM or NEON registers. Allocation across
-control flow, selective spills, scalable loops and tails, hardware counters,
+keeps closed packed sequences in XMM or NEON registers.
+[Selective spills](plans/2026-12-31-141502-bad-vector-spills.md) handle
+register pressure and allow independent scalar arithmetic in the sequence.
+Allocation across control flow, scalable loops and tails, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set

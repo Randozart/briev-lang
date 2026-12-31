@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
-//! A single contiguous run containing all vector uses in a definition
+//! A straight-line run containing all vector uses in a definition
 //! cannot carry a vector across a control edge if every read follows a
 //! local definition. Keep the ordinary lowering for every other case.
 use super::{Decision, Functions, Op, Request, Script, Span, parse};
@@ -14,6 +14,7 @@ pub(in crate::parser::bad::script) struct Batch<'a> {
     pub(in crate::parser::bad::script) start: usize,
     pub(in crate::parser::bad::script) end: usize,
     names: Vec<&'a str>,
+    scalars: Vec<Line<'a>>,
     code: Vec<String>,
     addresses: Vec<(&'a str, bool)>,
     decisions: Vec<(usize, Decision)>,
@@ -23,8 +24,13 @@ struct Bank<'a> {
     x86: bool,
     halves: usize,
     live: BTreeMap<&'a str, usize>,
-    last: BTreeMap<&'a str, usize>,
+    uses: BTreeMap<&'a str, Vec<usize>>,
+    position: usize,
     free: Vec<usize>,
+    stack: BTreeMap<&'a str, usize>,
+    slots: Vec<usize>,
+    frame: usize,
+    events: String,
 }
 
 // Reject split runs, including instructions hidden after a semicolon.
@@ -45,6 +51,7 @@ pub(in crate::parser::bad::script) fn plan<'a>(
         start,
         end,
         names: Vec::new(),
+        scalars: Vec::new(),
         code: Vec::new(),
         addresses: Vec::new(),
         decisions: Vec::new(),
@@ -52,8 +59,13 @@ pub(in crate::parser::bad::script) fn plan<'a>(
     let run = &lines[start..end];
     let mut bank = Bank::new(run, family)?;
     for &(offset, text, line) in run {
-        let req = parse(text)?;
-        let recipe = bank.emit(&mut batch, &req, offset)?;
+        let Some(req) = parse(text) else {
+            batch.scalars.push((offset, text, line));
+            continue;
+        };
+        let mut recipe = bank.emit(&mut batch, &req, offset)?;
+        recipe.push_str(&bank.events);
+        bank.events.clear();
         batch.decisions.push((
             offset,
             Decision {
@@ -65,11 +77,45 @@ pub(in crate::parser::bad::script) fn plan<'a>(
             },
         ));
     }
+    if !batch.independent(family) {
+        return None;
+    }
+    bank.finish(&mut batch.code);
     batch.code.push("ret".into());
     Some(batch)
 }
 
 impl Batch<'_> {
+    // Defer pure integer work until after the leaf. Physical aliases of
+    // pinned pointers cannot be compared by spelling, so reject those.
+    fn independent(&self, family: &str) -> bool {
+        if self.scalars.is_empty() {
+            return true;
+        }
+        let writes: Option<Vec<_>> = self
+            .scalars
+            .iter()
+            .map(|&(_, text, _)| {
+                let (op, _, args) = super::super::operation(text, family).ok()?;
+                if !matches!(op.as_str(), "mov" | "add" | "sub" | "mul") || args.contains('(') {
+                    return None;
+                }
+                Some(args.split_once(',')?.0.trim())
+            })
+            .collect();
+        let Some(writes) = writes else {
+            return false;
+        };
+        self.addresses.iter().all(|(addr, _)| {
+            let ptr = addr.trim_start_matches('[').trim_end_matches(']').trim();
+            let physical = ptr
+                .to_ascii_lowercase()
+                .strip_prefix('r')
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+            !physical && !writes.contains(&ptr)
+        })
+    }
+
     pub(in crate::parser::bad::script) fn lower(
         &self,
         f: &mut Functions<'_>,
@@ -102,6 +148,10 @@ impl Batch<'_> {
         });
         f.calls.packed.extend(self.decisions.iter().cloned());
         f.call(s, &name, args, span)?;
+        for &(offset, text, line) in &self.scalars {
+            f.line(s, text, Span::new(offset, offset + text.len(), line, 0))
+                .map_err(|e| format!("scalar line {line}: {e}"))?;
+        }
         Ok(())
     }
 }
@@ -118,35 +168,44 @@ impl<'a> Bank<'a> {
             .filter(|r| !x86 || r + halves <= 16)
             .rev()
             .collect();
-        let mut last = BTreeMap::new();
+        let mut uses: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for &(offset, text, _) in run {
-            let req = parse(text)?;
+            let Some(req) = parse(text) else {
+                continue;
+            };
             if req.mode != "portable" || req.lanes != halves * 4 {
                 return None;
             }
-            last.extend(
-                req.args
-                    .split(',')
-                    .skip(1)
-                    .map(str::trim)
-                    .filter(|n| !n.starts_with('['))
-                    .map(|n| (n, offset)),
-            );
+            req.args
+                .split(',')
+                .skip(1)
+                .map(str::trim)
+                .filter(|n| !n.starts_with('['))
+                .for_each(|n| uses.entry(n).or_default().push(offset));
         }
         Some(Self {
             x86,
             halves,
             live: BTreeMap::new(),
-            last,
+            uses,
+            position: 0,
             free,
+            stack: Default::default(),
+            slots: Vec::new(),
+            frame: 0,
+            events: String::new(),
         })
     }
 
     fn emit(&mut self, b: &mut Batch<'a>, r: &Request<'a>, at: usize) -> Option<String> {
+        self.position = at;
         let args: Vec<_> = r.args.split(',').map(str::trim).collect();
         let (dst, src, right) = match (r.op.name, args.as_slice()) {
             ("store", [addr, name]) => {
-                let reg = *self.live.get(name)?;
+                if name.starts_with('[') {
+                    return None;
+                }
+                let reg = self.input(b, name, 0)?;
                 self.transfer(b, addr, reg, true)?;
                 self.release(name, at);
                 return Some(format!("register run store {}", self.register(reg)));
@@ -163,7 +222,7 @@ impl<'a> Bank<'a> {
         let (reg, recipe) = if let Some(rhs) = right {
             let l = self.input(b, src, 0)?;
             let h = self.input(b, rhs, 2)?;
-            let d = self.free.pop()?;
+            let d = self.obtain(b, &[l, h])?;
             for i in 0..self.halves {
                 self.compute(&mut b.code, r.op, [d + i, l + i, h + i]);
             }
@@ -171,10 +230,11 @@ impl<'a> Bank<'a> {
             self.release(rhs, at);
             (d, self.report(r, [d, l, h]))
         } else {
-            let d = self.free.pop()?;
+            let d = self.obtain(b, &[])?;
             self.transfer(b, src, d, false)?;
             (d, format!("register run load {}", self.register(d)))
         };
+        self.discard_slot(dst);
         if let Some(old) = self.live.insert(dst, reg) {
             self.free.push(old);
         }
@@ -183,11 +243,94 @@ impl<'a> Bank<'a> {
     }
 
     fn release(&mut self, name: &str, at: usize) {
-        if self.last.get(name).is_none_or(|last| *last <= at)
-            && let Some(reg) = self.live.remove(name)
+        if self
+            .uses
+            .get(name)
+            .and_then(|u| u.last())
+            .is_some_and(|last| *last > at)
         {
+            return;
+        }
+        self.discard_slot(name);
+        if let Some(reg) = self.live.remove(name) {
             self.free.push(reg);
         }
+    }
+
+    fn discard_slot(&mut self, name: &str) {
+        if let Some(slot) = self.stack.remove(name) {
+            self.slots.push(slot);
+        }
+    }
+
+    fn next_use(&self, name: &str) -> usize {
+        let uses = &self.uses[name];
+        uses.get(uses.partition_point(|&at| at <= self.position))
+            .copied()
+            .unwrap_or(usize::MAX)
+    }
+
+    // Evict the non-input whose next read is furthest away. The current inputs
+    // must survive both halves of a split operation.
+    fn obtain(&mut self, b: &mut Batch<'a>, inputs: &[usize]) -> Option<usize> {
+        if let Some(reg) = self.free.pop() {
+            return Some(reg);
+        }
+        let (&name, &reg) = self
+            .live
+            .iter()
+            .filter(|(_, reg)| !inputs.contains(reg))
+            .max_by_key(|(name, _)| self.next_use(name))?;
+        let slot = self.slots.pop().unwrap_or_else(|| {
+            let offset = self.frame;
+            self.frame += 16 * self.halves;
+            offset
+        });
+        if self.frame > 1024 {
+            return None;
+        }
+        self.live.remove(name);
+        self.stack.insert(name, slot);
+        self.spill_access(&mut b.code, reg, true, name);
+        Some(reg)
+    }
+
+    fn spill_access(&mut self, code: &mut Vec<String>, reg: usize, write: bool, name: &str) {
+        let slot = self.stack[name];
+        let action = if write { "spill" } else { "reload" };
+        self.events.push_str(&format!(
+            ", {action} {name} via {} at SP+{slot}",
+            self.register(reg)
+        ));
+        for i in 0..self.halves {
+            let off = slot + 16 * i;
+            let n = reg + i;
+            code.push(match (self.x86, write) {
+                (true, false) => format!("movdqu {off}(%rsp), %xmm{n}"),
+                (true, true) => format!("movdqu %xmm{n}, {off}(%rsp)"),
+                (false, false) => format!("ldr q{n}, [sp, #{off}]"),
+                (false, true) => format!("str q{n}, [sp, #{off}]"),
+            });
+        }
+    }
+
+    fn finish(&self, code: &mut Vec<String>) {
+        let size = self.frame;
+        if size == 0 {
+            return;
+        }
+        let (enter, leave) = if self.x86 {
+            // SysV enters the leaf with the eight-byte return address on stack.
+            let size = size + 8;
+            (format!("subq ${size}, %rsp"), format!("addq ${size}, %rsp"))
+        } else {
+            (
+                format!("sub sp, sp, #{size}"),
+                format!("add sp, sp, #{size}"),
+            )
+        };
+        code.insert(0, enter);
+        code.push(leave);
     }
 
     fn report(&self, r: &Request<'_>, regs: [usize; 3]) -> String {
@@ -207,9 +350,13 @@ impl<'a> Bank<'a> {
         format!("{prefix}{reg}{pair}")
     }
 
-    fn input(&self, b: &mut Batch<'a>, arg: &'a str, temp: usize) -> Option<usize> {
+    fn input(&mut self, b: &mut Batch<'a>, arg: &'a str, temp: usize) -> Option<usize> {
         if arg.starts_with('[') {
             self.transfer(b, arg, temp, false)?;
+            return Some(temp);
+        }
+        if self.stack.contains_key(arg) {
+            self.spill_access(&mut b.code, temp, false, arg);
             return Some(temp);
         }
         self.live.get(arg).copied()

@@ -585,6 +585,12 @@ A vector name holds a snapshot. Changing the array after LOAD leaves
 the snapshot intact. Try compiling [this example](../examples/bad/vector-values.bad)
 with `brievc bad --portability --calls examples/bad/vector-values.bad --target aarch64`.
 Follow the register holding the original through MUL and SUB. Now insert
-`MOV spare, 0` between those operations. This breaks up the packed
-sequence, so the compiler keeps the snapshots in private memory.
-The final answer is still 42.
+`MOV spare, 0` between those operations. The compiler can move that
+independent assignment after the calculation. Check that the original
+still lives in a register. Now try `LOAD.32 spare, samples[0]` instead.
+The scalar memory read splits the sequence, so the compiler keeps
+the snapshots in private memory. Both programs return 42.
+
+What if too many snapshots are live at once? Look for `spill` in the
+ledger. It means the compiler saved a vector on the stack to free a
+register. A later `reload` reads that value back from the same offset.

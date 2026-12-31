@@ -93,6 +93,7 @@ fn exercise(cpu: &str) {
     records(cpu);
     packed_outputs(cpu);
     vector_outputs(cpu);
+    spill_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1014,7 +1015,9 @@ fn vector_register_allocation() {
         );
         assert!(!asm.contains("__bad_vector."));
         assert!(ledger.contains(if cpu == "x86_64" { "← XMM" } else { "← V" }));
-        let barrier = src.replace("SUB.4x32", "MOV n, 0\nSUB.4x32");
+        let gap = src.replace("SUB.4x32", "MOV n, 0\nSUB.4x32");
+        assert!(!bad::generate(&gap, cpu).unwrap().contains("__bad_vector."));
+        let barrier = gap.replace("MOV n, 0", "LOAD.32 n, samples[0]");
         assert!(
             bad::generate(&barrier, cpu)
                 .unwrap()
@@ -1022,7 +1025,10 @@ fn vector_register_allocation() {
         );
         let pressure = vector_pressure(9);
         let asm = bad::generate(&pressure, cpu).unwrap();
-        assert!(asm.contains("__bad_vector."));
+        assert!(!asm.contains("__bad_vector."));
+        let report = bad::call_selection::ledger(&pressure, cpu, "json").unwrap();
+        assert!(report.contains("spill ") && report.contains("reload "));
+        assert!(!report.contains("spill v0 via"));
         let repeated = src.replace(
             "SUB.4x32",
             &("ADD.4x32 scaled, scaled, original\n".repeat(36) + "SUB.4x32"),
@@ -1044,4 +1050,74 @@ fn vector_pressure(count: usize) -> String {
         s += &format!("ADD.8x32 v0, v0, v{i}\n");
     }
     s + "STORE.8x32 [a.addr], v0\nLOAD.32 n, a[7]\nendprogram n"
+}
+
+// Distinct snapshots make a swapped slot or stale half observable.
+fn spill_results(cpu: &str) {
+    spill_width(cpu, 4);
+    spill_width(cpu, 8);
+    run(cpu, POINTER_GAP, b"", b"", 7);
+}
+
+fn spill_width(cpu: &str, lanes: usize) {
+    let mut src = String::from(
+        "import std.simd\nimport std.io\ndata {\na.32[8] = [1,2,3,4,5,6,7,8]\n}\nMOV count, 3\nLOAD.W base, [a.addr]\n",
+    );
+    src += "ADD.W v0, base, base\n";
+    for i in 1..18 {
+        src += &format!("ADD.W v{i}, v{}, base\n", i - 1);
+    }
+    src += "MUL count, 5\nSUB count, 2\nMUL.W v17, v17, v16\n";
+    for i in 0..17 {
+        src += &format!("SUB.W v17, v17, v{i}\n");
+    }
+    src += "STORE.W [a.addr], v17\nCALL write(a.addr, a.size)\nendprogram count";
+    let src = src.replace(".W", &format!(".{lanes}x32"));
+    let expected = (1..=8u32)
+        .map(|x| {
+            if x <= lanes as u32 {
+                19 * 18 * x * x - 170 * x
+            } else {
+                x
+            }
+        })
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    run(cpu, &src, b"", &expected, 13);
+}
+
+const POINTER_GAP: &str = r#"import std.simd
+data {
+a.32[5] = [7,2,3,4,5]
+}
+MOV p, a.addr
+LOAD.4x32 x, [p]
+ADD p, 4
+STORE.4x32 [p], x
+LOAD.32 n, a[1]
+endprogram n"#;
+
+#[test]
+fn vector_gap_dependencies() {
+    check_gap("x86_64");
+    check_gap("aarch64");
+}
+
+fn check_gap(cpu: &str) {
+    assert!(
+        bad::generate(POINTER_GAP, cpu)
+            .unwrap()
+            .contains("__bad_vector.")
+    );
+    let invalid = POINTER_GAP.replace("ADD p, 4", "ADD count, 1");
+    assert!(bad::generate(&invalid, cpu).is_err());
+    let src = include_str!("../examples/bad/vector-values.bad");
+    for gap in [
+        "MOV n, unknown",
+        "ADD n, 1",
+        "MOV.7 n, 0",
+        "MUL n, missing, 1",
+    ] {
+        assert!(bad::generate(&src.replace("SUB.4x32", &format!("{gap}\nSUB.4x32")), cpu).is_err());
+    }
 }

@@ -6999,9 +6999,11 @@ each definition. Each name has one lane count and must be assigned by
 LOAD or an operation on every incoming path before use. Assigning the
 destination cannot initialize an input of the same instruction. Vectors
 survive calls. Names carry no physical pin. The compiler may allocate
-physical registers for a closed sequence of packed operations. The
-fallback uses private static storage in single-threaded, nonrecursive
-scripts. Both preserve source order and snapshot semantics.
+physical registers for a closed sequence of packed operations and
+spill individual values to the stack. It may reschedule independent
+scalar arithmetic within the same straight-line region. Packed memory
+accesses retain their order and snapshot semantics. The fallback uses
+private static storage in single-threaded, nonrecursive scripts.
 
 All input lanes are read
 before the first write. Exact and partial overlap are permitted. Access
