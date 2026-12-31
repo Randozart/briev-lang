@@ -212,12 +212,12 @@ on either edge. No elapsed-time improvement has been established.
 before broadening field access, mutation or collection operations. Check
 for lost proofs separately from newly admitted declarations.
 
-**Compilation speed.** Measure exact reuse of identical page contents
-on the two pinned Codebender roots. Raw slots account for most wide
-field-load visits. Under 0.04% of visits changed the temporary union.
-Avoid per-reader alias snapshots, which barely changed page visits.
-Keep graph caching deferred. Preserve all reclamation decisions and
-ordered foreign ownership diagnostics.
+**Compilation speed.** [Exact page sharing](plans/2026-12-31-202237-ownership-page-reuse.md)
+preserved every audited wide read but slowed both Codebender checks.
+Keep the dense union. Measure duplicate complete input sets per read
+and their mutation frequency before considering whole-set reuse.
+Keep graph caching and per-reader snapshots deferred. Preserve all
+reclamation decisions and ordered foreign ownership diagnostics.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against
