@@ -220,3 +220,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-31T20:17:57+01:00 | fb571966f-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261231T191219Z-a88c257becaf/manifest.json |
 | 2026-12-31T20:33:34+01:00 | ab12f8a36-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261231T192929Z-601b99865c47/manifest.json |
 | 2026-12-31T21:32:10+01:00 | e005296e1-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261231T202738Z-a1955d31bbca/manifest.json |
+| 2026-12-31T21:50:50+01:00 | 428aaff32-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261231T204634Z-3e5896b264aa/manifest.json |

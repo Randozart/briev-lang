@@ -32,7 +32,7 @@ Run [triple.bad](../../examples/bad/triple.bad) with
 The shell receives status 18. The same source runs on AArch64 and RV64 Linux.
 Use `--emit-asm` in place of `--run` to inspect the generated entry and exit.
 
-After any imports, data and definitions, start with MOV, ADD, SUB, MUL, LOAD, STORE, pin or a lowercase script marker. Each instruction
+After any imports, data and definitions, start with MOV, ADD, SUB, MUL, AND, OR, XOR, LOAD, STORE, a pipeline assignment, pin or a lowercase script marker. Each instruction
 can use .8, .16, .32 or .64. The default width is 64. Use symbolic names
 or numbered registers from the selected target, with one style per script.
 A first write defines a name. The two-operand arithmetic form reads the
@@ -50,6 +50,22 @@ The allocator can use the Linux stack under register pressure. The
 symbolic unused-value lint above applies to authored label bodies.
 Imports and embedded bodies retain their existing parser. Use authored
 labels in strict assembly for custom sections or a freestanding machine entry.
+
+### Scalar value pipelines
+
+[scalar-pipeline.bad](../../examples/bad/scalar-pipeline.bad) returns 42.
+The [script adapter](../../src/parser/bad/script/pipeline.rs) joins leading
+`|>` continuations before control-flow analysis and preserves source byte
+offsets. It checks each stage against the selected target width. Earlier
+stages write fresh virtual registers through the ordinary instruction
+emitter. Only the final stage binds the destination. This keeps the old
+value available even when a later source names a pinned destination.
+
+Use `brievc bad --portability --calls examples/bad/scalar-pipeline.bad --target x86_64 --format json`.
+The optional `pipelines` map records source offsets, lines, destinations,
+ordered operations and selected widths. These are source-level stages.
+Inspect emitted assembly for register allocation and actual instruction
+counts. The syntax grants no extra optimization or fusion guarantee.
 
 ### Static storage and Linux streams
 

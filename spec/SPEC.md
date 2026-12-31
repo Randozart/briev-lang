@@ -926,6 +926,9 @@ The following are not Briev syntax:
 - import aliases using `as`;
 - explicit `[true][true]` contracts.
 
+The standalone `.bad` script dialect defines its own scalar pipeline
+operator `|>` in §20.1. This exception does not change core Briev.
+
 ### 4.5 Policy annotation syntax (staged)
 
 **Implemented subset.** The [native frontend](../docs/architecture/policy-annotations.md#try-a-verification-policy)
@@ -6463,7 +6466,7 @@ AssemBLOCK explanations from the same contracts.
 This contract governs the [progressive specialization rollout](../docs/plans/2026-12-30-100347-bad-v2-implementation.md).
 **Implemented subset.** A standalone Linux process on x86-64, AArch64
 or RV64 can use the two script forms below. After any BAD-007 prefix and definitions, start with a script
-instruction, pin or marker. Use case-insensitive MOV, ADD, SUB and MUL with
+instruction, pipeline assignment, pin or marker. Use case-insensitive MOV, ADD, SUB, MUL, AND, OR and XOR with
 the default 64 bits or an explicit .8, .16, .32 or .64 suffix. MOV takes
 one source. Arithmetic takes one or two sources after the destination.
 Use either case-sensitive symbolic names or available numbered registers
@@ -6471,7 +6474,7 @@ throughout. Read only previously written values. Decimal, 0x and 0b literals
 follow BAD-004 rules 1 and 2. Completion accepts a literal or a defined
 value. Markers are lowercase and occupy their own lines.
 
-Private integer script definitions follow BAD-006 below. Each of the four
+Private integer script definitions follow BAD-006 below. Each of these seven
 operations can replace its suffix with a parenthesized width list.
 For example, MOV(32, x86_64:64) selects 64 bits on x86-64 and 32 elsewhere.
 The first field is a required fallback width. Further fields use distinct
@@ -7120,10 +7123,11 @@ An empty reduction reads no array memory. Implementations may regroup
 these associative operations. SUB is excluded because regrouping can
 change the result. Only the counted form is defined.
 
-**BAD-009 · value pipelines (proposal only).** The proposed `.bad`
-script operator `|>` connects a value to the first source operand of
-the next operation. It is not accepted by the current compiler. The
-removed core Briev spelling in §4.4 stays removed outside this proposal.
+**BAD-009 · scalar value pipelines.** In standalone Linux `.bad` scripts
+and their private definitions, `|>` supplies the previous result as the
+first source of a binary scalar operation. A pipeline has one destination,
+one seed and at least one stage. The following two assignments illustrate
+alternative spellings given existing values for `a`, `b` and `mask`.
 
 ```text
 result = a |> ADD b |> MUL 8 |> XOR mask
@@ -7140,8 +7144,10 @@ exactly one explicit source. The destination is assigned once, after
 the last stage. A reference to the destination on the right reads its
 incoming value. Intermediate results have no user-visible register,
 store or flag effect. Each stage still observes its operation’s width
-and wrapping rules. An explicit width constrains that stage. Initially
-reject differing stage widths until conversion rules are specified.
+and wrapping rules. Stages accept ADD, SUB, MUL, AND, OR and XOR with the same scalar sources,
+width suffixes and target-specific width lists as ordinary instructions.
+Each unsuffixed stage selects 64 bits. All stages must select the same
+width on the compilation target. Use separate instructions to change widths.
 
 Recognize the contiguous token `|>` in a pipeline expression. A leading
 `|>` continues the preceding expression across whitespace, comments or
@@ -7151,7 +7157,7 @@ missing operands and stages with control flow, calls, stores or observable
 intermediate effects. Keep dots for widths and properties. A dotted list
 of mnemonics is not a pipeline.
 
-The first proposed implementation covers pure scalar operations.
+**Future vector pipelines (proposal only).**
 Counted lanes require a separate extent and alias contract. For example,
 `[position] = [position] |> ADD [velocity] |> MUL 2` remains illustrative.
 Infer extents only when proven unambiguous. Never assume equal lengths

@@ -13,6 +13,7 @@ pub(crate) mod hints;
 mod library;
 mod loops;
 pub(crate) mod packed;
+pub(crate) mod pipeline;
 mod placement;
 mod scopes;
 mod vectors;
@@ -30,6 +31,7 @@ pub(crate) struct Calls {
     pub outlined: BTreeSet<usize>,
     pub sites: BTreeMap<usize, Site>,
     pub packed: BTreeMap<usize, packed::Decision>,
+    pub pipelines: BTreeMap<usize, pipeline::Decision>,
     pub hints: BTreeMap<usize, hints::Decision>,
 }
 
@@ -54,6 +56,18 @@ pub(crate) fn standalone(
     }
     let family = target.split('-').next().unwrap_or_default();
     let (prefix, code) = data::Data::split(&parser.lines);
+    let joined;
+    let logical: Vec<_>;
+    let code = if code.iter().any(|l| l.1.starts_with("|>")) {
+        joined = pipeline::join(code);
+        logical = joined
+            .iter()
+            .map(|(off, text, line)| (*off, text.as_ref(), *line))
+            .collect();
+        &logical[..]
+    } else {
+        code
+    };
     let abi = regs.abi_args(family);
     let Some((mut functions, lines)) = Functions::collect(code, &abi, family, regs, isa)? else {
         return Ok(None);
@@ -160,13 +174,13 @@ fn starts_script(line: &str) -> bool {
     if word.ends_with(':') {
         return false;
     }
-    if hints::recognizes(word) || packed::parse(line).is_some() {
+    if line.contains("|>") || hints::recognizes(word) || packed::parse(line).is_some() {
         return true;
     }
     let op = word.split(['.', '(']).next().unwrap_or_default();
     matches!(
         op.to_ascii_lowercase().as_str(),
-        "mov" | "add" | "sub" | "mul" | "load" | "store"
+        "mov" | "add" | "sub" | "mul" | "and" | "or" | "xor" | "load" | "store"
     ) || matches!(word, "beginprogram" | "endprogram" | "pin" | "unpin")
 }
 
@@ -262,10 +276,10 @@ fn operation<'a>(piece: &'a str, family: &str) -> Result<(String, u32, &'a str),
     let op = op.to_ascii_lowercase();
     if !matches!(
         op.as_str(),
-        "mov" | "add" | "sub" | "mul" | "load" | "store"
+        "mov" | "add" | "sub" | "mul" | "and" | "or" | "xor" | "load" | "store"
     ) {
         return Err(format!(
-            "unsupported script instruction `{word}`: use MOV, ADD, SUB, MUL, LOAD or STORE"
+            "unsupported script instruction `{word}`: use MOV, ADD, SUB, MUL, AND, OR, XOR, LOAD or STORE"
         ));
     }
     Ok((op, bits, args))
@@ -366,7 +380,7 @@ impl Script {
         &mut self,
         dst: &str,
         (op, width): (&str, u32),
-        mut inputs: Vec<BadOperand>,
+        inputs: Vec<BadOperand>,
         span: Span,
     ) -> Result<(), String> {
         let name = self.name(dst)?;
@@ -380,7 +394,17 @@ impl Script {
             None => self.fresh(),
         };
         self.defined.insert(name, result.clone());
-        let dest = BadOperand::Name(result);
+        self.emit(BadOperand::Name(result), (op, width), inputs, span);
+        Ok(())
+    }
+
+    fn emit(
+        &mut self,
+        dest: BadOperand,
+        (op, width): (&str, u32),
+        mut inputs: Vec<BadOperand>,
+        span: Span,
+    ) {
         if op != "mov" && !op.starts_with("__mem_") {
             self.prepare_inputs(op, &dest, &mut inputs, span);
         }
@@ -402,7 +426,6 @@ impl Script {
                 ));
             }
         }
-        Ok(())
     }
 
     fn prepare_inputs(

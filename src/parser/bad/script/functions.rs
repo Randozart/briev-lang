@@ -227,13 +227,16 @@ impl<'a> Functions<'a> {
             return Ok(());
         }
         let mut start = span.start;
+        let mut line = span.line;
         for piece in text.split(';') {
             let at = Span {
+                line,
                 start: start + piece.len() - piece.trim_start().len(),
                 end: start + piece.len(),
                 ..span
             };
             self.statement(script, piece.trim(), at)?;
+            line += piece.bytes().filter(|&b| b == b'\n').count();
             start += piece.len() + 1;
         }
         Ok(())
@@ -243,6 +246,12 @@ impl<'a> Functions<'a> {
         let (word, _) = split_ws(piece);
         if word.is_empty() {
             return Err("empty instruction. Remove the extra separator".into());
+        }
+        if piece.contains("|>") {
+            script.resolving = false;
+            let decision = super::pipeline::lower(script, piece, self.family, span)?;
+            self.calls.pipelines.insert(span.start, decision);
+            return Ok(());
         }
         if matches!(word, "pin" | "unpin") {
             return script.place(piece, self.family, self.regs, span);

@@ -783,3 +783,30 @@ Try inserting `MOV brake, 3` before the subtraction and replacing
 `3` in that instruction with `brake`. The same amount applies to every
 enabled lane. For a different amount per cart, use a bracketed array
 address as in the previous exercise.
+
+### Follow one scalar through several operations
+
+A pipeline passes one result to the next operation. Read this one from
+top to bottom. What number enters XOR?
+
+```bad
+MOV crates, 3
+code = crates
+    |> ADD 2
+    |> MUL 8
+    |> XOR 2
+endprogram code
+```
+
+Three plus two gives five. Multiplying by eight gives 40. XOR with 2
+toggles bit one, giving 42. The inline form is
+`code = crates |> ADD 2 |> MUL 8 |> XOR 2`.
+
+The destination changes only at the end. With `MOV x, 8` followed by
+`x = 20 |> SUB 3 |> SUB x`, the last stage subtracts the old 8 from
+17, giving 9. Try replacing the last stage with `|> SUB 1`.
+
+Use ADD, SUB, MUL, AND, OR or XOR. For eight-bit wrapping, write
+`x = 255 |> ADD.8 2 |> MUL.8 3`. The first result wraps to 1, so
+the final value is 3. Keep the width the same throughout. Pipelines
+currently operate on scalars. Use separate instructions for arrays.

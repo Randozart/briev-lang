@@ -101,6 +101,7 @@ fn exercise(cpu: &str) {
     comparison_results(cpu);
     threshold_results(cpu);
     broadcast_results(cpu);
+    pipeline_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1865,5 +1866,106 @@ fn arithmetic_broadcast_contracts() {
             bad::generate(&BROADCAST.replace(from, to), "x86_64").is_err(),
             "{to}"
         );
+    }
+}
+
+const PIPELINE: &str = include_str!("../examples/bad/scalar-pipeline.bad");
+
+fn pipeline_results(cpu: &str) {
+    for (src, expected) in [
+        (PIPELINE, 42),
+        ("x=3|>ADD 2|>MUL 8|>XOR 2\nendprogram x", 42),
+        (
+            "pin x = R0\nMOV x, 8\nx = 20 |> SUB 3 |> SUB x\nendprogram x",
+            9,
+        ),
+        ("MOV R0, 8\nR0 = R0 |> MUL 3 |> SUB R0\nendprogram R0", 16),
+        (
+            "defn adjust(x) {\n y = x\n |> MUL 2\n |> ADD 2\n RET y\n}\nendprogram CALL adjust(20)",
+            42,
+        ),
+        (
+            "MOV x, 3\nagain:\nx = x |> SUB 1\nJNZ x, again\nendprogram x",
+            0,
+        ),
+        (
+            "x = 255 |> ADD.8 2 |> MUL.8 3\nJNE x, 3, fail\nMOV result, 42\nJMP done\nfail:\nMOV result, 1\ndone:\nendprogram result",
+            42,
+        ),
+        ("x = 1 |> OR 8 |> AND 9; y = x |> XOR 3\nendprogram y", 10),
+    ] {
+        run(cpu, src, b"", b"", expected);
+    }
+    let mut source = String::from("import std.io\ndata {\nout.64\n}\n");
+    let mut expected = Vec::new();
+    for bits in [8, 16, 32, 64] {
+        let mask = u64::MAX >> (64 - bits);
+        let value = mask.wrapping_add(3).wrapping_mul(7).wrapping_sub(29) ^ 85;
+        let store = "STORE.64 [out.addr], x\nCALL write(out.addr, out.size)\n";
+        source += &format!(
+            "x = {mask} |> ADD.{bits} 3 |> MUL.{bits} 7 |> SUB.{bits} 29 |> XOR.{bits} 85\n{store}"
+        );
+        source += &format!(
+            "ADD.{bits} a, {mask}, 3\nMUL.{bits} b, a, 7\nSUB.{bits} c, b, 29\nXOR.{bits} x, c, 85\n{store}"
+        );
+        expected.extend((value & mask).to_le_bytes().repeat(2));
+    }
+    source += "endprogram 0";
+    run(cpu, &source, b"", &expected, 0);
+}
+
+#[test]
+fn pipeline_contracts() {
+    let bad_stage = "x = 3\n  |> ADD 1\n // comment\n  |> SUB missing";
+    assert!(
+        bad::generate(bad_stage, "x86_64")
+            .unwrap_err()
+            .contains("stage on line 4")
+    );
+    let source = "  answer = 3 // seed\r\n\r\n // next\r\n |> ADD(8, x86_64:32) 2\r\n |> MUL(8, x86_64:32) 8; code = answer |> XOR 2\r\nendprogram code";
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let report = bad::call_selection::ledger(source, cpu, "json").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let rows = &data["pipelines"];
+        assert_eq!(rows[source.find("code =").unwrap().to_string()]["line"], 5);
+        assert_eq!(rows["2"]["width"], if cpu == "x86_64" { 32 } else { 8 });
+        assert_eq!(rows["2"]["stages"], serde_json::json!(["ADD", "MUL"]));
+        assert_eq!(
+            rows[source.find("code =").unwrap().to_string()]["destination"],
+            "code"
+        );
+        assert!(
+            bad::call_selection::ledger(source, cpu, "markdown")
+                .unwrap()
+                .contains("ADD → MUL")
+        );
+    }
+    for source in [
+        "|> ADD 2",
+        "x = 3 |>",
+        "x = 3 |> MUL",
+        "x = 3 |> ADD 1, 2",
+        "x = 3 |> MOV 4",
+        "x = 1 |> ADD 2 |> SUB x",
+        "x = 3 |> ADD.8 1 |> SUB.16 2",
+        "x = 3 |> ADD(32, bogus:64) 4",
+        "x = 3 |> MUL.8 256",
+        "x = 3 |> ADD a()",
+        "x = 3 |> CALL adjust(1)",
+        "x = 3 |> STORE.64 [buf.addr]",
+        "x = 3 |> JMP here",
+        "x = 3 |> ADD.MUL 2",
+        "x = 3 | > ADD 2",
+        "x = 3 || ADD 2",
+        "x = 3 |= ADD 2",
+        "x = 3 |> ADD 2;\n|> MUL 3",
+        "x = 3 |> ADD 2\nlabel:\n|> MUL 3",
+        "x = 3 |> ADD 2\nMOV y, 4\n|> MUL 3",
+        "x = 1 |> ADD 2\nendprogram x\n|> MUL 3",
+        "x = [a] |> ADD [b]",
+        "x = 1 |> ADD.nx32 2",
+        "MOV n, 3\nx = n |> ADD R0",
+    ] {
+        assert!(bad::generate(source, "x86_64").is_err(), "{source}");
     }
 }

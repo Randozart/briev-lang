@@ -242,6 +242,8 @@ struct Report<'a> {
     sites: Vec<Decision<'a>>,
     trials: &'a [Trial],
     assets: &'a BTreeMap<String, script::Dependency>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pipelines: &'a BTreeMap<usize, script::pipeline::Decision>,
     packed: &'a BTreeMap<usize, script::packed::Decision>,
     hints: &'a BTreeMap<usize, script::hints::Decision>,
 }
@@ -285,6 +287,7 @@ impl Selection {
             sites,
             trials: &self.trials,
             assets: &self.assets,
+            pipelines: &self.plan.pipelines,
             packed: &self.plan.packed,
             hints: &self.plan.hints,
         }
@@ -347,6 +350,13 @@ fn markdown(report: &Report<'_>) -> String {
             t.offsets, t.alternative, t.before.score, score, t.reason
         )
         .unwrap();
+    }
+    if !report.pipelines.is_empty() {
+        out.push_str("\n## Scalar pipelines by source offset\n\n");
+        for (offset, p) in report.pipelines {
+            writeln!(out, "- Line {} ({offset}) {} = {} ({} bits, virtual intermediates, one destination write)",
+                p.line, p.destination, p.stages.join(" → "), p.width).unwrap();
+        }
     }
     if !report.packed.is_empty() {
         out.push_str("\n## Packed operations by source offset\n\n");

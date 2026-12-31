@@ -75,19 +75,19 @@ extend this to all six counted binary operations, including masked forms.
 Native scalable-vector backends, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
-**BAD-009 · value pipelines (proposed).** See [§20.1](../spec/SPEC.md#201-the-bad-assembly-dialect)
+**BAD-009 · scalar pipelines implemented, vector pipelines proposed.** See [§20.1](../spec/SPEC.md#201-the-bad-assembly-dialect)
 and the [implementation plan](plans/2026-12-31-211802-bad-pipelines-and-broadcasts.md).
-Keep this work separate from the shipping scalar broadcasts.
+The [scalar implementation](plans/2026-12-31-213505-bad-scalar-pipelines.md) covers steps 1 and 2.
 
-1. Parse `result = a |> ADD b |> MUL 8 |> XOR mask` in `.bad` only.
+1. Implemented. Parse `result = a |> ADD b |> MUL 8 |> XOR mask` in `.bad` only.
    Test inline and leading-pipe forms, comments, statement boundaries,
    invalid arity, orphan stages, widths and neighboring operator spellings.
    Keep the core language rejection in §4.4.
-2. Lower pure scalar stages to the same value operations used for ordinary
+2. Implemented. Lower pure scalar stages to the same value operations used for ordinary
    instructions. Compare explicit temporaries against pipelines for SUB
-   order, wrapping, destination reuse, pins and target selections. Explain
-   any fusion or materialization in the portability ledger.
-3. Specify counted extents, broadcasts, masked faults and overlap before
+   order, wrapping, destination reuse, pins and target selections. Report
+   stage order and width in the ledger. Fusion remains future work.
+3. Next. Specify counted extents, broadcasts, masked faults and overlap before
    enabling array pipelines. Test equivalence against an explicit per-lane
    reference on all supported targets. Separate whole-array passes can
    observe different values under aliasing. Require proof before combining
