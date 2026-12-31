@@ -15,17 +15,8 @@ use super::*;
 // directly through lowering. The block stays at the argument's evaluation site;
 // it neither hoists effects nor evaluates a literal twice.
 pub(super) fn elaborate(expr: &mut Expr, ctx: &mut TypecheckContext, errors: &mut Vec<TypeError>) {
-    // Method checking requires the argument's inferred type to equal the
-    // substituted parameter type. Keep that same type without repeating
-    // member dispatch, receiver offset or generic substitution here.
-    if let Expr::MethodCall(_, _, args, _) = expr {
-        for arg in args.iter_mut().filter(|a| matches!(a, Expr::List(_))) {
-            let result =
-                infer_type_only(arg, ctx).and_then(|ty| preserve_inferred_list(arg, &ty, ctx));
-            if let Err(error) = result {
-                errors.push(error);
-            }
-        }
+    if let Expr::MethodCall(recv, name, args, _) = expr {
+        elaborate_method(recv, name, args, ctx, errors);
         return;
     }
     let Expr::Call(name, args, _) = expr else {
@@ -63,6 +54,95 @@ pub(super) fn elaborate(expr: &mut Expr, ctx: &mut TypecheckContext, errors: &mu
     }
 }
 
+fn elaborate_method(
+    recv: &Expr,
+    name: &str,
+    args: &mut [Expr],
+    ctx: &mut TypecheckContext,
+    errors: &mut Vec<TypeError>,
+) {
+    let targets = args
+        .iter()
+        .any(empty_source)
+        .then(|| method_targets(recv, name, args.len(), ctx))
+        .flatten();
+    for (index, arg) in args.iter_mut().enumerate() {
+        if !matches!(arg, Expr::List(_)) {
+            continue;
+        }
+        let target = targets.as_ref().and_then(|params| params.get(index));
+        let result = preserve_method_argument(arg, target, ctx);
+        if let Err(error) = result {
+            errors.push(error);
+        }
+    }
+}
+
+// 2026-12-31: only a first-element chain ending in [] lacks an
+// inference seed. Keep exact method checks for all other arguments.
+// Retire this lookup when checked dispatch precedes elaboration.
+fn empty_source(expr: &Expr) -> bool {
+    let Expr::List(elems) = expr else {
+        return false;
+    };
+    elems.first().is_none_or(empty_source)
+}
+
+fn method_targets(
+    recv: &Expr,
+    name: &str,
+    supplied: usize,
+    ctx: &mut TypecheckContext,
+) -> Option<Vec<Type>> {
+    let receiver = infer_type_only(recv, ctx).ok()?;
+    let owner = match &receiver {
+        Type::Custom(n) | Type::Applied(n, _) => n,
+        _ => return None,
+    };
+    let member = declared_member(ctx, owner, name)?;
+    let (params, offset, subst) =
+        member_signature(ctx, (&receiver, owner), name, member, supplied).ok()?;
+    Some(
+        params[offset..]
+            .iter()
+            .map(|p| substitute_type(p, &subst))
+            .collect(),
+    )
+}
+
+pub(super) fn contextual_empty(arg: &Expr, inferred: &Type, target: &Type) -> bool {
+    let Type::Applied(base, _) = inferred else {
+        return false;
+    };
+    let mut value = arg;
+    let mut ty = target;
+    while let Expr::List(items) = value {
+        let Some(inner) = list_element(ty, base) else {
+            return false;
+        };
+        let Some(first) = items.first() else {
+            return true;
+        };
+        ty = inner;
+        value = first;
+    }
+    false
+}
+
+fn preserve_method_argument(
+    arg: &mut Expr,
+    target: Option<&Type>,
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    let inferred = infer_type_only(arg, ctx)?;
+    if let Some(target) = target
+        && contextual_empty(arg, &inferred, target)
+    {
+        return preserve_list(arg, target, &inferred, ctx);
+    }
+    preserve_inferred_list(arg, &inferred, ctx)
+}
+
 pub(super) fn preserve_inferred_list(
     list: &mut Expr,
     ty: &Type,
@@ -82,13 +162,23 @@ fn preserve_list(
     inferred: &Type,
     ctx: &mut TypecheckContext,
 ) -> Result<(), TypeError> {
-    let (Expr::List(elems), Type::Applied(base, _)) = (&*list, inferred) else {
+    validate_context(list, inferred, target, ctx)?;
+    preserve_literal_type(list, target.clone(), ctx);
+    Ok(())
+}
+
+pub(super) fn validate_context(
+    list: &Expr,
+    inferred: &Type,
+    target: &Type,
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    let (Expr::List(elems), Type::Applied(base, _)) = (list, inferred) else {
         return Ok(());
     };
     if let Some(element) = list_element(target, base) {
         validate_elements(elems, element, base, ctx)?;
     }
-    preserve_literal_type(list, target.clone(), ctx);
     Ok(())
 }
 

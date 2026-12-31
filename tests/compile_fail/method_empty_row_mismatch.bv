@@ -1,0 +1,13 @@
+// EXPECT-ERROR: inferred list element
+obj Panel {
+    rows: List<List<String>>;
+    defn set_rows(v: List<List<String>>) [true][rows.Count#() == v.Count#()] { rows = v; };
+};
+let done: Bool = false;
+node main [done == false][done == true] {
+    let p = Panel { rows: [] };
+    p.set_rows([[], [1]]);
+    println!(p.rows.Count#() as String);
+    done = true;
+    term;
+};

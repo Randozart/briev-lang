@@ -139,3 +139,16 @@ of each generic argument. The outer typed block keeps construction at
 the original evaluation site. Remove that bridge once typed HIR supplies
 the same information through lowering. See the [2026-12-31 regression
 plan](../plans/2026-12-31-083958-recursive-list-validation.md).
+
+### Empty method arguments and HIR
+
+A declared object method can supply the missing element type when the
+first-element chain ends at an empty list. Checking and elaboration use the
+same receiver offset and generic substitution. Subsequent rows are checked
+against the resulting element type. A nonempty inference seed retains
+the existing method compatibility check.
+
+For a single local or global binding the declared construction type belongs
+to the list initializer in typed HIR. Reannotation recomputes it and the
+typed verifier checks agreement. Destructuring does not assign one slot's
+type to an entire aggregate. This fact conveys no storage or layout promise.

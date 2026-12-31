@@ -769,12 +769,18 @@ fn verify_with_loop_fallback(report: &mut BodyReport, ctx: &BodyContext<'_>) {
         verify_loop_obligations(report, ctx, obligations, concrete_return_violation);
         return;
     }
-    let outcome = verify_body(
+    let mut outcome = verify_body(
         (&ctx.contract.pre_condition, &ctx.contract.post_condition),
         ctx.body,
         ctx.sums,
         ctx.sorts,
     );
+    if early_returns_end_callable
+        && matches!(outcome, VerifiedBody::Skipped(_))
+        && let Some(violation) = independent_violation(ctx)
+    {
+        outcome = violation;
+    }
     if !is_unannotated_callable_txn(ctx.item) {
         record_verified(report, ctx.name, outcome);
         return;
@@ -965,6 +971,85 @@ fn record_verified(report: &mut BodyReport, name: &str, outcome: VerifiedBody) {
             "{name}: unsupported or ill-sorted word-model contract"
         )),
     }
+}
+
+// 2026-12-31 (#339): a blocked continuation cannot invalidate an earlier
+// return or the opposite branch. Reuse the ordinary admission, sort and
+// feasibility checks on a private underapproximation. Halt cuts a path
+// without emitting a result. Only refutations can escape this replay.
+// Retire this projection when the path walker represents blocked states.
+fn independent_violation(ctx: &BodyContext<'_>) -> Option<VerifiedBody> {
+    let body = independent_paths(ctx.body, ctx.sums);
+    if !has_callable_return(&body) {
+        return None;
+    }
+    let contract = (&ctx.contract.pre_condition, &ctx.contract.post_condition);
+    match verify_body(contract, &body, ctx.sums, ctx.sorts) {
+        violation @ VerifiedBody::Violated(_) => Some(violation),
+        _ => None,
+    }
+}
+
+fn independent_paths(body: &[Statement], sums: &HashMap<String, Summary>) -> Vec<Statement> {
+    let mut kept = Vec::new();
+    for stmt in body {
+        let Some(next) = independent_statement(stmt, sums) else {
+            kept.push(Statement::Halt);
+            break;
+        };
+        kept.push(next);
+    }
+    kept
+}
+
+fn independent_statement(stmt: &Statement, sums: &HashMap<String, Summary>) -> Option<Statement> {
+    match stmt {
+        Statement::Guarded(cond, inner) if expr_reason(cond, sums).is_none() => Some(
+            Statement::Guarded(cond.clone(), independent_paths(inner, sums)),
+        ),
+        Statement::Expression(Expr::Match(subject, arms)) => {
+            let arms = independent_arms(arms, sums)?;
+            match_table_reason(subject, &arms, sums)
+                .is_none()
+                .then(|| Statement::Expression(Expr::Match(subject.clone(), arms)))
+        }
+        // A process exit is not a return from this callable.
+        Statement::EndProgram(_) => None,
+        _ => statement_reason(stmt, sums).is_none().then(|| stmt.clone()),
+    }
+}
+
+fn independent_arms(
+    arms: &[crate::ast::MatchArm],
+    sums: &HashMap<String, Summary>,
+) -> Option<Vec<crate::ast::MatchArm>> {
+    let mut kept = Vec::new();
+    for arm in arms {
+        if !matches!(arm.pattern, crate::ast::Pattern::Wildcard) {
+            return None;
+        }
+        let mut selected = arm.clone();
+        if arm
+            .guard
+            .as_ref()
+            .is_some_and(|g| expr_reason(g, sums).is_some())
+        {
+            // Later arms depend on the unknown guard being false.
+            selected.guard = None;
+            selected.body = Box::new(Expr::Block(vec![Statement::Halt]));
+            kept.push(selected);
+            break;
+        }
+        match arm.body.as_ref() {
+            Expr::Block(body) => *selected.body = Expr::Block(independent_paths(body, sums)),
+            expr if expr_reason(expr, sums).is_some() => {
+                *selected.body = Expr::Block(vec![Statement::Halt])
+            }
+            _ => {}
+        }
+        kept.push(selected);
+    }
+    Some(kept)
 }
 
 /// Apply the same admission and inlining boundary to ordinary bodies and

@@ -7,6 +7,14 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Independent returns and contextual list types](plans/2026-12-31-092120-independent-return-obligations.md).**
+A feasible return can refute a definition even when another path reaches
+an unsupported call (#339). Partial checks cannot prove a body. Typed HIR
+now checks list construction types against local and global binding types.
+Declared object methods contextualize empty list arguments. A registered
+contract requirement can cover a cell's callable members. General member
+prefixes and full HIR replacement of typed blocks remain open.
+
 **[Native list literals (#337)](plans/2026-12-31-083958-recursive-list-validation.md).**
 Bare lists retain their inferred type through lowering at foreach and method
 boundaries. These sites and generic list arguments check nested elements
@@ -54,8 +62,11 @@ contradicted alternative as proof of a disjunction. Normalization calls
 fell 76%. No SMT handoffs occurred on these four workloads. The lower-load
 repeat reduced edit time through checked HIR by 7.2–7.8%. Earlier runs
 varied. The no-stdlib first compile regressed by 0.022 ms even though
-it made no call-site proof queries. Investigate that control separately
-and split difference graph construction from traversal.
+it made no call-site proof queries. On the follow-up control, changing link layout reversed the sign of
+the difference. Keep the control and avoid attributing that cost to proof
+search. Graph setup took 87% of measured setup and traversal in a synthetic
+probe. Next, measure repeated graph construction on real edits before
+choosing a reuse boundary.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level

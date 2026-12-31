@@ -330,3 +330,18 @@ controls live in `tests/pe6_verify_return_coverage.rs` and
 refutations, valid early returns, unsupported returns, condition tables, gated
 transactions, prefix mutation, written parameters, snapshot bounds, and the
 weak-invariant non-counterexample).
+
+## Independent returns in partially supported definitions
+
+After declaration and scalar admission, an unsupported statement can
+block a path without affecting a previously returned value. When ordinary
+verification skips a definition, replay its independent paths to look for
+a feasible counterexample. An unsupported operation ends that continuation
+in the private replay. A supported guard retains both its true and false
+constraints. An unknown table guard blocks the remaining alternatives.
+A process exit contributes no callable result.
+
+The replay uses the ordinary contract, sort, inlining and feasibility
+checks. Only a violation can replace the original skip. Generated loop
+obligations and transaction convergence retain their own rules. See
+[issue #339 and the controls](../plans/2026-12-31-092120-independent-return-obligations.md).

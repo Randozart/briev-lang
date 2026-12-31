@@ -1,3 +1,14 @@
+## 2026-12-31 — Independent returns, empty arguments and cell formatting
+
+At 727fed4ba a later call without a summary suppressed a feasible
+postcondition violation in a definition (#339). The verifier now checks
+independent paths for counterexamples. An incomplete walk cannot establish
+a proof. A method expecting a list of strings also rejected `[]` because
+the default element type survived argument checking. The checker now
+uses the substituted parameter for an empty inference seed. Formatting
+a cell replaced its contents with an ellipsis. The canonical printer
+now emits its declaration and members. See the [regression plan](docs/plans/2026-12-31-092120-independent-return-obligations.md).
+
 ## 2026-12-31 — Bare list literals lost their type before native lowering (#337)
 
 At 767124455, checking `foreach event in ["A", "B"]` succeeded and
