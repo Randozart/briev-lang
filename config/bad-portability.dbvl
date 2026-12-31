@@ -212,3 +212,7 @@ tlbflush: "category system"; "contract Flush the TLB using the target sequence; 
 ljmp: "category control"; "contract x86_64-only far jump to a constant segment:offset immediate pair."; "flags none";
 
 fence: "category system"; "contract Full memory barrier using the target fence instruction."; "flags target-defined";
+
+prefetchl1: "category memory"; "contract Read locality hint for reuse near L1. No guaranteed residency or memory ordering."; "flags none";
+prefetchl2: "category memory"; "contract Read locality hint for reuse near L2. Cache level is advisory."; "flags none";
+prefetchwrite: "category memory"; "contract Hint that the addressed line will be written. No store or ownership guarantee."; "flags none";

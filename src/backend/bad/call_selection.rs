@@ -107,8 +107,13 @@ impl Compiler<'_> {
             outlined,
             ..Calls::default()
         };
-        let Some((script, pins)) =
-            script::standalone(self.source, self.target, &mut self.assets, regs, &mut plan)?
+        let Some((script, pins)) = script::standalone(
+            self.source,
+            self.target,
+            &mut self.assets,
+            (self.isa, regs),
+            &mut plan,
+        )?
         else {
             return Ok(None);
         };
@@ -236,6 +241,7 @@ struct Report<'a> {
     sites: Vec<Decision<'a>>,
     trials: &'a [Trial],
     assets: &'a BTreeMap<String, script::Dependency>,
+    hints: &'a BTreeMap<usize, script::hints::Decision>,
 }
 
 impl Selection {
@@ -277,6 +283,7 @@ impl Selection {
             sites,
             trials: &self.trials,
             assets: &self.assets,
+            hints: &self.plan.hints,
         }
     }
 }
@@ -337,6 +344,21 @@ fn markdown(report: &Report<'_>) -> String {
             t.offsets, t.alternative, t.before.score, score, t.reason
         )
         .unwrap();
+    }
+    if !report.hints.is_empty() {
+        out.push_str("\n## Cache hints by source offset\n\n");
+        for (offset, h) in report.hints {
+            writeln!(
+                out,
+                "- Line {} ({offset}) {} {} → {} ({})",
+                h.line,
+                h.request,
+                h.operation,
+                h.outcome,
+                h.recipe.as_deref().unwrap_or("no baseline recipe")
+            )
+            .unwrap();
+        }
     }
     if !report.assets.is_empty() {
         out.push_str("\n## Embedded files\n\n");

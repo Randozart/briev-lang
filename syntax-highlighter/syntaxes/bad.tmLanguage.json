@@ -74,6 +74,10 @@
           "match": "\\.(?:addr|bytes|size|units|scalars|align|stride|offset)\\b"
         },
         {
+          "name": "keyword.control.hint.bad",
+          "match": "\\b(?:[Hh][Aa][Ss]|[Rr][Ee][Qq][Uu][Ii][Rr][Ee]|[Pp][Rr][Ee][Ff][Ee][Tt][Cc][Hh](?:\\.?(?:[Ll][12]|[Ww][Rr][Ii][Tt][Ee]))?)\\b"
+        },
+        {
           "name": "support.function.system.bad",
           "match": "\\b(?:getpid|sched_yield|monotonic|fence)(?=\\()"
         },

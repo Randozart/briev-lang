@@ -29,6 +29,10 @@ impl Imports {
         Ok(())
     }
 
+    pub fn hardware(&self) -> bool {
+        self.0.contains("std.hardware")
+    }
+
     pub fn owner(&self, name: &str) -> Option<&'static str> {
         let module = match name {
             "read" | "write" => "std.io",

@@ -91,6 +91,19 @@ fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
 
 fn exercise(cpu: &str) {
     records(cpu);
+    run(
+        cpu,
+        include_str!("../examples/bad/cache-hints.bad"),
+        b"",
+        b"",
+        42,
+    );
+    let capabilities = match cpu {
+        "x86_64" => 1,
+        "aarch64" => 2,
+        _ => 0,
+    };
+    run(cpu, HINTS, b"", b"", capabilities);
     run(cpu, SYSTEM, b"", b"ok", 42);
     run(cpu, include_str!("../examples/bad/clock.bad"), b"", b"", 0);
     pressure(cpu);
@@ -529,4 +542,100 @@ fn library_contract_errors() {
             "{prefix}"
         );
     }
+}
+
+const HINTS: &str = r#"import std.hardware
+data {
+    align 64 slots.64[16]
+}
+HAS reads, PREFETCH.L1
+HAS writes, PREFETCH.write
+PREFETCH [slots.addr]
+PREFETCH.L2 [slots.addr + 64]
+PREFETCH.write [slots.addr]
+ADD reads,writes
+endprogram reads"#;
+
+#[test]
+fn hints_follow_target_recipes() {
+    for (cpu, expected) in [
+        ("x86_64", ["prefetcht0", "prefetcht1", ""]),
+        (
+            "aarch64",
+            ["prfm pldl1keep", "prfm pldl2keep", "prfm pstl1keep"],
+        ),
+        ("riscv64", ["", "", ""]),
+    ] {
+        let asm = bad::generate(HINTS, cpu).unwrap();
+        let json = bad::call_selection::ledger(HINTS, cpu, "json").unwrap();
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let hints = report["hints"].as_object().unwrap();
+        assert_eq!(hints.len(), 5);
+        let mut decisions: Vec<_> = hints.values().collect();
+        decisions.sort_by_key(|d| d["line"].as_u64().unwrap());
+        check_decisions(&asm, &decisions, expected);
+        if cpu == "riscv64" {
+            let plain = HINTS
+                .lines()
+                .filter(|l| !l.starts_with("PREFETCH"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(asm, bad::generate(&plain, cpu).unwrap());
+        }
+    }
+}
+
+fn check_decisions(asm: &str, decisions: &[&serde_json::Value], expected: [&str; 3]) {
+    for (row, needle) in decisions[2..].iter().zip(expected) {
+        if needle.is_empty() {
+            assert_eq!(row["outcome"], "omitted");
+            assert!(row["recipe"].is_null());
+            continue;
+        }
+        assert_eq!(row["outcome"], "emitted");
+        assert!(row["recipe"].as_str().unwrap().contains(needle));
+        assert_eq!(asm.matches(needle).count(), 1, "{asm}");
+    }
+    assert_eq!(
+        asm.lines()
+            .filter(|l| l.starts_with("prfm ") || l.starts_with("prefetch"))
+            .count(),
+        expected.iter().filter(|s| !s.is_empty()).count()
+    );
+}
+
+#[test]
+fn required_hints_and_invalid_omissions() {
+    let required = HINTS.replace("PREFETCH.write [", "REQUIRE PREFETCH.write [");
+    assert!(bad::generate(&required, "aarch64").is_ok());
+    for cpu in ["x86_64", "riscv64"] {
+        assert!(
+            bad::generate(&required, cpu)
+                .unwrap_err()
+                .contains("REQUIRE")
+        );
+    }
+    for op in [
+        "PREFETCH [missing]",
+        "PREFETCH [slots.addr + 128]",
+        "PREFETCH [slots.addr + reads * 3]",
+        "PREFETCH.write [frozen.addr]",
+        "PREFETCH.L3 [slots.addr]",
+        "HAS result, PREFETCH.L3",
+        "PREFETCH slots.addr",
+        "REQUIRE PREFETCH [slots.addr]",
+    ] {
+        let src = format!(
+            "import std.hardware\ndata {{\nslots.64[16]\nconst frozen.64 = 0\n}}\nMOV reads, 1\n{op}\nendprogram 0"
+        );
+        assert!(bad::generate(&src, "riscv64").is_err(), "{op}");
+    }
+    assert!(bad::generate(&HINTS.replace("import std.hardware", ""), "x86_64").is_err());
+    let strict = "main:\n    prefetchl1 r0\n    ret";
+    assert!(
+        bad::generate(strict, "x86_64")
+            .unwrap()
+            .contains("prefetcht0")
+    );
+    assert!(bad::generate(strict, "riscv64").is_err());
 }

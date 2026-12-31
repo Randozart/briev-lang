@@ -22,6 +22,7 @@ pub(super) struct Functions<'a> {
     defs: BTreeMap<&'a str, Definition<'a>>,
     abi: &'a [String],
     family: &'a str,
+    isa: &'a crate::backend::bad::registry::BadIsa,
     regs: &'a super::BadRegisters,
     pub(super) calls: super::Calls,
     called: BTreeSet<String>,
@@ -77,6 +78,7 @@ impl<'a> Functions<'a> {
         abi: &'a [String],
         family: &'a str,
         regs: &'a super::BadRegisters,
+        isa: &'a crate::backend::bad::registry::BadIsa,
     ) -> Result<Option<(Self, &'a [Line<'a>])>, String> {
         let mut this = Self {
             objects: Default::default(),
@@ -84,6 +86,7 @@ impl<'a> Functions<'a> {
             defs: BTreeMap::new(),
             abi,
             family,
+            isa,
             regs,
             calls: super::Calls::default(),
             called: BTreeSet::new(),
@@ -239,7 +242,19 @@ impl<'a> Functions<'a> {
             return script.place(piece, self.family, self.regs, span);
         }
         script.resolving = false;
-        if piece == "fence()" && self.imports.owner("fence").is_some() {
+        if super::hints::recognizes(word) {
+            if !self.imports.hardware() {
+                return Err("cache hints require import std.hardware before data".into());
+            }
+            return super::hints::lower(
+                script,
+                piece,
+                span,
+                (self.isa, self.family),
+                &mut self.calls,
+            );
+        }
+        if piece == "fence()" && self.imports.hardware() {
             script.body.push(instr("fence", vec![], span));
             return Ok(());
         }

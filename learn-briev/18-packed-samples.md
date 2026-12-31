@@ -480,3 +480,28 @@ Compare the generated assembly for the three Linux targets. Find `mfence`,
 `dsb sy` or `fence iorw, iorw` between the store and load. This single-thread
 example returns 42 even if you remove the fence. It teaches where the
 instruction lands. A fence alone does not make a shared increment atomic.
+
+### Predict a cache hint
+
+[cache-hints.bad](../examples/bad/cache-hints.bad) stores 19 and 23 in
+two slots 64 bytes apart. While working on the first, the program suggests
+bringing the second closer to the CPU. The sum must still be 42 if the
+processor ignores every hint.
+
+```bad
+import std.hardware
+data {
+    align 64 slots.64[16]
+}
+HAS supported, PREFETCH.L2
+PREFETCH.L2 [slots.addr + 64]
+endprogram supported
+```
+
+Predict the exit status for each target. The x86_64 and AArch64 profiles
+have an L2 hint, so both return 1. Baseline RV64 returns 0. Inspect the
+decision with `brievc bad --portability --calls examples/bad/cache-hints.bad --target riscv64`.
+
+Now put `REQUIRE` before the prefetch instruction. RV64 rejects the program
+at compile time. On x86_64 the compiler emits PREFETCHT1. Whether a future
+load actually runs faster needs measurement on the intended machine.

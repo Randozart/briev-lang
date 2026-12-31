@@ -285,6 +285,9 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `outb` | io | 2 | `x86_64` | u1, u2 | `r0`, `r2` | x86_64-only byte port output; stages value and port through fixed hardware registers and clobbers r0 and r2. | target-defined |
 | `pop` | stack | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1 | none | Pop one target word from the target stack into destination; stack increment follows the target push_width. | none |
 | `pop2` | stack | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, d2 | none | Pop two target words; first operand is the higher-address word; stack movement is target-specific. | none |
+| `prefetchl1` | memory | 1 | `x86_64`, `aarch64` | u1 | none | Read locality hint for reuse near L1. No guaranteed residency or memory ordering. | none |
+| `prefetchl2` | memory | 1 | `x86_64`, `aarch64` | u1 | none | Read locality hint for reuse near L2. Cache level is advisory. | none |
+| `prefetchwrite` | memory | 1 | `aarch64` | u1 | none | Hint that the addressed line will be written. No store or ownership guarantee. | none |
 | `push` | stack | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb` | u1 | none | Push one target word onto the target stack; stack decrement follows the target push_width and memory effects are exact target behavior. | none |
 | `push2` | stack | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | u1, u2 | none | Push two target words; first operand is the higher-address word; stack movement is target-specific. | none |
 | `rdctaid` | gpu | 1 | `ptx` | d1 | none | ptx-only read of ctaid.x through the reserved temporary and convert to 64-bit destination. | none |
@@ -582,6 +585,11 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `pop2` | `aarch64` | `g g` | independent | `ldp $2, $1, [sp], #16` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `pop2` | `riscv64` | `g g` | independent | `ld $2, 0(sp); ld $1, 8(sp); addi sp, sp, 16` | shared register/immediate form | same as register form | 3 instructions for both forms |
 | `pop2` | `thumb` | `g g` | independent | `pop { $2, $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl1` | `x86_64` | `g` | independent | `prefetcht0 ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl1` | `aarch64` | `g` | independent | `prfm pldl1keep, [$1]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl2` | `x86_64` | `g` | independent | `prefetcht1 ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl2` | `aarch64` | `g` | independent | `prfm pldl2keep, [$1]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchwrite` | `aarch64` | `g` | independent | `prfm pstl1keep, [$1]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `push` | `x86_64` | `g` | independent | `pushq $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `push` | `aarch64` | `g` | independent | `str $1, [sp, #-16]!` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `push` | `riscv64` | `g` | independent | `addi sp, sp, -16; sd $1, 0(sp)` | shared register/immediate form | same as register form | 2 instructions for both forms |
@@ -741,6 +749,9 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `outb` | `aarch64`, `riscv64`, `thumb`, `ptx` |
 | `pop` | `ptx` |
 | `pop2` | `ptx` |
+| `prefetchl1` | `riscv64`, `thumb`, `ptx` |
+| `prefetchl2` | `riscv64`, `thumb`, `ptx` |
+| `prefetchwrite` | `x86_64`, `riscv64`, `thumb`, `ptx` |
 | `push` | `ptx` |
 | `push2` | `ptx` |
 | `rdctaid` | `x86_64`, `aarch64`, `riscv64`, `thumb` |

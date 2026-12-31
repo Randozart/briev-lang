@@ -6,6 +6,8 @@
 //! entire expression explicitly select byte-addressed machine arithmetic.
 use super::{BadOperand, Script, Span, instr, literal};
 
+type RawTerms = (BadOperand, BadOperand, (usize, usize));
+
 fn location(text: &str) -> Result<(&str, Option<&str>, Option<&str>), String> {
     let (head, field) = match text.split_once('.') {
         Some((head, field)) => (head, Some(field)),
@@ -97,6 +99,34 @@ impl Script {
         size: usize,
         span: Span,
     ) -> Result<Address, String> {
+        let (base, index, layout) = self.raw_terms(raw, store, size)?;
+        Ok(self.effective((base, index), layout, (store, size), span))
+    }
+
+    pub(in crate::parser::bad::script) fn hint_address(
+        &mut self,
+        text: &str,
+        write: bool,
+        span: Span,
+    ) -> Result<BadOperand, String> {
+        let raw = text
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or("use PREFETCH [base + offset]")?;
+        let (base, index, (scale, offset)) = self.raw_terms(raw, write, 1)?;
+        let delta = match index {
+            BadOperand::Int(n) => {
+                BadOperand::Int(n.wrapping_mul(scale as i64).wrapping_add(offset as i64))
+            }
+            _ => {
+                let scaled = self.scaled(index, scale, span);
+                self.combine("add", scaled, BadOperand::Int(offset as i64), span)
+            }
+        };
+        Ok(self.combine("add", base, delta, span))
+    }
+
+    fn raw_terms(&mut self, raw: &str, store: bool, size: usize) -> Result<RawTerms, String> {
         let mut terms = raw.split('+').map(str::trim);
         let first = terms.next().unwrap_or_default();
         let base = self.read(first, 64)?;
@@ -105,7 +135,7 @@ impl Script {
         }
         let Some(term) = terms.next() else {
             self.check_range(first, store, Some(size))?;
-            return Ok(Address::plain(base));
+            return Ok((base, BadOperand::Int(0), (1, 0)));
         };
         let (index, scale) = term.split_once('*').unwrap_or((term, "1"));
         let scale = match scale.trim() {
@@ -133,7 +163,7 @@ impl Script {
             _ => None,
         };
         self.check_range(first, store, limit)?;
-        Ok(self.effective((base, index), (scale, offset), (store, size), span))
+        Ok((base, index, (scale, offset)))
     }
 
     fn effective(
@@ -167,7 +197,13 @@ impl Script {
                 _ => {}
             }
         }
-        let scaled = match stride {
+        let scaled = self.scaled(index, stride, span);
+        let base = self.combine("add", base, scaled, span);
+        self.displaced(base, offset as i64, size, span)
+    }
+
+    fn scaled(&mut self, index: BadOperand, stride: usize, span: Span) -> BadOperand {
+        match stride {
             1 => index,
             n if n.is_power_of_two() => self.combine(
                 "shl",
@@ -176,9 +212,7 @@ impl Script {
                 span,
             ),
             _ => self.combine("mul", index, BadOperand::Int(stride as i64), span),
-        };
-        let base = self.combine("add", base, scaled, span);
-        self.displaced(base, offset as i64, size, span)
+        }
     }
 
     fn displaced(&mut self, base: BadOperand, delta: i64, size: usize, span: Span) -> Address {

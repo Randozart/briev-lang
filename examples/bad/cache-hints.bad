@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Hint at the second cache region while reading the first.
+// All three Linux targets return 42, even when both hints disappear.
+import std.hardware
+data {
+    align 64 slots.64[16]
+}
+MOV index, 8
+STORE slots[0], 19
+STORE slots[8], 23
+PREFETCH.L2 [slots.addr + index * 8]
+LOAD total, slots[0]
+PREFETCH [slots.addr + 64]
+LOAD next, slots[index]
+ADD total, next
+endprogram total

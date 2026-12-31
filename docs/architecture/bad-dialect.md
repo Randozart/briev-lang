@@ -88,6 +88,23 @@ targets have different ordering rules. Device access and cache maintenance
 need their own contracts. Emulator runs check executable encodings and
 observable script results. They cannot establish physical memory ordering.
 
+### Prefetch selection
+
+The [script hint resolver](../../src/parser/bad/script/hints.rs) queries
+the same [core recipes](../../config/bad-isa.dbvl) used for strict lowering
+and portability reports. x86_64 has read hints T0 and T1. AArch64 has
+PLDL1KEEP, PLDL2KEEP and PSTL1KEEP. The baseline RV64 profile assumes no
+Zicbop support. The baseline x86_64 profile assumes no PREFETCHW support.
+Write intent never falls back to a read hint.
+
+Run `brievc bad --portability --calls examples/bad/cache-hints.bad --target riscv64 --format json`.
+The selected program's `hints` map records source byte offset, line, core
+operation, request, outcome and template or null. Entries describe source
+sites, so repeated inlining shares the same entry. Omissions still validate
+the address. Future address expressions with observable effects would
+require preserving those effects separately. Strict instructions and
+required script hints fail when their target row is missing.
+
 ### Record layout and addresses
 
 [inventory.bad](../../examples/bad/inventory.bad) reads a price array and

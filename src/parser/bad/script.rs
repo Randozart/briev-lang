@@ -8,6 +8,7 @@ pub(crate) use assets::{Assets, Dependency};
 mod data;
 mod flow;
 mod functions;
+pub(crate) mod hints;
 mod library;
 mod loops;
 mod placement;
@@ -25,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub(crate) struct Calls {
     pub outlined: BTreeSet<usize>,
     pub sites: BTreeMap<usize, Site>,
+    pub hints: BTreeMap<usize, hints::Decision>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -38,7 +40,7 @@ pub(crate) fn standalone(
     source: &str,
     target: &str,
     assets: &mut Assets,
-    regs: &BadRegisters,
+    (isa, regs): (&crate::backend::bad::registry::BadIsa, &BadRegisters),
     calls: &mut Calls,
 ) -> Result<Option<(BadProgram, PinRanges)>, String> {
     let mut parser = Parser::new(source);
@@ -49,7 +51,7 @@ pub(crate) fn standalone(
     let family = target.split('-').next().unwrap_or_default();
     let (prefix, code) = data::Data::split(&parser.lines);
     let abi = regs.abi_args(family);
-    let Some((mut functions, lines)) = Functions::collect(code, &abi, family, regs)? else {
+    let Some((mut functions, lines)) = Functions::collect(code, &abi, family, regs, isa)? else {
         return Ok(None);
     };
     let data = data::Data::parse(prefix, family, assets)?;
@@ -143,6 +145,9 @@ fn starts_script(line: &str) -> bool {
     let (word, _) = split_ws(line);
     if word.ends_with(':') {
         return false;
+    }
+    if hints::recognizes(word) {
+        return true;
     }
     let op = word.split(['.', '(']).next().unwrap_or_default();
     matches!(

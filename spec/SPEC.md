@@ -6936,6 +6936,33 @@ The fence emits `mfence` on x86_64, `dsb sy` on AArch64 and
 target instruction. It supplies no atomic read-modify-write, cache flush,
 instruction synchronization or scheduling guarantee.
 
+**OPT-02 · cache hints and target capabilities.** Linux scripts with
+`import std.hardware` accept the following operations. The compiler checks
+the selected target's baseline ISA table at build time. The machine running
+the compiler and optional extensions on the eventual CPU do not affect it.
+
+| Script | Effect |
+|---|---|
+| `HAS result, PREFETCH.L2` | Write 1 for an available target recipe, otherwise 0. |
+| `PREFETCH [base]` or `PREFETCH.L1 [base]` | Request a read hint for near reuse. |
+| `PREFETCH.L2 [base + 64]` | Request a read hint with L2 locality. |
+| `PREFETCH.write [base]` | Express intent to write the addressed data. |
+| `REQUIRE PREFETCH.L1 [base]` | Require emission of the selected hint or fail compilation. |
+
+HAS and REQUIRE accept all four hint spellings. Unknown hints are errors.
+A branch on HAS cannot suppress a compile-time REQUIRE failure. Optional
+hints without a recipe disappear along with their pure address arithmetic.
+All hints use bracketed byte addresses with the same scale, displacement
+and one-byte range checks as LOAD.8. Write hints reject direct constant
+storage. The caller retains responsibility for dynamic addresses.
+
+Strict core instructions `prefetchl1`, `prefetchl2` and `prefetchwrite`
+take a register and always require a matching target row. The
+[portability ledger](../docs/architecture/bad-portability-ledger.md)
+lists the exact templates. A required hint guarantees instruction selection
+only. A CPU can ignore a hint. No hint reads a value into a register, writes
+the data, establishes ordering or guarantees cache state.
+
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are
 unique within a type. Type and object names share a namespace.

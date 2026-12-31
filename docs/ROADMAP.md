@@ -45,8 +45,10 @@ and scaled byte addressing. [Embedded resources and addressing](plans/2026-12-30
 adds byte snapshots, call-ledger dependencies and native addressing forms.
 [System and hardware imports](plans/2026-12-31-001159-bad-system-hardware.md)
 add Linux process identity, scheduler yield, monotonic timestamps and an
-inline memory fence. Hardware counters, cache maintenance and device-specific
-access remain separate work requiring target capability checks.
+inline memory fence. [Cache contracts](plans/2026-12-31-071903-bad-cache-contracts.md)
+add compile-time prefetch queries, optional hints and mandatory recipes.
+Runtime extension detection, hardware counters, cache maintenance and
+device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set
 of whole-program lowerings per target. Explicit CALL and INLINE remain fixed.
