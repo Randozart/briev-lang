@@ -143,7 +143,7 @@ fn lower_pass(
             if script.status.is_none() && flow.handle(&mut script, text, span, &lines[i + 1..])? {
                 return Ok(());
             }
-            if let Some(batch) = allocation.as_ref().filter(|b| b.start == i) {
+            if let Some(batch) = allocation.get(&i) {
                 batch.lower(functions, &mut script, span)?;
                 resume = batch.end;
                 return Ok(());

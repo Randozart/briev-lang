@@ -94,6 +94,7 @@ fn exercise(cpu: &str) {
     packed_outputs(cpu);
     vector_outputs(cpu);
     spill_results(cpu);
+    vector_flow_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1119,5 +1120,98 @@ fn check_gap(cpu: &str) {
         "MUL n, missing, 1",
     ] {
         assert!(bad::generate(&src.replace("SUB.4x32", &format!("{gap}\nSUB.4x32")), cpu).is_err());
+    }
+}
+
+const VECTOR_LOOP: &str = include_str!("../examples/bad/vector-loop.bad");
+const VECTOR_JOIN: &str = r#"import std.simd
+import std.io
+data {
+a.32[8] = [1,2,3,4,5,6,7,8]
+b.32[8] = [12,22,32,42,52,62,72,82]
+}
+MOV flag, 0
+LOAD.8x32 base, [b.addr]
+JZ flag, zero
+LOAD.8x32 x, [a.addr]
+JMP join
+zero:
+SUB.8x32 x, base, [a.addr]
+join:
+SUB.8x32 x, base, x
+MUL.8x32 x, x, x
+STORE.8x32 [a.addr], x
+CALL write(a.addr, a.size)
+endprogram flag"#;
+
+fn vector_flow_results(cpu: &str) {
+    run(cpu, VECTOR_LOOP, b"", b"", 42);
+    run(
+        cpu,
+        &VECTOR_LOOP.replace("ticks, 3", "ticks, 0"),
+        b"",
+        b"",
+        12,
+    );
+    run(
+        cpu,
+        &VECTOR_LOOP.replace("ticks, 3", "ticks, 1"),
+        b"",
+        b"",
+        22,
+    );
+    for flag in [0, 1] {
+        let src = VECTOR_JOIN.replace("flag, 0", &format!("flag, {flag}"));
+        let bytes = (1..=8u32)
+            .map(|x| if flag == 0 { x } else { 9 * x + 2 })
+            .flat_map(|x| (x * x).to_le_bytes())
+            .collect::<Vec<_>>();
+        run(cpu, &src, b"", &bytes, flag);
+    }
+}
+
+#[test]
+fn vector_control_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let asm = bad::generate(VECTOR_LOOP, cpu).unwrap();
+        assert_eq!(asm.contains("__bad_vector."), cpu == "riscv64");
+        let ledger = bad::call_selection::ledger(VECTOR_LOOP, cpu, "json").unwrap();
+        assert_eq!(ledger.contains("fixed store"), cpu != "riscv64");
+        let join = bad::generate(VECTOR_JOIN, cpu).unwrap();
+        assert_eq!(join.contains("__bad_vector."), cpu == "riscv64");
+        let missing = VECTOR_JOIN.replace("LOAD.8x32 x, [a.addr]", "MOV dummy, 0");
+        assert!(
+            bad::generate(&missing, cpu)
+                .unwrap_err()
+                .contains("undefined vector")
+        );
+        let skip = VECTOR_LOOP.replace(
+            "LOAD.4x32 position, [positions.addr]",
+            "JZ ticks, done\nLOAD.4x32 position, [positions.addr]",
+        );
+        assert!(bad::generate(&skip, cpu).is_err());
+        let called = VECTOR_LOOP
+            .replace("MOV ticks, 3", "defn tick() {\nRET 1\n}\nMOV ticks, 3")
+            .replace("SUB ticks, 1", "MOV step, CALL tick()\nSUB ticks, step");
+        assert!(
+            bad::generate(&called, cpu)
+                .unwrap()
+                .contains("__bad_vector.")
+        );
+    }
+}
+
+#[test]
+fn vector_edges_keep_fallbacks() {
+    let pressure =
+        vector_pressure(9).replace("ADD.8x32 v0, v0, v1\n", "join:\nADD.8x32 v0, v0, v1\n");
+    let tail = VECTOR_JOIN.replace("endprogram flag", "JNZ flag, join\nendprogram flag");
+    for cpu in ["x86_64", "aarch64"] {
+        assert!(
+            bad::generate(&pressure, cpu)
+                .unwrap()
+                .contains("__bad_vector.")
+        );
+        assert!(bad::generate(&tail, cpu).unwrap().contains("__bad_vector."));
     }
 }

@@ -56,7 +56,9 @@ STORE, SUB, MUL, AND, OR and XOR with private storage.
 keeps closed packed sequences in XMM or NEON registers.
 [Selective spills](plans/2026-12-31-141502-bad-vector-spills.md) handle
 register pressure and allow independent scalar arithmetic in the sequence.
-Allocation across control flow, scalable loops and tails, hardware counters,
+[Fixed vector registers](plans/2026-12-31-144832-bad-vector-flow.md)
+carry values across branches and loop iterations in eligible integer bodies.
+Spills across control flow, scalable loops and tails, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set

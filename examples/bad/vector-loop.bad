@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Advance four positions by a different distance each tick.
+import std.simd
+data {
+    positions.32[4] = [1, 2, 3, 12]
+    const speeds.32[4] = [2, 4, 6, 10]
+}
+MOV ticks, 3
+LOAD.4x32 position, [positions.addr]
+LOAD.4x32 speed, [speeds.addr]
+JZ ticks, done
+advance:
+    ADD.4x32 position, position, speed
+    SUB ticks, 1
+    JNZ ticks, advance
+done:
+STORE.4x32 [positions.addr], position
+LOAD.32 last, positions[3]
+endprogram last

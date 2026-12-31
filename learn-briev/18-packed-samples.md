@@ -594,3 +594,18 @@ the snapshots in private memory. Both programs return 42.
 What if too many snapshots are live at once? Look for `spill` in the
 ledger. It means the compiler saved a vector on the stack to free a
 register. A later `reload` reads that value back from the same offset.
+
+### Carry a vector around a loop
+
+Open [vector-loop.bad](../examples/bad/vector-loop.bad). The last
+position starts at 12 and advances by 10 each tick. Predict its value
+after three ticks, then run
+`brievc bad examples/bad/vector-loop.bad --target x86_64 --run`.
+
+Change the initial tick count to zero. The first jump goes straight
+to STORE, so the answer is 12. With one tick it is 22 and with three
+it is 42. Why must the first LOAD come before the zero check?
+
+Use `--portability --calls` to follow the position register through
+the loop. On x86_64 and AArch64 the ledger marks it as fixed. The same
+register holds the updated position the next time ADD executes.

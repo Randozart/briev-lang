@@ -4,14 +4,17 @@
 
 //! A straight-line run containing all vector uses in a definition
 //! cannot carry a vector across a control edge if every read follows a
-//! local definition. Keep the ordinary lowering for every other case.
+//! local definition. Control-flow regions use fixed homes instead.
+mod control;
 use super::{Decision, Functions, Op, Request, Script, Span, parse};
 use crate::ast::bad::BadRawBlock;
 use std::collections::BTreeMap;
 
 type Line<'a> = (usize, &'a str, usize);
+#[derive(Default)]
 pub(in crate::parser::bad::script) struct Batch<'a> {
-    pub(in crate::parser::bad::script) start: usize,
+    reads: Vec<&'a str>,
+    write: Option<&'a str>,
     pub(in crate::parser::bad::script) end: usize,
     names: Vec<&'a str>,
     scalars: Vec<Line<'a>>,
@@ -38,7 +41,11 @@ struct Bank<'a> {
 pub(in crate::parser::bad::script) fn plan<'a>(
     lines: &[Line<'a>],
     family: &str,
-) -> Option<Batch<'a>> {
+) -> BTreeMap<usize, Batch<'a>> {
+    select(lines, family).unwrap_or_default()
+}
+
+fn select<'a>(lines: &[Line<'a>], family: &str) -> Option<BTreeMap<usize, Batch<'a>>> {
     if family == "riscv64" || lines.iter().any(|l| l.1.contains(';')) {
         return None;
     }
@@ -47,17 +54,15 @@ pub(in crate::parser::bad::script) fn plan<'a>(
     if !(2..=256).contains(&(end - start)) {
         return None;
     }
-    let mut batch = Batch {
-        start,
-        end,
-        names: Vec::new(),
-        scalars: Vec::new(),
-        code: Vec::new(),
-        addresses: Vec::new(),
-        decisions: Vec::new(),
-    };
     let run = &lines[start..end];
     let mut bank = Bank::new(run, family)?;
+    if control::crosses_edge(run) {
+        return control::plan(lines, start, end, bank);
+    }
+    let mut batch = Batch {
+        end,
+        ..Default::default()
+    };
     for &(offset, text, line) in run {
         let Some(req) = parse(text) else {
             batch.scalars.push((offset, text, line));
@@ -82,7 +87,7 @@ pub(in crate::parser::bad::script) fn plan<'a>(
     }
     bank.finish(&mut batch.code);
     batch.code.push("ret".into());
-    Some(batch)
+    Some(BTreeMap::from([(start, batch)]))
 }
 
 impl Batch<'_> {
@@ -132,6 +137,17 @@ impl Batch<'_> {
             return Err("packed operations use ABI calls. Use symbolic registers".into());
         }
         s.resolving = false;
+        for name in &self.reads {
+            if !s.defined.contains_key(&format!(".simd.{name}")) {
+                return Err(format!(
+                    "undefined vector {name}. Initialize it on every incoming path"
+                ));
+            }
+        }
+        if let Some(name) = self.write {
+            let key = format!(".simd.{name}");
+            s.defined.insert(key.clone(), key);
+        }
         for name in &self.names {
             s.name(name)?;
         }
@@ -398,7 +414,9 @@ impl<'a> Bank<'a> {
             out.push(format!("{} v{d}{view}, v{l}{view}, v{r}{view}", op.neon));
             return;
         }
-        out.push(format!("movdqa %xmm{l}, %xmm{d}"));
+        if l != d {
+            out.push(format!("movdqa %xmm{l}, %xmm{d}"));
+        }
         if op.name != "mul" {
             out.push(format!("{} %xmm{r}, %xmm{d}", op.sse));
             return;

@@ -202,19 +202,25 @@ impl Flow {
 }
 
 impl Join {
-    fn capture(&mut self, s: &mut Script, span: Span, rules: BTreeMap<String, String>) {
-        if self.edges == 0 {
-            for name in s.defined.keys().cloned().collect::<BTreeSet<_>>() {
-                let home = if s.numbered == Some(true) {
-                    name.clone()
-                } else {
-                    s.fresh()
-                };
-                self.values.insert(name, home);
-            }
-        } else {
+    fn merge_homes(&mut self, s: &mut Script) {
+        if self.edges != 0 {
             self.values.retain(|name, _| s.defined.contains_key(name));
+            return;
         }
+        for name in s.defined.keys().cloned().collect::<BTreeSet<_>>() {
+            // Fixed SIMD homes carry only definite-assignment information.
+            // Keeping the marker unchanged prevents scalar edge copies.
+            let home = if s.numbered == Some(true) || name.starts_with(".simd.") {
+                name.clone()
+            } else {
+                s.fresh()
+            };
+            self.values.insert(name, home);
+        }
+    }
+
+    fn capture(&mut self, s: &mut Script, span: Span, rules: BTreeMap<String, String>) {
+        self.merge_homes(s);
         for (name, home) in &self.values {
             let from = &s.defined[name];
             if from != home {

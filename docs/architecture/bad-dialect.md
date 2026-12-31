@@ -153,7 +153,8 @@ need memory transfers inside that helper.
 
 The [local allocator](../../src/parser/bad/script/packed/allocation.rs)
 considers the entry and each definition separately. All packed operations
-must share one width and fit within 2–256 lines of straight-line code.
+must share one width and fit within a span of 2–256 lines. In straight-line code,
+the compiler can combine the operations into one private leaf.
 The compiler may defer independent scalar MOV, ADD, SUB and MUL until
 after the leaf, keeping them in order. It rejects this scheduling if a
 scalar writes a packed pointer, a pointer uses a numbered alias, or an
@@ -175,9 +176,25 @@ offset from the adjusted stack pointer. The leaf reserves up to 1 KiB
 for spill data plus eight bytes of padding on x86_64 when spilling.
 It restores the stack before returning.
 
-A run beyond this budget, a call or label inside the run, or RV64
-uses the ordinary lowering with private 16- or 32-byte slots per definition.
-Calls preserve those slots. This assumes one active invocation per definition.
+When a label or jump separates packed operations, the
+[control-flow allocator](../../src/parser/bad/script/packed/allocation/control.rs)
+gives each vector name one fixed register or pair. Every incoming path
+uses the same assignment. The normal branch analysis checks initialization
+at joins and before the first iteration. In
+[vector-loop.bad](../../examples/bad/vector-loop.bad), position and speed
+stay in their assigned registers while the scalar loop counter changes.
+
+This path emits one private leaf per packed instruction. These leaves
+share a compiler-internal convention and may only overwrite the destination
+and scratch registers. The ledger marks these assignments as fixed.
+Ordinary calls in the checked body prevent this allocation. A straight-line
+tail after the last packed instruction may call other functions when
+it cannot jump back. Control-flow allocation requires enough registers
+for every name, even if some lifetimes do not overlap.
+
+Unsupported regions, including excessive pressure and RV64, use private
+16- or 32-byte slots per definition. Calls preserve those slots. This
+assumes one active invocation per definition.
 
 | Operation | Baseline x86_64 per half | AVX2 wide | AArch64 per half | RV64 per lane |
 |---|---|---|---|---|
