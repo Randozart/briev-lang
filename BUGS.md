@@ -1,3 +1,12 @@
+## 2026-12-31 — A later unsummarised call hid a bad return (#339)
+
+At 767124455, `--verify-bodies` skipped an entire function when a later
+predicate lacked a value summary, even if a feasible earlier return violated
+its postcondition. The [partial walk](briev-verify/src/verify/partial.rs)
+now retains independent returns for refutation only. The `missing_summary`
+regressions in `src/analysis/verify_bodies.rs` cover both branch orders and
+ensure a blocked path cannot supply a counterexample or a proof.
+
 ## 2026-12-31 — Contradicting one alternative could prove a whole disjunction
 
 At 5825410a6 the [call-site checker](src/proof_engine/callgate.rs)

@@ -273,6 +273,7 @@ macro_rules! z3_profile_record {
 
 mod calls;
 mod interval;
+mod partial;
 use interval::{Interval as Bound, Relation};
 
 /// Tri-state outcome of evaluating a postcondition on one symbolic path.
@@ -975,11 +976,21 @@ fn verify_body(
     sums: &HashMap<String, Summary>,
     sorts: crate::smt::encoding::BodySorts<'_>,
 ) -> VerifiedBody {
-    let reason = unsupported_reason(body, sums)
-        .or_else(|| crate::domain::unsupported_expression(contract.0))
-        .or_else(|| crate::domain::unsupported_expression(contract.1));
-    if let Some(reason) = reason {
-        return VerifiedBody::Skipped(reason);
+    let blocked = unsupported_reason(body, sums);
+    let partial;
+    let body = if let Some(reason) = &blocked {
+        partial = partial::independent_paths(body, sums);
+        if unsupported_reason(&partial, sums).is_some() {
+            return VerifiedBody::Skipped(reason.clone());
+        }
+        partial.as_slice()
+    } else {
+        body
+    };
+    if let Some(reason) = crate::domain::unsupported_expression(contract.0)
+        .or_else(|| crate::domain::unsupported_expression(contract.1))
+    {
+        return VerifiedBody::Skipped(blocked.unwrap_or(reason));
     }
     // 2026-11-15 (phase 1b): Bool-typed defns are gated with `supported_boolean`
     // on the postcondition (the SMT query declares `term` as `Bool`, so
@@ -1003,16 +1014,23 @@ fn verify_body(
         _ => crate::smt::supported_word_postcondition_with_sorts(contract.1, sorts),
     };
     if !pre_ok || !post_ok {
-        return VerifiedBody::UnsortedContract;
+        return blocked.map_or(VerifiedBody::UnsortedContract, VerifiedBody::Skipped);
     }
     // Substitute only summarized callees so the path walk sees a flat body.
     let Ok(flattened) = inline_body(body, sums) else {
-        return VerifiedBody::Skipped("a call could not be inlined".to_string());
+        return VerifiedBody::Skipped(
+            blocked.unwrap_or_else(|| "a call could not be inlined".into()),
+        );
     };
-    match verify_one_with_sorts(contract.0, contract.1, &flattened, sorts) {
-        BodyOutcome::Proven => VerifiedBody::Proven,
-        BodyOutcome::Unproven(why) => VerifiedBody::Undecided(why),
-        BodyOutcome::Violated(why) => VerifiedBody::Violated(why),
+    // #339: a partial walk can refute a contract, never certify it.
+    match (
+        verify_one_with_sorts(contract.0, contract.1, &flattened, sorts),
+        blocked,
+    ) {
+        (BodyOutcome::Violated(why), _) => VerifiedBody::Violated(why),
+        (_, Some(reason)) => VerifiedBody::Skipped(reason),
+        (BodyOutcome::Proven, None) => VerifiedBody::Proven,
+        (BodyOutcome::Unproven(why), None) => VerifiedBody::Undecided(why),
     }
 }
 
@@ -4190,6 +4208,11 @@ fn statement_reason(stmt: &Statement, sums: &HashMap<String, Summary>) -> Option
     }
 }
 
+fn modelled_intrinsic(name: &str, args: &[Expr]) -> bool {
+    (name == "Load#" && crate::symbolic::load_width(args).is_some())
+        || (name == "CharCount#" && args.len() == 1)
+}
+
 /// The reason one expression is unsupported, if it is.
 ///
 /// A call is supported **only** when the callee has a value summary, so the
@@ -4214,9 +4237,7 @@ fn expr_reason(expr: &Expr, sums: &HashMap<String, Summary>) -> Option<String> {
             // A `Load#` with a modellable literal width is admitted: its value
             // is a zero-extended word, so the prover can bound it. Everything
             // else still needs a summary (or stays out of reach).
-            let modelled_load = name == "Load#" && crate::symbolic::load_width(args).is_some();
-            let modelled_length = name == "CharCount#" && args.len() == 1;
-            if !modelled_load && !modelled_length && !sums.contains_key(name) {
+            if !modelled_intrinsic(name, args) && !sums.contains_key(name) {
                 return Some(format!("a call to `{name}`, which has no value summary"));
             }
             args.iter().find_map(|a| expr_reason(a, sums))
@@ -4517,13 +4538,7 @@ fn inline_expr(expr: &Expr, sums: &HashMap<String, Summary>, depth: usize) -> Re
         Expr::Call(name, args, _) => {
             // A modelled intrinsic keeps its call form: it has no summary to
             // inline, but `eval_symbolic` gives it an interval directly.
-            if name == "Load#" && crate::symbolic::load_width(args).is_some() {
-                return Ok(expr.clone());
-            }
-            // `CharCount#` is a handle's length atom (phase 2b). Without this the
-            // body fails as "a call could not be inlined" even though the call is
-            // modelled — the two gates have to agree on what is in the model.
-            if name == "CharCount#" && args.len() == 1 {
+            if modelled_intrinsic(name, args) {
                 return Ok(expr.clone());
             }
             let Some(sum) = sums.get(name) else {

@@ -779,6 +779,57 @@ mod point_bound_tests {
         items
     }
 
+    fn bounded_report(body: &str) -> BodyReport {
+        verify_bodies(&parse_program(&format!(
+            "defn predicate(b: Int) [true][term == true || term == false] -> Bool {{
+                term b == 32 || b == 9;
+            }};
+            defn bounded(i: Int, n: Int) [i >= 0 && n >= 0][term >= 0] -> Int {{ {body} }};"
+        )))
+    }
+
+    #[test]
+    fn missing_summary_preserves_independent_violations() {
+        for body in [
+            "when i >= n { term -1; }; term i;",
+            "when i >= n { term -1; }; when predicate(i) { term n; }; term i;",
+            "when i < n { when predicate(i) { term n; }; }; term -1;",
+            "when i >= n { when i == 0 { term -1; }; when predicate(i) { term n; }; }; term i;",
+            "when { i >= n => { term -1; }, predicate(i) => { term n; }, _ => { term i; }, }; term i;",
+        ] {
+            let report = bounded_report(body);
+            assert!(
+                report
+                    .violated
+                    .iter()
+                    .any(|v| v.starts_with("bounded:") && v.contains("term = -1")),
+                "{body}: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_summary_neither_proves_nor_invents_a_violation() {
+        for body in [
+            "when i >= n { term 0; }; when predicate(i) { term n; }; term i;",
+            "when i < 0 { term -1; }; when predicate(i) { term n; }; term i;",
+            "when predicate(i) { term -1; }; term i;",
+            "when predicate(i) { term n; }; term -1;",
+            "when i >= n { when predicate(i) { term i; }; term -1; }; term n;",
+        ] {
+            let report = bounded_report(body);
+            assert!(
+                report
+                    .skipped
+                    .iter()
+                    .any(|v| v.starts_with("bounded:") && v.contains("no value summary")),
+                "{body}: {report:?}"
+            );
+            assert!(!report.proven.iter().any(|name| name == "bounded"));
+            assert!(report.violated.is_empty(), "{body}: {report:?}");
+        }
+    }
+
     /// C3: a caller is proved through the callee's value summary.
     #[test]
     fn summary_proves_through_a_call() {
