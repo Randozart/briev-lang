@@ -8,12 +8,17 @@ use super::{BadOperand, BadTopLevel, Script, Span, functions::Functions};
 
 pub(super) const HELPER: &str = "runtime.write";
 
-pub(super) fn helper(family: &str) -> Result<BadTopLevel, String> {
-    let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/std/bad/prefetch.bad"));
+pub(super) fn helper(family: &str, name: &str) -> Result<BadTopLevel, String> {
+    let source = match name {
+        HELPER => include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/std/bad/prefetch.bad")),
+        _ => include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/std/bad/packed.bad")),
+    };
     let program =
-        crate::parser::bad::parse_bad(source).map_err(|e| format!("std/bad/prefetch.bad: {e}"))?;
-    program.items.into_iter().find(|item| matches!(item,BadTopLevel::RawBlock(b) if b.target==family && b.name.as_deref()==Some("__bad_fn_runtime.write")))
-        .ok_or_else(||format!("missing runtime write-prefetch helper for {family}"))
+        crate::parser::bad::parse_bad(source).map_err(|e| format!("std/bad helper {name}: {e}"))?;
+    let label = format!("__bad_fn_{name}");
+    program.items.into_iter().find(|item| {
+        matches!(item,BadTopLevel::RawBlock(b) if b.target==family && b.name.as_ref()==Some(&label))
+    }).ok_or_else(||format!("missing {name} helper for {family}"))
 }
 
 pub(super) fn recipe(family: &str, op: &str) -> Option<&'static str> {

@@ -12,6 +12,7 @@ mod functions;
 pub(crate) mod hints;
 mod library;
 mod loops;
+pub(crate) mod packed;
 mod placement;
 mod scopes;
 use super::{Parser, is_ident, split_ws};
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub(crate) struct Calls {
     pub outlined: BTreeSet<usize>,
     pub sites: BTreeMap<usize, Site>,
+    pub packed: BTreeMap<usize, packed::Decision>,
     pub hints: BTreeMap<usize, hints::Decision>,
 }
 

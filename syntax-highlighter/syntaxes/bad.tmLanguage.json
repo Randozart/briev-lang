@@ -66,6 +66,10 @@
     "top-level": {
       "patterns": [
         {
+          "name": "support.type.packed.bad",
+          "match": "\\.(?:4|8)[xX]32\\b"
+        },
+        {
           "name": "support.type.storage.bad",
           "match": "\\.(?:utf8z?|utf16le|ascii|8|16|32|64)\\b"
         },

@@ -208,3 +208,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-31T00:28:29+01:00 | 05df1b502-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261230T232303Z-5d5b3e95ca51/manifest.json |
 | 2026-12-31T07:34:45+01:00 | 4f8f05b92-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261231T063004Z-3922354b3af2/manifest.json |
 | 2026-12-31T09:37:16+01:00 | 69fcc3cc5-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261231T083315Z-c7f39144bb70/manifest.json |
+| 2026-12-31T10:16:02+01:00 | 82ed8b6c7-dirty | gate:quick | pass | 5133/5133 tests, runner=nextest | target/gate-results/20261231T091055Z-33d33a781134/manifest.json |

@@ -91,6 +91,7 @@ fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
 
 fn exercise(cpu: &str) {
     records(cpu);
+    packed_outputs(cpu);
     run(
         cpu,
         include_str!("../examples/bad/runtime-prefetch.bad"),
@@ -772,4 +773,100 @@ fn model(path: &std::path::Path, cpu: &str, model: &str, want: i32) {
         "{cpu} {model} {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+const PACKED: &str = include_str!("../examples/bad/packed-add.bad");
+
+fn packed_outputs(cpu: &str) {
+    run(cpu, PACKED, b"", b"", 42);
+    // Write one lane ahead of the left input. A streaming scalar loop
+    // or a store before reading the second half would corrupt the result.
+    let src = r#"import std.simd
+import std.io
+data {
+    a.32[10] = [1, 0xffffffff, 7, 0x80000000, 13, 17, 19, 23, 29, 31]
+    const b.32[8] = [2, 1, 11, 0x80000000, 5, 6, 7, 8]
+}
+pin keep = R0
+MOV keep, 42
+MOV out, a.addr
+ADD out, 4
+DISPATCH ADD.8x32 [out], [a.addr], [b.addr]
+CALL write(a.addr, a.size)
+endprogram keep"#;
+    let bytes = |xs: &[u32]| xs.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let full = bytes(&[1, 3, 0, 18, 0, 18, 23, 26, 31, 31]);
+    run(cpu, src, b"", &full, 42);
+    run(cpu, &src.replace("DISPATCH ", ""), b"", &full, 42);
+    let half = bytes(&[1, 3, 0, 18, 0, 17, 19, 23, 29, 31]);
+    run(cpu, &src.replace("DISPATCH ADD.8", "ADD.4"), b"", &half, 42);
+    let query = "import std.simd\nHAS narrow, ADD.4x32\nHAS wide, ADD.8x32\nADD narrow,wide\nendprogram narrow";
+    run(cpu, query, b"", b"", i32::from(cpu != "riscv64"));
+}
+
+#[test]
+fn packed_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let plain = PACKED.replace("DISPATCH ", "");
+        let asm = bad::generate(&plain, cpu).unwrap();
+        assert!(!asm.contains("cpuid") && !asm.contains("ymm"));
+        let required = PACKED.replace("DISPATCH", "REQUIRE");
+        assert!(bad::generate(&required, cpu).is_err());
+        assert_eq!(
+            bad::generate(&required.replace("8x32", "4x32"), cpu).is_ok(),
+            cpu != "riscv64"
+        );
+        let json = bad::call_selection::ledger(PACKED, cpu, "json").unwrap();
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let rows = report["packed"].as_object().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = rows.values().next().unwrap();
+        assert_eq!(row["lanes"], 8);
+        let expected = match cpu {
+            "x86_64" => "AVX2",
+            "aarch64" => "NEON",
+            _ => "addw",
+        };
+        assert!(row["recipe"].as_str().unwrap().contains(expected));
+    }
+    for op in [
+        "ADD.4x32 [a.addr], [b.addr], [c.addr]",
+        "ADD.4x32 [b.addr], [b.addr], [b.addr]",
+        "ADD.8x32 [a.addr], [b.addr], [b.addr]",
+        "ADD.4x32 [a.addr], [a.addr], [0]",
+        "ADD.4x32 [a.addr], [a.addr], [a.size]",
+        "ADD.4x32 [a.addr], [a.addr]",
+        "ADD.3x32 [a.addr], [a.addr], [a.addr]",
+        "HAS R0, ADD.4x32",
+    ] {
+        let src = format!(
+            "import std.simd\ndata {{\na.32[4]\nconst b.32[4] = [1,2,3,4]\nc.8[16]\n}}\n{op}\nendprogram 0"
+        );
+        assert!(bad::generate(&src, "x86_64").is_err(), "{op}");
+    }
+    assert!(bad::generate(&PACKED.replace("import std.simd", ""), "x86_64").is_err());
+}
+
+#[test]
+#[ignore = "requires QEMU x86 user mode"]
+fn packed_runtime_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let src = PACKED
+        .replace("DISPATCH", "HAS.runtime wide, ADD.8x32\nDISPATCH")
+        .replace("endprogram last", "ADD last, wide\nendprogram last");
+    std::fs::write(path.join("main.bad"), src).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .current_dir(path)
+        .args(["bad", "main.bad", "--target", "x86_64"])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    model(path, "x86_64", "max,-avx2", 42);
+    model(path, "x86_64", "max,-xsave", 42);
+    model(path, "x86_64", "max,+avx2", 43);
 }

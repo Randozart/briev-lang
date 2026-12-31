@@ -530,3 +530,28 @@ on the same machine. The baseline can say zero even when the running
 CPU supports the extension. Remove the query if you only need the hint.
 DISPATCH makes its own decision, and probing twice can cost more than
 the memory access. See [runtime-prefetch.bad](../examples/bad/runtime-prefetch.bad).
+
+### Add four pairs at once
+
+```bad
+import std.simd
+data {
+    points.32[4] = [0xffffffff, 2, 10, 19]
+    const awards.32[4] = [1, 3, 5, 23]
+}
+ADD.4x32 [points.addr], [points.addr], [awards.addr]
+LOAD.32 score, points[3]
+endprogram score
+```
+
+Predict all four scores before running this. Each lane holds 32 bits and
+wraps independently. The first pair sums to zero. Does the carry change
+the second score? Read back `points[1]` to check. The four results are
+0, 5, 15 and 42.
+
+[packed-add.bad](../examples/bad/packed-add.bad) doubles the lane count.
+Remove DISPATCH and compare the emitted assembly. Baseline x86_64 uses
+two 128-bit additions. DISPATCH lets a compatible machine select one
+256-bit addition after a feature check. RV64 computes each pair separately.
+Try REQUIRE instead of DISPATCH to see why a portable result can be
+available even when a single instruction cannot produce it.

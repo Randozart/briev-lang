@@ -6859,7 +6859,7 @@ endprogram cargo
   respect any enforced profile constraints.
 
 **BAD-007 · static data and Linux I/O.** The standalone Linux script
-prefix accepts `import std.io`, `import std.system` and `import std.hardware`
+prefix accepts `import std.io`, `import std.system`, `import std.hardware` and `import std.simd`
 in any order, each optional and at most once, then zero or more struct definitions,
 then one optional `data {`
 block closed by `}` on its own line, before private definitions and entry.
@@ -6983,6 +6983,33 @@ Plain HAS, optional hints and strict instructions retain their existing
 contracts. Code relying on a probe must run where the probe itself is
 permitted. A sandbox that traps CPUID or terminates a process issuing a
 restricted syscall can prevent fallback.
+
+**OPT-02 · fixed-width packed addition.** Linux scripts with
+`import std.simd` and symbolic registers accept
+`ADD.4x32 [dst], [left], [right]` and `ADD.8x32 [dst], [left], [right]`.
+Each bracket contains one pointer register or `object.addr`. For each lane
+i, store the sum of input lane i modulo 2³². All input lanes are read
+before the first write. Exact and partial overlap are permitted. Access
+exactly 16 or 32 bytes per operand, aligned to at least four bytes. Direct
+object addresses are checked for size, alignment and writable destination.
+The caller guarantees these properties for register pointers. Use ordinary
+memory. The operation has no atomicity or device access guarantees.
+
+| Request | Contract |
+|---|---|
+| Plain ADD | Use the baseline implementation. Splitting and scalarization preserve every lane. |
+| `HAS dst, ADD.4x32` | Return 1 when the selected baseline supports a single full-width arithmetic instruction, otherwise 0. |
+| `REQUIRE ADD.4x32 ...` | Reject splitting or scalarization. Loads, stores and ABI calls are still permitted. |
+| `HAS.runtime dst, ADD.8x32` | Query the available full-width implementation, including the x86_64 AVX2 probe. |
+| `DISPATCH ADD.8x32 ...` | Use the guarded implementation when available. Otherwise execute the baseline operation. |
+
+All forms accept either width. The x86_64 baseline uses SSE2 and the
+AArch64 profile assumes Advanced SIMD. Both use two additions for eight
+lanes. Baseline RV64 uses scalar additions. Only the x86_64 eight-lane
+runtime forms probe the CPU. They require user-mode CPUID access and
+consistent capabilities across eligible CPUs. An earlier query cannot
+satisfy REQUIRE or remove the check from DISPATCH. See the
+[selection rules](../docs/architecture/bad-dialect.md#packed-integer-addition).
 
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are

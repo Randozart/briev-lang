@@ -241,6 +241,7 @@ struct Report<'a> {
     sites: Vec<Decision<'a>>,
     trials: &'a [Trial],
     assets: &'a BTreeMap<String, script::Dependency>,
+    packed: &'a BTreeMap<usize, script::packed::Decision>,
     hints: &'a BTreeMap<usize, script::hints::Decision>,
 }
 
@@ -283,6 +284,7 @@ impl Selection {
             sites,
             trials: &self.trials,
             assets: &self.assets,
+            packed: &self.plan.packed,
             hints: &self.plan.hints,
         }
     }
@@ -344,6 +346,17 @@ fn markdown(report: &Report<'_>) -> String {
             t.offsets, t.alternative, t.before.score, score, t.reason
         )
         .unwrap();
+    }
+    if !report.packed.is_empty() {
+        out.push_str("\n## Packed operations by source offset\n\n");
+        for (offset, d) in report.packed {
+            writeln!(
+                out,
+                "- Line {} ({offset}) {} ADD.{}x32 → {}",
+                d.line, d.request, d.lanes, d.recipe
+            )
+            .unwrap();
+        }
     }
     if !report.hints.is_empty() {
         out.push_str("\n## Cache hints by source offset\n\n");

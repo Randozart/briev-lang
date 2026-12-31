@@ -130,6 +130,34 @@ QEMU 11.2.0 user mode reported the same mask with Zicbop enabled and
 disabled here. The integration suite separately exercises simulated
 kernel responses. Physical cache behavior and speed remain unmeasured.
 
+### Packed integer addition
+
+[packed-add.bad](../../examples/bad/packed-add.bad) updates eight positions
+in place. The [script selector](../../src/parser/bad/script/packed.rs)
+chooses a private [library routine](../../std/bad/packed.bad). A normal
+call boundary protects live scalar values and pins. Each implementation
+reads both inputs before storing results, including the split and scalar
+paths. Only four-byte alignment is required.
+
+| Linux target | Four lanes | Eight lanes | Eight lanes with DISPATCH |
+|---|---|---|---|
+| x86_64 | SSE2 PADDD | Two PADDD | One AVX2 VPADDD or the SSE2 pair |
+| AArch64 with Advanced SIMD | ADD V.4S | Two ADD V.4S | Same pair |
+| RV64 | Four ADDW | Eight ADDW | Same scalar loop unrolled |
+
+The x86_64 helper saves RBX and the arguments overwritten by CPUID. It
+checks that basic leaf 7 exists, then leaf 1 ECX bits 26–28 for XSAVE,
+OSXSAVE and AVX. Only then can it read XCR0. Both XMM and YMM state
+bits must be enabled before testing leaf 7 subleaf 0 EBX bit 5 for AVX2.
+The wide path clears upper vector state before returning. A query bypasses
+all buffer accesses. Dispatch probes on each call, which may cost more than
+the addition. Measure the complete operation before selecting it for speed.
+
+Use `brievc bad --portability --calls examples/bad/packed-add.bad --target x86_64 --format json`.
+Each entry in `packed` reports the line, lane count, request and recipe by
+source offset. The report describes both paths of guarded code. It makes
+no claim about the CPU that will eventually run it.
+
 ### Record layout and addresses
 
 [inventory.bad](../../examples/bad/inventory.bad) reads a price array and

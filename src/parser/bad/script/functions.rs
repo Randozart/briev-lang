@@ -242,6 +242,9 @@ impl<'a> Functions<'a> {
             return script.place(piece, self.family, self.regs, span);
         }
         script.resolving = false;
+        if let Some(request) = super::packed::parse(piece) {
+            return super::packed::lower(self, script, request, span);
+        }
         if super::hints::recognizes(word) {
             if !self.imports.hardware() {
                 return Err("cache hints require import std.hardware before data".into());
@@ -439,8 +442,13 @@ impl<'a> Functions<'a> {
             if !emitted.insert(name.clone()) {
                 continue;
             }
-            if name == super::dispatch::HELPER {
-                program.items.push(super::dispatch::helper(self.family)?);
+            if name.contains('.') {
+                if name == "packed.runtime8" {
+                    self.called.insert("packed.add8".into());
+                }
+                program
+                    .items
+                    .push(super::dispatch::helper(self.family, &name)?);
                 continue;
             }
             if self.imports.owner(&name).is_some() {

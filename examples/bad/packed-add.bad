@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Advance eight positions. Each lane wraps independently at 32 bits.
+import std.simd
+data {
+    positions.32[8] = [0xffffffff, 2, 4, 6, 8, 10, 12, 19]
+    const steps.32[8] = [1, 2, 3, 4, 5, 6, 7, 23]
+}
+DISPATCH ADD.8x32 [positions.addr], [positions.addr], [steps.addr]
+LOAD.32 first, positions[0]
+LOAD.32 last, positions[7]
+ADD last, first
+endprogram last

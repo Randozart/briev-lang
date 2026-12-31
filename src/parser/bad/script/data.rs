@@ -433,6 +433,36 @@ impl Script {
         Ok(())
     }
 
+    pub(super) fn packed_pointer(
+        &mut self,
+        operand: &str,
+        write: bool,
+        bytes: usize,
+    ) -> Result<BadOperand, String> {
+        let address = operand
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or("use [pointer] or [object.addr] for each packed operand")?
+            .trim();
+        if let Some(name) = address.strip_suffix(".addr") {
+            self.check_range(address, write, Some(bytes))?;
+            if self
+                .objects
+                .values
+                .get(name)
+                .is_some_and(|obj| obj.align < 4)
+            {
+                return Err(
+                    "packed lanes need four-byte alignment. Use align 4 or a .32 array".into(),
+                );
+            }
+        } else if !identifier(address) {
+            return Err("use a pointer register or object.addr inside brackets".into());
+        }
+        self.read(address, 64)
+    }
+
     pub(super) fn check_clock(&self, address: &str) -> Result<(), String> {
         if let Some(name) = address.strip_suffix(".addr") {
             self.check_range(address, true, Some(16))?;

@@ -15,6 +15,7 @@ impl Imports {
         match line {
             "import std.io" => Some("std.io"),
             "import std.system" => Some("std.system"),
+            "import std.simd" => Some("std.simd"),
             "import std.hardware" => Some("std.hardware"),
             _ => None,
         }
@@ -27,6 +28,10 @@ impl Imports {
             ));
         }
         Ok(())
+    }
+
+    pub fn simd(&self) -> bool {
+        self.0.contains("std.simd")
     }
 
     pub fn hardware(&self) -> bool {
