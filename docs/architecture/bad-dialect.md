@@ -105,6 +105,31 @@ the address. Future address expressions with observable effects would
 require preserving those effects separately. Strict instructions and
 required script hints fail when their target row is missing.
 
+### Optional write-prefetch extensions
+
+[runtime-prefetch.bad](../../examples/bad/runtime-prefetch.bad) selects a
+baseline recipe first. When a runtime probe is needed, the
+[dispatcher](../../src/parser/bad/script/dispatch.rs) passes an address
+and an issue flag to one shared [library helper](../../std/bad/prefetch.bad).
+The call boundary preserves live values and pins. A zero flag returns the
+support bit without issuing an instruction. The hint ledger distinguishes
+a runtime probe from guarded dispatch. Its recipe describes the test, not
+the outcome on any particular machine. Static instruction counts include
+the helper body. They do not predict probe latency.
+
+On x86_64 the helper saves RBX across CPUID. The extended leaf check and
+PRFCHW bit follow GCC 14.3.1 `cpuid.h` and glibc `bits/platform/x86.h`.
+On RV64 it passes one pair to Linux syscall 258 with a null CPU set and
+zero flags, verifies key 4 and reads bit 60. See Linux UAPI
+`asm/unistd_64.h` and `asm/hwprobe.h`. The assembler needs support for
+`.option arch, +zicbop`. The option is scoped to the guarded instruction
+so the ELF baseline stays unchanged. A missing syscall falls back on a
+returned error. No runtime library or persistent feature cache is needed.
+
+QEMU 11.2.0 user mode reported the same mask with Zicbop enabled and
+disabled here. The integration suite separately exercises simulated
+kernel responses. Physical cache behavior and speed remain unmeasured.
+
 ### Record layout and addresses
 
 [inventory.bad](../../examples/bad/inventory.bad) reads a price array and

@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Internal Linux ABI. (address, issue) -> support bit. A zero issue flag
+// queries only. Each call probes afresh and preserves callee-saved registers.
+raw x86_64 __bad_fn_runtime.write
+    pushq %rbx
+    movl $0x80000000, %eax
+    cpuid
+    cmpl $0x80000001, %eax
+    jb 1f
+    movl $0x80000001, %eax
+    cpuid
+    testl $0x100, %ecx
+    jz 1f
+    movl $1, %eax
+    testq %rsi, %rsi
+    jz 2f
+    prefetchw (%rdi)
+    jmp 2f
+1:
+    xorl %eax, %eax
+2:
+    popq %rbx
+    ret
+end raw
+
+// Linux riscv_hwprobe over all online CPUs. Unknown keys and syscall
+// failures take the baseline path. Enable Zicbop only for the guarded hint.
+raw riscv64 __bad_fn_runtime.write
+    addi sp, sp, -32
+    sd a0, 16(sp)
+    sd a1, 24(sp)
+    li t0, 4
+    sd t0, 0(sp)
+    sd zero, 8(sp)
+    mv a0, sp
+    li a1, 1
+    li a2, 0
+    li a3, 0
+    li a4, 0
+    li a7, 258
+    ecall
+    bnez a0, 1f
+    ld t0, 0(sp)
+    li t1, 4
+    bne t0, t1, 1f
+    ld t0, 8(sp)
+    srli t0, t0, 60
+    andi t0, t0, 1
+    beqz t0, 1f
+    li a0, 1
+    ld t0, 24(sp)
+    beqz t0, 2f
+    ld t0, 16(sp)
+    .option push
+    .option arch, +zicbop
+    prefetch.w 0(t0)
+    .option pop
+    j 2f
+1:
+    li a0, 0
+2:
+    addi sp, sp, 32
+    ret
+end raw

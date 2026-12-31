@@ -4,8 +4,7 @@
 
 //! Script hints and their capability queries share the exact core recipe.
 //! Cross-compilation never consults the build host's CPU.
-use super::{BadOperand, Calls, Script, Span, instr, split_ws};
-use crate::backend::bad::registry::BadIsa;
+use super::{BadOperand, Script, Span, dispatch, functions::Functions, instr, split_ws};
 
 #[derive(serde::Serialize)]
 pub(crate) struct Decision {
@@ -31,35 +30,91 @@ pub(super) fn recognizes(word: &str) -> bool {
     let op = word.split('.').next().unwrap_or_default();
     matches!(
         op.to_ascii_lowercase().as_str(),
-        "prefetch" | "has" | "require"
+        "prefetch" | "has" | "require" | "dispatch"
     )
 }
 
-pub(super) fn lower(
-    script: &mut Script,
-    piece: &str,
-    span: Span,
-    target: (&BadIsa, &str),
-    calls: &mut Calls,
-) -> Result<(), String> {
+fn request(piece: &str) -> Result<(&'static str, &'static str, &str), String> {
     let (word, rest) = split_ws(piece);
-    let (request, op, arg) = match word.to_ascii_lowercase().as_str() {
-        "has" => {
+    let key = word.to_ascii_lowercase();
+    Ok(match key.as_str() {
+        "has" | "has.runtime" => {
             let (dst, query) = rest
                 .split_once(',')
                 .ok_or("use HAS destination, PREFETCH.L1")?;
-            ("query", operation(query.trim())?, dst.trim())
+            (
+                if key == "has" {
+                    "query"
+                } else {
+                    "runtime query"
+                },
+                operation(query.trim())?,
+                dst.trim(),
+            )
         }
-        "require" => {
+        "require" | "dispatch" => {
             let (kind, address) = split_ws(rest);
-            ("required", operation(kind)?, address)
+            (
+                if key == "require" {
+                    "required"
+                } else {
+                    "dispatch"
+                },
+                operation(kind)?,
+                address,
+            )
         }
         _ => ("optional", operation(word)?, rest),
+    })
+}
+
+pub(super) fn lower(
+    functions: &mut Functions<'_>,
+    script: &mut Script,
+    piece: &str,
+    span: Span,
+) -> Result<(), String> {
+    let (request, op, arg) = request(piece)?;
+    let family = functions.family;
+    let mut recipe = functions
+        .isa
+        .lookup(op, family)
+        .map(|row| row.reg_form.clone());
+    let runtime = matches!(request, "runtime query" | "dispatch");
+    if runtime && *script.numbered.get_or_insert(false) {
+        return Err("runtime dispatch requires symbolic names. Replace numbered registers".into());
+    }
+    let probe = dispatch::recipe(family, op).filter(|_| runtime && recipe.is_none());
+    let outcome = if let Some(probe) = probe {
+        let query = request == "runtime query";
+        dispatch::lower(functions, script, query, arg, span)?;
+        recipe = Some(probe.into());
+        if query { "runtime probe" } else { "guarded" }
+    } else {
+        baseline(script, (request, op, arg), span, family, recipe.is_some())?
     };
-    let (isa, family) = target;
-    let recipe = isa.lookup(op, family).map(|row| row.reg_form.clone());
-    let outcome = match (request, recipe.is_some()) {
-        ("query", available) => {
+    functions.calls.hints.insert(
+        span.start,
+        Decision {
+            line: span.line,
+            operation: op,
+            request,
+            recipe,
+            outcome,
+        },
+    );
+    Ok(())
+}
+
+fn baseline(
+    script: &mut Script,
+    (request, op, arg): (&str, &str, &str),
+    span: Span,
+    family: &str,
+    available: bool,
+) -> Result<&'static str, String> {
+    Ok(match (request, available) {
+        ("query" | "runtime query", available) => {
             script.write(
                 arg,
                 ("mov", 64),
@@ -90,16 +145,5 @@ pub(super) fn lower(
                 "omitted"
             }
         }
-    };
-    calls.hints.insert(
-        span.start,
-        Decision {
-            line: span.line,
-            operation: op,
-            request,
-            recipe,
-            outcome,
-        },
-    );
-    Ok(())
+    })
 }

@@ -47,8 +47,10 @@ adds byte snapshots, call-ledger dependencies and native addressing forms.
 add Linux process identity, scheduler yield, monotonic timestamps and an
 inline memory fence. [Cache contracts](plans/2026-12-31-071903-bad-cache-contracts.md)
 add compile-time prefetch queries, optional hints and mandatory recipes.
-Runtime extension detection, hardware counters, cache maintenance and
-device-specific access remain separate work.
+[Runtime write-prefetch dispatch](plans/2026-12-31-092245-bad-runtime-prefetch.md)
+adds opt-in x86_64 PREFETCHW and RV64 Zicbop probes. Broader extension
+dispatch, hardware counters, cache maintenance and device-specific access
+remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set
 of whole-program lowerings per target. Explicit CALL and INLINE remain fixed.

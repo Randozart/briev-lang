@@ -93,6 +93,13 @@ fn exercise(cpu: &str) {
     records(cpu);
     run(
         cpu,
+        include_str!("../examples/bad/runtime-prefetch.bad"),
+        b"",
+        b"",
+        42,
+    );
+    run(
+        cpu,
         include_str!("../examples/bad/cache-hints.bad"),
         b"",
         b"",
@@ -638,4 +645,131 @@ fn required_hints_and_invalid_omissions() {
             .contains("prefetcht0")
     );
     assert!(bad::generate(strict, "riscv64").is_err());
+}
+
+const RUNTIME: &str = r#"import std.hardware
+data {
+    align 64 slots.64[16]
+}
+defn probe(x) {
+    HAS.runtime supported, PREFETCH.write
+    DISPATCH PREFETCH.write [slots.addr + x * 8]
+    ADD x, supported
+    RET x
+}
+pin saved = R0
+MOV saved, 31
+MOV result, CALL probe(10)
+ADD result, saved
+endprogram result
+"#;
+
+#[test]
+fn explicit_runtime_decisions() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let asm = bad::generate(RUNTIME, cpu).unwrap();
+        let json = bad::call_selection::ledger(RUNTIME, cpu, "json").unwrap();
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let hints = report["hints"].as_object().unwrap();
+        assert_eq!(hints.len(), 2);
+        let baseline = cpu == "aarch64";
+        let expected = if baseline { "emitted" } else { "guarded" };
+        assert!(hints.values().any(|d| d["outcome"] == expected));
+        assert_eq!(
+            asm.matches("__bad_fn_runtime.write:").count(),
+            usize::from(!baseline)
+        );
+        let plain = bad::generate(HINTS, cpu).unwrap();
+        assert!(!plain.contains("__bad_fn_runtime.write"));
+    }
+    for op in [
+        "HAS.runtime R0, PREFETCH.write",
+        "DISPATCH PREFETCH.write [a.addr + 8]",
+        "DISPATCH PREFETCH.write [b.addr]",
+        "DISPATCH CACHE.flush [a.addr]",
+        "HAS.runtime x, PREFETCH.L4",
+    ] {
+        let src =
+            format!("import std.hardware\ndata {{\na.64\nconst b.64 = 0\n}}\n{op}\nendprogram 0");
+        assert!(bad::generate(&src, "x86_64").is_err(), "{op}");
+    }
+}
+
+#[test]
+#[ignore = "requires QEMU user-mode and Linux cross-binutils"]
+fn runtime_cpu_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    std::fs::write(path.join("main.bad"), RUNTIME).unwrap();
+    let build = |cpu: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .current_dir(path)
+            .args(["bad", "main.bad", "--target", cpu])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    build("x86_64");
+    model(path, "x86_64", "max,-3dnowprefetch", 41);
+    model(path, "x86_64", "max,+3dnowprefetch", 42);
+    build("aarch64");
+    model(path, "aarch64", "max", 42);
+    build("riscv64");
+    model(path, "riscv64", "max,zicbop=false", 41);
+    // QEMU may implement the instruction before reporting its Linux bit.
+    // Substitute only the helper syscall, leaving the guard and exit intact.
+    let asm = std::fs::read_to_string(path.join("main.s")).unwrap();
+    let (main, helper) = asm.split_once("__bad_fn_runtime.write:").unwrap();
+    for (response, want) in [
+        ("li t0, 1\nslli t0, t0, 60\nsd t0, 8(sp)\nli a0, 0", 42),
+        ("li t0, -1\nsd t0, 0(sp)\nsd t0, 8(sp)\nli a0, 0", 41),
+        ("li a0, -38", 41),
+    ] {
+        let edited = helper.replacen("ecall", response, 1);
+        assert_ne!(edited, helper);
+        std::fs::write(
+            path.join("probe.s"),
+            format!("{main}__bad_fn_runtime.write:{edited}"),
+        )
+        .unwrap();
+        assemble_probe(path);
+        model(path, "riscv64", "max,zicbop=true", want);
+    }
+}
+
+fn assemble_probe(path: &std::path::Path) {
+    assert!(
+        Command::new("riscv64-linux-gnu-as")
+            .current_dir(path)
+            .args(["probe.s", "-o", "probe.o"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("riscv64-linux-gnu-ld")
+            .current_dir(path)
+            .args(["--no-relax", "probe.o", "-o", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn model(path: &std::path::Path, cpu: &str, model: &str, want: i32) {
+    let out = Command::new("timeout")
+        .current_dir(path)
+        .args(["6", &format!("qemu-{cpu}"), "-cpu", model, "./main"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(want),
+        "{cpu} {model} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

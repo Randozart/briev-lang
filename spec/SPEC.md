@@ -6963,6 +6963,27 @@ lists the exact templates. A required hint guarantees instruction selection
 only. A CPU can ignore a hint. No hint reads a value into a register, writes
 the data, establishes ordering or guarantees cache state.
 
+**OPT-02 · explicit runtime prefetch dispatch.** With `std.hardware`,
+`HAS.runtime supported, PREFETCH.write` writes 1 if the implementation
+can issue the hint and 0 otherwise. `DISPATCH PREFETCH.write [base + 64]`
+issues the hint when available and otherwise continues without it. Both
+forms require symbolic registers and accept the same hints as HAS. Address
+checks apply even if the hint may be skipped. A query never issues a hint.
+
+| Selected implementation | Query and dispatch behavior |
+|---|---|
+| Baseline recipe available | Constant 1 and direct instruction, including AArch64 write intent. |
+| x86_64 write intent | Check maximum extended CPUID leaf, then leaf 0x80000001 ECX bit 8 before PREFETCHW. Requires user-mode CPUID access and consistent feature exposure across eligible CPUs. |
+| Linux RV64 write intent | Request Zicbop through riscv_hwprobe. An error, unknown key or absent bit disables the hint. |
+| No matching recipe or probe | Constant 0 and omission. RV64 Zicbop has no L1/L2 selector. |
+
+Each runtime probe uses a fresh ABI call. DISPATCH checks independently
+of earlier queries. Runtime support cannot satisfy a baseline REQUIRE.
+Plain HAS, optional hints and strict instructions retain their existing
+contracts. Code relying on a probe must run where the probe itself is
+permitted. A sandbox that traps CPUID or terminates a process issuing a
+restricted syscall can prevent fallback.
+
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are
 unique within a type. Type and object names share a namespace.

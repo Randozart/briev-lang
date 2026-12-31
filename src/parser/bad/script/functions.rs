@@ -21,8 +21,8 @@ pub(super) struct Functions<'a> {
     pub(super) imports: super::library::Imports,
     defs: BTreeMap<&'a str, Definition<'a>>,
     abi: &'a [String],
-    family: &'a str,
-    isa: &'a crate::backend::bad::registry::BadIsa,
+    pub(super) family: &'a str,
+    pub(super) isa: &'a crate::backend::bad::registry::BadIsa,
     regs: &'a super::BadRegisters,
     pub(super) calls: super::Calls,
     called: BTreeSet<String>,
@@ -246,13 +246,7 @@ impl<'a> Functions<'a> {
             if !self.imports.hardware() {
                 return Err("cache hints require import std.hardware before data".into());
             }
-            return super::hints::lower(
-                script,
-                piece,
-                span,
-                (self.isa, self.family),
-                &mut self.calls,
-            );
+            return super::hints::lower(self, script, piece, span);
         }
         if piece == "fence()" && self.imports.hardware() {
             script.body.push(instr("fence", vec![], span));
@@ -400,7 +394,7 @@ impl<'a> Functions<'a> {
         Ok(value)
     }
 
-    fn call(
+    pub(super) fn call(
         &mut self,
         script: &mut Script,
         name: &str,
@@ -443,6 +437,10 @@ impl<'a> Functions<'a> {
         let mut emitted = BTreeSet::new();
         while let Some(name) = self.called.pop_first() {
             if !emitted.insert(name.clone()) {
+                continue;
+            }
+            if name == super::dispatch::HELPER {
+                program.items.push(super::dispatch::helper(self.family)?);
                 continue;
             }
             if self.imports.owner(&name).is_some() {

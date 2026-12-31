@@ -505,3 +505,28 @@ decision with `brievc bad --portability --calls examples/bad/cache-hints.bad --t
 Now put `REQUIRE` before the prefetch instruction. RV64 rejects the program
 at compile time. On x86_64 the compiler emits PREFETCHT1. Whether a future
 load actually runs faster needs measurement on the intended machine.
+
+### Let the running machine decide
+
+```bad
+import std.hardware
+data {
+    align 64 slots.64[16]
+}
+HAS.runtime supported, PREFETCH.write
+DISPATCH PREFETCH.write [slots.addr + 64]
+STORE slots[8], 42
+LOAD result, slots[8]
+endprogram result
+```
+
+Which instruction changes the answer? Only STORE changes the data.
+DISPATCH may skip the hint entirely. On AArch64 the compiler already
+knows the instruction is available. On x86_64 it checks CPUID. On RV64
+it asks Linux whether Zicbop is available.
+
+Try returning `supported` instead. Compare that answer with plain HAS
+on the same machine. The baseline can say zero even when the running
+CPU supports the extension. Remove the query if you only need the hint.
+DISPATCH makes its own decision, and probing twice can cost more than
+the memory access. See [runtime-prefetch.bad](../examples/bad/runtime-prefetch.bad).

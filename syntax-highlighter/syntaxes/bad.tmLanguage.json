@@ -75,7 +75,7 @@
         },
         {
           "name": "keyword.control.hint.bad",
-          "match": "\\b(?:[Hh][Aa][Ss]|[Rr][Ee][Qq][Uu][Ii][Rr][Ee]|[Pp][Rr][Ee][Ff][Ee][Tt][Cc][Hh](?:\\.?(?:[Ll][12]|[Ww][Rr][Ii][Tt][Ee]))?)\\b"
+          "match": "\\b(?:[Hh][Aa][Ss](?:\\.[Rr][Uu][Nn][Tt][Ii][Mm][Ee])?|[Dd][Ii][Ss][Pp][Aa][Tt][Cc][Hh]|[Rr][Ee][Qq][Uu][Ii][Rr][Ee]|[Pp][Rr][Ee][Ff][Ee][Tt][Cc][Hh](?:\\.?(?:[Ll][12]|[Ww][Rr][Ii][Tt][Ee]))?)\\b"
         },
         {
           "name": "support.function.system.bad",

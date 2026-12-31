@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Hint when possible. The store is required on every CPU.
+import std.hardware
+data {
+    align 64 slots.64[16]
+}
+pin total = R0
+MOV total, 19
+MOV index, 8
+DISPATCH PREFETCH.write [slots.addr + index * 8]
+STORE slots[index], 23
+LOAD next, slots[index]
+ADD total, next
+endprogram total
