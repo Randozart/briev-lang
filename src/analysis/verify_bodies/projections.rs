@@ -6,30 +6,59 @@
 //! this bridge when the verifier accepts typed HIR projection terms.
 use super::BodyTypeModel;
 use crate::analysis::coll_storage::{CollStorage, TypeShapes, coll_storage_mode};
-use crate::ast::{Definition, Expr, Statement, TopLevel, Type, visit_mut};
-use crate::hir::{program::HirProgram, type_shapes::HirShapes};
+use crate::ast::{Expr, Statement, TopLevel, Type, visit_mut};
+use crate::hir::{
+    expr::{HirExpr, HirExprKind as E, HirLiteral},
+    fact_layer::{BodyTargets, CallTarget, body_bindings, body_parameter},
+    ids::{DefId, ItemId},
+    ownership::HirValueKey,
+    program::{HirCallable, HirOutput, HirProgram, HirTypeDefKind},
+    stmt::{HirStmt, HirStmtKind as S},
+    type_shapes::HirShapes,
+};
 use briev_verify::domain::ScalarModel;
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Projections<'a> {
-    fields: HashMap<&'a str, (&'a str, &'a Type)>,
+    declarations: Vec<Option<&'a HirCallable>>,
+    targets: BodyTargets,
+    fields: HashMap<&'a str, (ItemId, &'a str, &'a Type)>,
     collections: HashSet<&'a str>,
-    getters: HashMap<&'a str, &'a Type>,
+    getters: HashMap<DefId, ItemId>,
 }
 
 impl<'a> Projections<'a> {
     pub(super) fn new(
         items: &'a [TopLevel],
         program: &'a HirProgram,
+        origins: &[std::ops::Range<usize>],
         model: &BodyTypeModel<'_>,
     ) -> Self {
         let shapes = HirShapes::from_program(program);
         let mut result = Self {
+            targets: BodyTargets::new(program),
+            declarations: origins
+                .iter()
+                .map(|range| match program.callables.get(range.clone()) {
+                    Some([c])
+                        if c.owner.is_none() && c.kind == crate::hir::HirCallableKind::Defn =>
+                    {
+                        Some(c)
+                    }
+                    _ => None,
+                })
+                .collect(),
             fields: HashMap::new(),
             collections: HashSet::new(),
             getters: HashMap::new(),
         };
+        let mut seen = HashSet::new();
         for def in &program.type_defs {
+            if !seen.insert(def.name.as_str()) {
+                result.fields.remove(def.name.as_str());
+                result.collections.remove(def.name.as_str());
+                continue;
+            }
             let Some(TopLevel::TypeDef(source)) = items.get(def.declaration_order) else {
                 continue;
             };
@@ -45,82 +74,99 @@ impl<'a> Projections<'a> {
                 result.collections.insert(&def.name);
                 continue;
             }
-            if let Some(field) = scalar_field(source, model) {
-                result.fields.insert(&def.name, field);
+            if let Some((name, ty)) = scalar_field(def, source, model) {
+                result.fields.insert(&def.name, (def.item, name, ty));
             }
         }
         result.index_getters(items);
         result
     }
 
-    fn index_getters(&mut self, items: &'a [TopLevel]) {
-        let mut names = HashSet::new();
-        let mut duplicates = HashSet::new();
-        for item in items {
-            let TopLevel::Definition(d) = item else {
+    fn index_getters(&mut self, items: &[TopLevel]) {
+        for (index, item) in items.iter().enumerate() {
+            let TopLevel::Definition(_) = item else {
                 continue;
             };
-            if !names.insert(&d.name) {
-                duplicates.insert(&d.name);
+            let Some(c) = self.declarations[index] else {
+                continue;
+            };
+            let Some((owner, _, scalar)) = self.field(c) else {
+                continue;
+            };
+            let Some(value) = returned(c) else { continue };
+            // 2026-12-31: replacing a call with its value erases the call
+            // obligation. Only inline a getter whose entry is unconditional
+            // until the proof engine can replay the precondition separately.
+            let Some(contract) = &c.contract else {
+                continue;
+            };
+            if matches!(contract.pre.kind, E::Literal(HirLiteral::Bool(true)))
+                && contract.watchdog.is_none()
+                && matches!(&c.outputs,Some(HirOutput::Single(ty)) if ty==scalar)
+                && self.direct_field(c, value)
+            {
+                self.getters.insert(c.id, owner);
             }
-            if let Some(ty) = self.getter(d) {
-                self.getters.insert(&d.name, ty);
-            }
-        }
-        for name in duplicates {
-            self.getters.remove(name.as_str());
         }
     }
 
-    fn getter(&self, d: &'a Definition) -> Option<&'a Type> {
-        let [(param, ty @ Type::Custom(key))] = d.parameters.as_slice() else {
+    fn field(&self, c: &HirCallable) -> Option<(ItemId, &'a str, &'a Type)> {
+        let [param] = c.params.as_slice() else {
             return None;
         };
-        let [
-            Statement::Term(Some(Expr::Field(base, field)))
-            | Statement::Tail(Expr::Field(base, field)),
-        ] = d.body.as_slice()
-        else {
+        let Type::Custom(key) = &param.ty else {
             return None;
         };
-        let (expected, field_ty) = self.fields.get(key.as_str())?;
-        if !matches!(&d.output_type,Some(crate::ast::OutputType::Single(out)) if out==*field_ty)
-            || !d.type_params.is_empty()
-            || d.variadic_param.is_some()
-        {
+        if c.variadic || !c.type_params.is_empty() {
             return None;
         }
-        (field == expected && ident(base, param)).then_some(ty)
+        self.fields.get(key.as_str()).copied()
     }
 
-    pub(super) fn project(&self, item: &TopLevel) -> Option<TopLevel> {
+    fn direct_field(&self, c: &HirCallable, value: &HirExpr) -> bool {
+        let Some((_, field, ty)) = self.field(c) else {
+            return false;
+        };
+        let E::Field { receiver, name } = &value.kind else {
+            return false;
+        };
+        name == field
+            && value.ty.as_ref() == Some(ty)
+            && receiver.ty.as_ref() == Some(&c.params[0].ty)
+            && body_bindings(c).uses.get(&receiver.id) == Some(&body_parameter(c, 0))
+    }
+
+    fn forwards(&self, c: &HirCallable, value: &HirExpr, owner: ItemId) -> bool {
+        let E::Call { args, .. } = &value.kind else {
+            return false;
+        };
+        let [arg] = args.as_slice() else { return false };
+        let (bindings, calls) = self.targets.resolve(c);
+        let Some(CallTarget::Callable(id)) = calls.get(&value.id) else {
+            return false;
+        };
+        self.getters.get(id) == Some(&owner)
+            && arg.ty.as_ref() == Some(&c.params[0].ty)
+            && bindings.uses.get(&arg.id) == Some(&body_parameter(c, 0))
+    }
+
+    pub(super) fn project(&self, index: usize, item: &TopLevel) -> Option<TopLevel> {
         let TopLevel::Definition(d) = item else {
             return None;
         };
+        let c = self.declarations.get(index).copied().flatten()?;
         if !d.type_params.is_empty() || d.variadic_param.is_some() || !d.contract.explicit {
             return None;
         }
-        if let Some(count) = self.literal_count(d) {
+        if let Some(count) = self.literal_count(c) {
             let mut projected = d.clone();
             projected.body = vec![Statement::Term(Some(Expr::Decimal(count)))];
             return Some(TopLevel::Definition(projected));
         }
-        let [(param, ty @ Type::Custom(key))] = d.parameters.as_slice() else {
-            return None;
-        };
-        let (field, scalar) = self.fields.get(key.as_str())?;
-        let [Statement::Term(Some(value)) | Statement::Tail(value)] = d.body.as_slice() else {
-            return None;
-        };
-        let valid = match value {
-            Expr::Field(base, f) => f == field && ident(base, param),
-            Expr::Call(name, args, _) => {
-                self.getters.get(name.as_str()) == Some(&ty)
-                    && matches!(args.as_slice(),[arg] if ident(arg,param))
-            }
-            _ => false,
-        };
-        if !valid {
+        let (owner, field, scalar) = self.field(c)?;
+        let param = &c.params[0].name;
+        let value = returned(c)?;
+        if !self.direct_field(c, value) && !self.forwards(c, value, owner) {
             return None;
         }
         let mut projected = d.clone();
@@ -136,42 +182,74 @@ impl<'a> Projections<'a> {
         if !safe {
             return None;
         }
-        projected.parameters = vec![(atom.clone(), (*scalar).clone())];
+        projected.parameters = vec![(atom.clone(), scalar.clone())];
         projected.body = vec![Statement::Term(Some(Expr::Identifier(atom)))];
         Some(TopLevel::Definition(projected))
     }
 
-    fn literal_count(&self, d: &Definition) -> Option<i64> {
-        let [
-            Statement::Let {
-                name,
-                names,
-                ty: Some(Type::Applied(base, args)),
-                expr: Some(Expr::List(elements)),
-                modifiers,
-            },
-            Statement::Term(Some(value)) | Statement::Tail(value),
-        ] = d.body.as_slice()
+    fn literal_count(&self, c: &HirCallable) -> Option<i64> {
+        let [binding, ret] = c.body.statements.as_slice() else {
+            return None;
+        };
+        let S::Let {
+            name,
+            names,
+            ty: Some(ty @ Type::Applied(base, args)),
+            expr: Some(expr),
+            modifiers,
+        } = &binding.kind
         else {
+            return None;
+        };
+        let E::List(elements) = &expr.kind else {
             return None;
         };
         if !self.collections.contains(base.as_str())
             || !modifiers.is_empty()
             || names.len() > 1
             || args.len() != 1
-            || d.parameters.iter().any(|(n, _)| n == name)
-            || !elements.iter().all(|e| matches!(e, Expr::Decimal(_)))
+            || c.params.iter().any(|p| &p.name == name)
+            || !elements
+                .iter()
+                .all(|e| matches!(e.kind, E::Literal(HirLiteral::Int(_))))
         {
             return None;
         }
-        match value {
-            Expr::MethodCall(recv, op, args, _)
-                if op == "Count#" && args.is_empty() && ident(recv, name) =>
-            {
-                i64::try_from(elements.len()).ok()
-            }
-            _ => None,
-        }
+        returns_count(c, binding, ret, ty).then_some(())?;
+        i64::try_from(elements.len()).ok()
+    }
+}
+
+fn returns_count(c: &HirCallable, binding: &HirStmt, ret: &HirStmt, ty: &Type) -> bool {
+    let (S::Term(Some(value)) | S::Tail(value)) = &ret.kind else {
+        return false;
+    };
+    let E::MethodCall {
+        receiver,
+        name: op,
+        args,
+        ..
+    } = &value.kind
+    else {
+        return false;
+    };
+    let key = HirValueKey::Let {
+        statement: binding.id,
+        binding: 0,
+    };
+    op == "Count#"
+        && args.is_empty()
+        && receiver.ty.as_ref() == Some(ty)
+        && body_bindings(c).uses.get(&receiver.id) == Some(&key)
+}
+
+fn returned(c: &HirCallable) -> Option<&HirExpr> {
+    let [ret] = c.body.statements.as_slice() else {
+        return None;
+    };
+    match &ret.kind {
+        S::Term(Some(v)) | S::Tail(v) => Some(v),
+        _ => None,
     }
 }
 
@@ -199,6 +277,7 @@ fn plain(
 }
 
 fn scalar_field<'a>(
+    def: &'a crate::hir::program::HirTypeDef,
     source: &'a crate::ast::TypeDef,
     model: &BodyTypeModel<'_>,
 ) -> Option<(&'a str, &'a Type)> {
@@ -208,7 +287,15 @@ fn scalar_field<'a>(
     let [field] = source.body.slots.as_slice() else {
         return None;
     };
-    (field.bit_range.is_none()
+    let (HirTypeDefKind::Object { fields } | HirTypeDefKind::Struct { fields }) = &def.kind else {
+        return None;
+    };
+    let [checked] = fields.as_slice() else {
+        return None;
+    };
+    (checked.name == field.name
+        && checked.ty == field.ty
+        && field.bit_range.is_none()
         && model.resolve(&field.ty) == (ScalarModel::SignedWord { bits: 64 }))
-    .then_some((field.name.as_str(), &field.ty))
+    .then_some((checked.name.as_str(), &checked.ty))
 }

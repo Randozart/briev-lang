@@ -629,8 +629,21 @@ pub fn verify_with_evidence(
     items: &[TopLevel],
     resolve: &crate::domain::TypeResolver<'_>,
     checked: &dyn Fn(usize) -> (bool, Option<crate::domain::ScalarModel>),
-    mut evidence: Option<&mut evidence::Evidence>,
+    evidence: Option<&mut evidence::Evidence>,
     project: &dyn Fn(&TopLevel) -> Option<TopLevel>,
+) -> BodyReport {
+    verify_with_indexed_evidence(items, resolve, checked, evidence, &|_, item| project(item))
+}
+
+/// 2026-12-31: literal normalization can clone declarations. Carry the
+/// original index through normalization so HIR consumers can bind each
+/// projection to its own declaration even for overloaded names.
+pub fn verify_with_indexed_evidence(
+    items: &[TopLevel],
+    resolve: &crate::domain::TypeResolver<'_>,
+    checked: &dyn Fn(usize) -> (bool, Option<crate::domain::ScalarModel>),
+    mut evidence: Option<&mut evidence::Evidence>,
+    project: &dyn Fn(usize, &TopLevel) -> Option<TopLevel>,
 ) -> BodyReport {
     let mut report = BodyReport::default();
     let globals = crate::domain::global_names(items);
@@ -643,7 +656,7 @@ pub fn verify_with_evidence(
     // a verdict never depends on item order.
     let contracts = build_call_contracts(items());
     for (item_index, item) in items().enumerate() {
-        let projected = project(item);
+        let projected = project(item_index, item);
         let item = projected.as_ref().unwrap_or(item);
         let Some((name, contract, body)) = proof_target(item) else {
             continue;

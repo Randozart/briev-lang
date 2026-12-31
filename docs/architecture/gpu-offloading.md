@@ -443,3 +443,13 @@ block. The caller must establish valid descriptor counts and ranges,
 nonoverlapping copy regions and synchronized device access. Probe callbacks
 must accept independent byte copies of the context and must never retain
 temporary pointers. See the [runtime contracts](../../src/accel_rt.rs).
+
+### Native dispatch linking · 31 December 2026
+
+The LLVM emitter reports whether it emitted kernel descriptors. Even
+an empty device image can require host dispatch to choose CPU fallback.
+When linking such a host, resolve the accelerator and GPU archives from
+the installed runtime or checkout, just as for accelerated imports.
+A missing archive is a build error before the linker runs. IR-only and
+no-link builds need no archives. Ordinary hosts retain optional archive
+linkage for foreign calls. See the [package control](../../tests/abv_runner_parity.rs).

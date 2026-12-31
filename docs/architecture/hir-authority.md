@@ -647,3 +647,16 @@ structural verification and typed verification on both routes. The optional
 can supply expression types for unchanged callables within that constructor.
 The default CLI still annotates every callable. Cast resolution, ownership
 analysis and proof checking receive no authority from a session hit.
+
+### Body proof projections · 31 December 2026
+
+Normalization preserves item order. The verifier carries the original
+index into the projection callback and selects the corresponding checked
+callable range. A parameter or local read must resolve to the declaration
+at that occurrence. The field type and owner must agree with the source
+slot. A forwarded read needs a unique direct DefId for the same owner
+within this program. Scratch call and binding maps expire with the body.
+A nontrivial getter precondition or watchdog blocks substitution until
+its obligation can be replayed. The scalar contract rewrite still uses
+the AST. It never replaces a published signature or call summary.
+See the [admission matrix](verifier-arithmetic.md#body-proof-evidence-and-checked-projections).

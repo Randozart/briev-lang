@@ -308,12 +308,13 @@ mod tests {
         let mut items = crate::parser::Parser::new(tokens, source)
             .parse_program()
             .unwrap();
+        items.resize(4, items[0].clone());
         assert!(require_local(&mut items[0]));
         let inherited = Inheritance {
             strict: [1].into(),
             edges: [(1, [2, 3].into()), (2, [3].into()), (3, [1].into())].into(),
         };
-        inherited.apply(&mut items, &[Some(3)]);
+        inherited.apply(&mut items, &[Some(2), Some(3), Some(4), None]);
         let count = |item: &mut TopLevel| {
             crate::parser::policies::modifiers(item)
                 .unwrap()
@@ -321,8 +322,11 @@ mod tests {
                 .filter(|m| m.name == crate::parser::policies::CONTRACT_REQUIREMENT)
                 .count()
         };
-        assert_eq!(count(&mut items[0]), 1);
+        assert_eq!(
+            items.iter_mut().map(count).collect::<Vec<_>>(),
+            [1, 1, 0, 0]
+        );
         finish_checks(&mut items);
-        assert_eq!(count(&mut items[0]), 0);
+        assert_eq!(items.iter_mut().map(count).collect::<Vec<_>>(), [0; 4]);
     }
 }

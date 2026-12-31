@@ -1933,3 +1933,75 @@ fn tensor_product_rejects_bad_dimensions_aliases_and_partial_dispatch() {
         import_rejected(dir, "check", "bad.abv", diagnostic);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_dispatch_requires_runtime_at_link_time_only() {
+    use std::os::unix::fs::symlink;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for resource in ["config", "plugins", "glue", "std", "spec"] {
+        if root.join(resource).exists() {
+            symlink(root.join(resource), home.join(resource)).unwrap();
+        }
+    }
+    std::fs::create_dir_all(home.join("lib/runtime")).unwrap();
+    for entry in std::fs::read_dir(root.join("lib")).unwrap().flatten() {
+        if entry.file_name() != "runtime" {
+            symlink(entry.path(), home.join("lib").join(entry.file_name())).unwrap();
+        }
+    }
+    for entry in std::fs::read_dir(root.join("lib/runtime"))
+        .unwrap()
+        .flatten()
+    {
+        if entry.path().extension().is_none_or(|ext| ext != "a") {
+            symlink(
+                entry.path(),
+                home.join("lib/runtime").join(entry.file_name()),
+            )
+            .unwrap();
+        }
+    }
+    let file = root.join("benchmarks/nbody_newton_accel.bv");
+    let build = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .arg("build")
+            .arg(&file)
+            .arg("--out")
+            .arg(home)
+            .args(["--optimize-budget", "2048"])
+            .args(flags)
+            .env("BRIEV_HOME", home)
+            .current_dir(home)
+            .output()
+            .unwrap()
+    };
+    let ir = build(&["--llvm"]);
+    assert!(
+        ir.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ir.stderr)
+    );
+    let missing = build(&[]);
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        !missing.status.success() && error.contains("missing GPU runtime"),
+        "{error}"
+    );
+    for name in ["libbriev_accel_rt.a", "libbriev_gpu_rt.a"] {
+        symlink(
+            root.join("target/compiler-in-briv").join(name),
+            home.join("lib/runtime").join(name),
+        )
+        .unwrap();
+    }
+    let linked = build(&[]);
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    assert!(home.join("nbody_newton_accel").is_file());
+}

@@ -9877,6 +9877,12 @@ impl LlvmBackend {
         &self.report_lines
     }
 
+    /// 2026-12-31: native dispatch needs the runtime even when every
+    /// descriptor falls back to CPU. Read after generating this module.
+    pub fn needs_accel_runtime(&self) -> bool {
+        self.has_accel_kernels
+    }
+
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }

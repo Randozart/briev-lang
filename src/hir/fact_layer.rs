@@ -3373,16 +3373,59 @@ impl BodyBindings {
     }
 }
 
+/// 2026-12-31: reuse the fact layer's direct-call resolution for a
+/// selected checked body without constructing whole-program effects.
+/// DefIds are meaningful only in the program that supplied this index.
+pub(crate) struct BodyTargets {
+    globals: BTreeMap<String, NodeId>,
+    names: BTreeMap<String, Vec<DefId>>,
+    opaque: BTreeSet<String>,
+}
+
+impl BodyTargets {
+    pub(crate) fn new(program: &HirProgram) -> Self {
+        let mut opaque = opaque_call_names(program);
+        opaque.extend(program.constants.iter().cloned());
+        Self {
+            globals: global_nodes(program),
+            names: top_callables_by_name(program),
+            opaque,
+        }
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        callable: &HirCallable,
+    ) -> (BodyBindings, BTreeMap<NodeId, CallTarget>) {
+        project_bindings(callable, &self.globals, &self.names, &self.opaque)
+    }
+}
+
 /// 2026-12-29: resolve uses on the exact pre-guard body checked for
 /// escapes. Keep only the declaration projection of the analysis. No
 /// scratch generation, effect or proof may survive into final lowering.
 /// Use the same parameter identities and scope traversal as the fact layer.
 pub(crate) fn body_bindings(callable: &HirCallable) -> BodyBindings {
+    project_bindings(
+        callable,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+    )
+    .0
+}
+
+fn project_bindings(
+    callable: &HirCallable,
+    globals: &BTreeMap<String, NodeId>,
+    callables_by_name: &BTreeMap<String, Vec<DefId>>,
+    opaque_call_names: &BTreeSet<String>,
+) -> (BodyBindings, BTreeMap<NodeId, CallTarget>) {
     let semantics = EffectSemantics {
-        globals: &BTreeMap::new(),
-        callables_by_name: &BTreeMap::new(),
+        globals,
+        callables_by_name,
         atomic_fields: &BTreeSet::new(),
-        opaque_call_names: &BTreeSet::new(),
+        opaque_call_names,
         user_tier2_types: &BTreeSet::new(),
         universe: None,
     };
@@ -3411,7 +3454,7 @@ pub(crate) fn body_bindings(callable: &HirCallable) -> BodyBindings {
         .into_iter()
         .map(|(node, version)| (node, version.value))
         .collect();
-    bindings
+    (bindings, scratch.calls)
 }
 
 pub(crate) fn body_parameter(callable: &HirCallable, index: usize) -> HirValueKey {

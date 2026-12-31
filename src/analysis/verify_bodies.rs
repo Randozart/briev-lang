@@ -197,8 +197,8 @@ pub fn verify_checked_with_evidence(
     let (program, origins) = crate::hir::lower::lower_checked_with_origins(items, universe)?;
     verify_checked_parameters(items, &program, &origins)?;
     let model = BodyTypeModel::new(items, universe, int_bits);
-    let projections = projections::Projections::new(items, &program, &model);
-    Ok(verify_with_evidence(
+    let projections = projections::Projections::new(items, &program, &origins, &model);
+    Ok(verify_with_indexed_evidence(
         items,
         &|ty| model.resolve(ty),
         &|index| {
@@ -208,7 +208,7 @@ pub fn verify_checked_with_evidence(
             )
         },
         evidence,
-        &|item| projections.project(item),
+        &|index, item| projections.project(index, item),
     ))
 }
 
@@ -514,6 +514,31 @@ mod tests {
             "veto must suppress target proof: {:?}",
             report.proven
         );
+    }
+
+    #[test]
+    fn projection_requires_a_unique_checked_target() {
+        let items = parse_raw_items(
+            "obj Sample { value: Int; };
+             defn get(a: Sample) [true][term == a.value] -> Int { term a.value; };
+             defn forward(a: Sample) [true][term == a.value] -> Int { term get(a); };",
+        );
+        let universe = TypeUniverse::new();
+        let model = BodyTypeModel::new(&items, &universe, 64);
+        let (mut program, origins) =
+            crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
+        let admitted = |program: &crate::hir::program::HirProgram| {
+            projections::Projections::new(&items, program, &origins, &model)
+                .project(2, &items[2])
+                .is_some()
+        };
+        assert!(admitted(&program));
+        // A second declaration with the same spelling invalidates the
+        // witness, even though the original getter and caller are unchanged.
+        let mut other = program.callables[0].clone();
+        other.id = crate::hir::ids::DefId(42);
+        program.callables.push(other);
+        assert!(!admitted(&program));
     }
 
     #[test]

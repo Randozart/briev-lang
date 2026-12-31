@@ -862,7 +862,7 @@ fn compile_program(
         >,
     > = None;
 
-    let (codegen_output, ext) = codegen(
+    let (codegen_output, ext, needs_accel_runtime) = codegen(
         &items,
         &mut universe,
         checked_hir,
@@ -1051,18 +1051,18 @@ fn compile_program(
             // no accel kernels.
             all_objects.sort();
             all_objects.dedup();
-            collect_accel_link_inputs(
-                Path::new(&out_path),
-                &resolver,
-                opts.no_link,
-                &mut all_objects,
-                &mut protocol_libs,
-            )?;
             // 2026-09-22 (universal-bootstrapper plan): --no-link with
             // --raw-bin skips the link entirely — the flat image is
             // objcopy'd from the bootstrap bad .o directly (an MBR-style
             // .code16/.org 510 body cannot link in a 64-bit ELF).
             if !opts.no_link {
+                collect_accel_link_inputs(
+                    Path::new(&out_path),
+                    &resolver,
+                    needs_accel_runtime,
+                    &mut all_objects,
+                    &mut protocol_libs,
+                )?;
                 let mut deps = crate::test_cache::Inputs::requested(opts, &resolver, native_inputs);
                 compile_ll_to_binary(
                     &out_path,
@@ -2405,7 +2405,7 @@ fn codegen(
     // instance `let`'s initializer — the `let` is removed from `items` before
     // liveness indexes it, so its callees must be re-rooted here.
     init_roots: &std::collections::HashSet<String>,
-) -> Result<(String, &'static str), String> {
+) -> Result<(String, &'static str, bool), String> {
     let timed =
         std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
     let mark = || timed.then(std::time::Instant::now);
@@ -2704,6 +2704,7 @@ fn codegen(
 
     let backend_start = mark();
     let output;
+    let mut needs_accel_runtime = false;
     let ext: &str = match opts.backend {
         BackendKind::Llvm => {
             let mut b = LlvmBackend::new()
@@ -2756,6 +2757,7 @@ fn codegen(
                 graph.register_inverse_pairs_from(items);
             }
             output = b.generate(items, None);
+            needs_accel_runtime = b.needs_accel_runtime();
             // 2026-08-01: surface the backend's warnings (redundant-keep hints,
             // GPU-info, target-triple notes) — they were test-only.
             for w in b.warnings() {
@@ -2855,6 +2857,7 @@ fn codegen(
                 }
             }
             output = b.generate(items, None);
+            needs_accel_runtime = b.needs_accel_runtime();
             // 2026-08-01: surface the backend's warnings (redundant-keep hints,
             // GPU-info, target-triple notes) — they were test-only.
             for w in b.warnings() {
@@ -3063,6 +3066,7 @@ fn codegen(
                 graph.register_inverse_pairs_from(items);
             }
             output = b.generate(items, None);
+            needs_accel_runtime = b.needs_accel_runtime();
             // 2026-08-01: surface the backend's warnings (redundant-keep hints,
             // GPU-info, target-triple notes) — they were test-only.
             for w in b.warnings() {
@@ -3138,7 +3142,7 @@ fn codegen(
             )?;
             if let Some(target) = abv.capture {
                 *target = Some(runner);
-                return Ok((String::new(), ".spv"));
+                return Ok((String::new(), ".spv", false));
             }
             let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
             let out_path = Path::new(&out).with_extension("spv");
@@ -3173,7 +3177,7 @@ fn codegen(
             println!("wrote {}", runner_path.display());
             if opts.run {
                 run_accel_runner(&runner_path)?;
-                return Ok((String::new(), ".spv"));
+                return Ok((String::new(), ".spv", false));
             }
             output = String::new();
             ".spv"
@@ -3221,7 +3225,7 @@ fn codegen(
         backend_start,
         mark(),
     ]);
-    Ok((output, ext))
+    Ok((output, ext, needs_accel_runtime))
 }
 
 /// IR-stage snapshot: the REAL backend IR text, written as `.ir`.
@@ -3459,13 +3463,10 @@ fn accel_archive_paths() -> Result<[PathBuf; 2], String> {
 fn collect_accel_link_inputs(
     out: &Path,
     resolver: &briev_compiler::import_resolver::ImportResolver,
-    no_link: bool,
+    needs_accel_runtime: bool,
     objects: &mut Vec<PathBuf>,
     protocol_libs: &mut Vec<String>,
 ) -> Result<(), String> {
-    if no_link {
-        return Ok(());
-    }
     if let Some((_, runner)) = &resolver.accelerated_module {
         // The generated object must precede the runtime archives it references.
         objects.push(compile_abv_object(out, runner)?);
@@ -3473,14 +3474,16 @@ fn collect_accel_link_inputs(
         protocol_libs.push("pthread".into());
         return Ok(());
     }
-    let checkout = briev_compiler::resource_root().join("target/compiler-in-briv");
-    let archives = ["libbriev_accel_rt.a", "libbriev_gpu_rt.a"].map(|name| checkout.join(name));
-    if archives.iter().all(|path| path.is_file()) {
-        objects.extend(archives);
-        objects.sort();
-        objects.dedup();
-    } else {
-        eprintln!("[briev] accel runtime archives not built — CPU lane only");
+    // 2026-12-31: use the same installed/checkout search as ABV imports.
+    // Preserve optional archive linkage for foreign users on plain hosts.
+    match accel_archive_paths() {
+        Ok(archives) => {
+            objects.extend(archives);
+            objects.sort();
+            objects.dedup();
+        }
+        Err(error) if needs_accel_runtime => return Err(error),
+        Err(_) => {}
     }
     Ok(())
 }

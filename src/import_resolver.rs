@@ -762,7 +762,8 @@ impl ImportResolver {
         }
         let (mut items, origins, _aliases) = resolved?;
         // #288: carry provenance past later passes that reorder declarations.
-        debug_assert_eq!(items.len(), origins.len());
+        // Silent zip truncation would also drop inherited policy checks.
+        assert_origins_aligned(items.len(), origins.len(), "applying module provenance")?;
         for (item, origin) in items.iter_mut().zip(&origins) {
             if let (TopLevel::RenderBlock(render), Some(origin)) = (item, origin) {
                 render.source_path = Some(self.modules[*origin as usize].source_path.clone());
@@ -3470,6 +3471,16 @@ mod tests {
         let tokens = crate::lexer::tokenize(src).expect("test root lexes");
         let mut p = crate::parser::Parser::new(tokens, src);
         p.parse_program().expect("test root parses")
+    }
+
+    #[test]
+    fn module_provenance_requires_one_origin_per_item() {
+        assert!(assert_origins_aligned(2, 2, "applying module provenance").is_ok());
+        for lengths in [(1, 2), (2, 1)] {
+            let error = assert_origins_aligned(lengths.0, lengths.1, "applying module provenance")
+                .unwrap_err();
+            assert!(error.contains("applying module provenance"));
+        }
     }
 
     #[test]

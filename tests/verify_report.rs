@@ -449,3 +449,17 @@ fn private_proof_identities_survive_root_relocation() {
     };
     assert_eq!(ids(), ids());
 }
+
+#[test]
+fn forwarding_cannot_erase_a_getter_precondition() {
+    let (code, json) = run("obj Sample { value: Int; };
+         defn get(a: Sample) [a.value > 0][term == a.value] -> Int { term a.value; };
+         defn forward(a: Sample) [true][term == a.value] -> Int { term get(a); };");
+    assert_eq!(code, 0);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(declaration(&report, "get")["proof"], "independent");
+    let caller = declaration(&report, "forward");
+    assert_eq!(caller["complete"], false);
+    assert_eq!(caller["proof"], "unknown");
+    assert_eq!(caller["obligations"][0]["verdict"], "skipped");
+}

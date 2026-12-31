@@ -289,6 +289,26 @@ mod tests {
     }
 
     #[test]
+    fn escape_contents_observes_late_aliases_after_convergence() {
+        use Constraint::*;
+        let mut graph = Graph::default();
+        let container = graph.root();
+        let alias = graph.node();
+        let raw = graph.root();
+        let field = graph.root();
+        let unrelated = graph.root();
+        graph.constraints.extend([
+            EscapeContents(alias),
+            Store(alias, raw),
+            FieldStore(alias, "f".into(), field),
+            Store(unrelated, unrelated),
+            Copy(container, alias),
+        ]);
+        graph.solve();
+        assert_eq!(graph.escaped, [raw, field].into());
+    }
+
+    #[test]
     fn dirty_constraints_match_sweeps_on_cyclic_aliases_and_constants() {
         let mut seed = 41_u64;
         let mut draw = |limit: usize| {

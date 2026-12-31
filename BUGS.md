@@ -1,3 +1,12 @@
+## 2026-12-31 — Guarded getter proof and native dispatch linking
+
+A getter precondition could disappear when proving a forwarding body.
+The checker warned about the call while the report claimed an independent
+proof. Forwarding now requires a checked unconditional target. Separately,
+native dispatch overlooked installed accelerator archives and advertised a
+CPU fallback that failed at link time. The driver now resolves the runtime
+before linking. See [reproductions and controls](docs/plans/2026-12-31-225307-checked-projection-batch.md).
+
 ## 2026-12-31 — Body verification evidence and skipped reads (#343–346)
 
 The report hid modular dependencies. Snapshots lost Boolean literal sorts
