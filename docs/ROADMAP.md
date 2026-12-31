@@ -58,7 +58,9 @@ keeps closed packed sequences in XMM or NEON registers.
 register pressure and allow independent scalar arithmetic in the sequence.
 [Fixed vector registers](plans/2026-12-31-144832-bad-vector-flow.md)
 carry values across branches and loop iterations in eligible integer bodies.
-Spills across control flow, scalable loops and tails, hardware counters,
+[Packed basic blocks](plans/2026-12-31-150516-bad-vector-blocks.md)
+combine adjacent operations and spill excess names across control edges.
+Scalable loops and tails, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set

@@ -609,3 +609,11 @@ it is 42. Why must the first LOAD come before the zero check?
 Use `--portability --calls` to follow the position register through
 the loop. On x86_64 and AArch64 the ledger marks it as fixed. The same
 register holds the updated position the next time ADD executes.
+
+Compare the helper line numbers on the two LOAD entries. They match
+because the compiler can run both loads together. Why does ADD get
+its own helper? With zero ticks the jump skips ADD entirely.
+
+When many vectors must survive a jump, look for a name next to
+`spill` and `reload`. That value has a private slot that survives
+the jump. Other values can stay in registers.

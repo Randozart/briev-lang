@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
-//! Each packed instruction becomes a private leaf. Across these leaves the
+//! Adjacent packed instructions share a private leaf. Across these leaves the
 //! integer script ABI reserves a fixed vector home per name. Never extend
 //! this convention across arbitrary calls, including a call outside the
 //! lexical run that a back edge could execute with live vectors.
@@ -11,7 +11,7 @@ use crate::parser::bad::{
     script::{flow, operation},
     split_ws,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn edge(text: &str) -> bool {
     text.ends_with(':') || flow::arity(&split_ws(text).0.to_ascii_lowercase()).is_some()
@@ -49,71 +49,162 @@ pub(super) fn plan<'a>(
     if !checked.iter().all(|l| safe(l.1, family)) {
         return None;
     }
+    let run = &lines[start..end];
+    let scratch = bank.assign(run)?;
     let mut batches = BTreeMap::new();
-    for (i, &(offset, text, line)) in lines.iter().enumerate().take(end).skip(start) {
-        let Some(req) = parse(text) else {
+    let mut i = start;
+    while i < end {
+        if parse(lines[i].1).is_none() {
+            i += 1;
             continue;
-        };
-        let mut batch = Batch {
-            end: i + 1,
-            ..Default::default()
-        };
-        let recipe = bank.fixed(&mut batch, &req)?;
-        batch.code.push("ret".into());
-        batch.decisions.push((
-            offset,
-            Decision {
-                line,
-                lanes: req.lanes,
-                operation: req.op.name.to_ascii_uppercase(),
-                request: req.mode,
-                recipe,
-            },
-        ));
+        }
+        let batch = bank.block(&lines[..end], i, scratch)?;
+        let next = batch.end;
         batches.insert(i, batch);
+        i = next;
     }
     Some(batches)
 }
 
 impl<'a> Bank<'a> {
-    fn home(&mut self, name: &'a str) -> Option<usize> {
-        if name.starts_with('[') {
+    // Prefer frequently referenced names. Stable sorting preserves first
+    // occurrence for ties. Reserve a result pair only when spilling.
+    fn assign(&mut self, run: &[Line<'a>]) -> Option<Option<usize>> {
+        let mut names = Vec::new();
+        let mut seen = BTreeSet::new();
+        for r in run.iter().filter_map(|l| parse(l.1)) {
+            names.extend(
+                r.args
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.starts_with('[') && seen.insert(*n)),
+            );
+        }
+        let mut scratch = None;
+        if names.len() > self.free.len() {
+            names.sort_by_key(|name| std::cmp::Reverse(self.uses.get(name).map_or(0, Vec::len)));
+            scratch = Some(self.free.remove(0));
+            if (names.len() - self.free.len()) * 16 * self.halves > 1024 {
+                return None;
+            }
+        }
+        self.live
+            .extend(names.into_iter().zip(self.free.drain(..).rev()));
+        Some(scratch)
+    }
+
+    fn block(&self, lines: &[Line<'a>], start: usize, scratch: Option<usize>) -> Option<Batch<'a>> {
+        let mut b = Batch {
+            end: start,
+            ..Default::default()
+        };
+        let mut addresses = BTreeSet::new();
+        for &(offset, text, line) in &lines[start..] {
+            let Some(r) = parse(text) else {
+                break;
+            };
+            addresses.extend(
+                r.args
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|n| !self.live.contains_key(n)),
+            );
+            if addresses.len() > 3 {
+                break;
+            }
+            let recipe = self.fixed(&mut b, &r, scratch)?;
+            b.decisions.push((
+                offset,
+                Decision {
+                    line,
+                    lanes: r.lanes,
+                    operation: r.op.name.to_ascii_uppercase(),
+                    request: r.mode,
+                    recipe,
+                },
+            ));
+            b.end += 1;
+        }
+        if b.end == start {
             return None;
+        }
+        let first = lines[start].2;
+        for (_, decision) in &mut b.decisions {
+            decision
+                .recipe
+                .push_str(&format!(", helper at line {first}"));
+        }
+        b.code.push("ret".into());
+        Some(b)
+    }
+
+    fn source(&self, b: &mut Batch<'a>, name: &'a str, temp: usize) -> Option<usize> {
+        if name.starts_with('[') {
+            self.transfer(b, name, temp, false)?;
+            return Some(temp);
+        }
+        if !b.writes.contains(name) {
+            b.reads.push(name);
         }
         if let Some(&reg) = self.live.get(name) {
             return Some(reg);
         }
-        let reg = self.free.pop()?;
-        self.live.insert(name, reg);
-        Some(reg)
+        self.access(b, name, temp, false)?;
+        Some(temp)
     }
 
-    fn source(&mut self, b: &mut Batch<'a>, name: &'a str, temp: usize) -> Option<usize> {
-        if name.starts_with('[') {
-            return self.input(b, name, temp);
-        }
-        b.reads.push(name);
-        self.home(name)
-    }
-
-    fn fixed(&mut self, b: &mut Batch<'a>, r: &Request<'a>) -> Option<String> {
+    fn fixed(&self, b: &mut Batch<'a>, r: &Request<'a>, scratch: Option<usize>) -> Option<String> {
         let args: Vec<_> = r.args.split(',').map(str::trim).collect();
         let dst = args[0];
-        if let ("store", [addr, name]) = (r.op.name, args.as_slice()) {
-            let reg = self.home(name)?;
-            b.reads.push(name);
-            self.transfer(b, addr, reg, true)?;
-            return Some(format!("fixed store {}", self.register(reg)));
+        let mut recipe = if r.op.name == "store" {
+            self.store(b, &args)?
+        } else {
+            if dst.starts_with('[') {
+                return None;
+            }
+            let d = self.live.get(dst).copied().or(scratch)?;
+            let mut recipe = self.produce(b, r, &args, d)?;
+            b.names.push(dst);
+            b.writes.insert(dst);
+            if !self.live.contains_key(dst) {
+                self.access(b, dst, d, true)?;
+                recipe.push_str(&format!(", spill {dst}"));
+            }
+            recipe
+        };
+        for name in &args[1..] {
+            if !name.starts_with('[') && !self.live.contains_key(name) {
+                recipe.push_str(&format!(", reload {name}"));
+            }
         }
-        let d = self.home(dst)?;
-        b.names.push(dst);
-        b.write = Some(dst);
-        match (r.op.name, args.as_slice()) {
+        Some(recipe)
+    }
+
+    fn store(&self, b: &mut Batch<'a>, args: &[&'a str]) -> Option<String> {
+        let [addr, name] = args else {
+            return None;
+        };
+        if name.starts_with('[') {
+            return None;
+        }
+        let reg = self.source(b, name, 0)?;
+        self.transfer(b, addr, reg, true)?;
+        Some(format!("fixed store {}", self.register(reg)))
+    }
+
+    fn produce(
+        &self,
+        b: &mut Batch<'a>,
+        r: &Request<'a>,
+        args: &[&'a str],
+        d: usize,
+    ) -> Option<String> {
+        match (r.op.name, args) {
             ("load", [_, addr]) => {
                 self.transfer(b, addr, d, false)?;
                 Some(format!("fixed load {}", self.register(d)))
             }
-            ("load" | "store", _) => None,
+            ("load", _) => None,
             (_, [_, left, right]) => {
                 let l = self.source(b, left, 0)?;
                 let h = self.source(b, right, 2)?;

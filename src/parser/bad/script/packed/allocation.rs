@@ -14,7 +14,7 @@ type Line<'a> = (usize, &'a str, usize);
 #[derive(Default)]
 pub(in crate::parser::bad::script) struct Batch<'a> {
     reads: Vec<&'a str>,
-    write: Option<&'a str>,
+    writes: std::collections::BTreeSet<&'a str>,
     pub(in crate::parser::bad::script) end: usize,
     names: Vec<&'a str>,
     scalars: Vec<Line<'a>>,
@@ -144,7 +144,7 @@ impl Batch<'_> {
                 ));
             }
         }
-        if let Some(name) = self.write {
+        for name in &self.writes {
             let key = format!(".simd.{name}");
             s.defined.insert(key.clone(), key);
         }
@@ -153,7 +153,14 @@ impl Batch<'_> {
         }
         let mut args = Vec::new();
         for &(addr, write) in &self.addresses {
-            args.push(s.packed_pointer(addr, write, self.decisions[0].1.lanes * 4)?);
+            let lanes = self.decisions[0].1.lanes;
+            if addr.starts_with('[') {
+                args.push(s.packed_pointer(addr, write, lanes * 4)?);
+            } else {
+                s.name(addr)?;
+                let dst = super::super::vectors::slot_address(f, s, addr, lanes, span);
+                args.push(super::BadOperand::Name(dst));
+            }
         }
         let name = format!("packed.run.{}", span.start);
         f.leaves.entry(name.clone()).or_insert_with(|| BadRawBlock {
@@ -382,6 +389,10 @@ impl<'a> Bank<'a> {
         if !addr.starts_with('[') {
             return None;
         }
+        self.access(b, addr, reg, write)
+    }
+
+    fn access(&self, b: &mut Batch<'a>, addr: &'a str, reg: usize, write: bool) -> Option<()> {
         let idx = b
             .addresses
             .iter()

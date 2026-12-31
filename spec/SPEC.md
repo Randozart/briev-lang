@@ -7003,8 +7003,10 @@ physical registers for a closed sequence of packed operations and
 spill individual values to the stack. It may reschedule independent
 scalar arithmetic within the same straight-line region. Packed memory
 accesses retain their order and snapshot semantics. Across a branch or
-loop the compiler may keep a vector in the same register on every edge.
-A definition on a back edge alone cannot initialize a vector for the
+loop the compiler may keep a vector in the same register or private
+slot on every edge. Adjacent packed operations may share a helper
+within a basic block. Each operation reads the values produced by
+preceding operations on the executed path. A definition on a back edge alone cannot initialize a vector for the
 first iteration. The fallback uses
 private static storage in single-threaded, nonrecursive scripts.
 

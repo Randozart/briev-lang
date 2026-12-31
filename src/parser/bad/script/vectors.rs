@@ -46,6 +46,24 @@ pub(super) fn pointer(
                 format!("undefined vector {name}. Initialize it on every path with LOAD.{lanes}x32")
             });
     }
+    let dst = slot_address(functions, script, name, lanes, span);
+    script.defined.insert(key, dst.clone());
+    Ok(BadOperand::Name(dst))
+}
+
+// A spill shared by multiple leaves needs a definition-local address.
+// Definite assignment is tracked separately by the control-flow selector.
+pub(super) fn slot_address(
+    functions: &mut Functions<'_>,
+    script: &mut Script,
+    name: &str,
+    lanes: usize,
+    span: Span,
+) -> String {
+    let slot = (
+        functions.active.last().cloned().unwrap_or_default(),
+        name.to_owned(),
+    );
     functions.vectors.insert(slot.clone(), lanes);
     let dst = script.fresh();
     script.body.push(instr(
@@ -56,8 +74,7 @@ pub(super) fn pointer(
         ],
         span,
     ));
-    script.defined.insert(key, dst.clone());
-    Ok(BadOperand::Name(dst))
+    dst
 }
 
 fn label((scope, name): &(String, String)) -> String {

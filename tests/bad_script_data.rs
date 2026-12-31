@@ -1146,6 +1146,16 @@ endprogram flag"#;
 
 fn vector_flow_results(cpu: &str) {
     run(cpu, VECTOR_LOOP, b"", b"", 42);
+    run(cpu, ADDRESS_SPLIT, b"", b"", 42);
+    for lanes in [4, 8] {
+        let src = flow_pressure(lanes);
+        // The second iteration must see the first update to every spilled value.
+        let expected = (1..=8u32)
+            .map(|x| if x <= lanes { x * 248 } else { x })
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        run(cpu, &src, b"", &expected, 0);
+    }
     run(
         cpu,
         &VECTOR_LOOP.replace("ticks, 3", "ticks, 0"),
@@ -1207,11 +1217,78 @@ fn vector_edges_keep_fallbacks() {
         vector_pressure(9).replace("ADD.8x32 v0, v0, v1\n", "join:\nADD.8x32 v0, v0, v1\n");
     let tail = VECTOR_JOIN.replace("endprogram flag", "JNZ flag, join\nendprogram flag");
     for cpu in ["x86_64", "aarch64"] {
-        assert!(
-            bad::generate(&pressure, cpu)
-                .unwrap()
-                .contains("__bad_vector.")
-        );
+        let asm = bad::generate(&pressure, cpu).unwrap();
+        let spilled = asm
+            .lines()
+            .filter(|l| l.starts_with("__bad_vector."))
+            .count();
+        assert!((1..9).contains(&spilled), "{cpu}: {spilled}");
         assert!(bad::generate(&tail, cpu).unwrap().contains("__bad_vector."));
+    }
+}
+
+// Values v0..v18 contain 2x..20x. Revisit the loop with all names live.
+fn flow_pressure(lanes: u32) -> String {
+    let mut s = String::from(
+        "import std.simd\nimport std.io\ndata {\na.32[8] = [1,2,3,4,5,6,7,8]\n}\nMOV n, 2\nLOAD.W base, [a.addr]\nADD.W v0, base, base\n",
+    );
+    for i in 1..19 {
+        s += &format!("ADD.W v{i}, base, v{}\n", i - 1);
+    }
+    s += "again:\n";
+    for i in 0..19 {
+        s += &format!("ADD.W v{i}, base, v{i}\n");
+    }
+    s += "ADD.W total, base, v0\n";
+    for i in 1..19 {
+        s += &format!("ADD.W total, total, v{i}\n");
+    }
+    s +=
+        "SUB n, 1\nJNZ n, again\nSTORE.W [a.addr], total\nCALL write(a.addr, a.size)\nendprogram n";
+    s.replace(".W", &format!(".{lanes}x32"))
+}
+
+const ADDRESS_SPLIT: &str = r#"import std.simd
+data {
+a.32[4] = [1,2,3,4]
+b.32[4] = [5,3,4,5]
+c.32[4] = [5,6,7,8]
+d.32[4] = [6,7,8,9]
+}
+MOV n, 1
+again:
+LOAD.4x32 x, [a.addr]
+ADD.4x32 x, x, [b.addr]
+STORE.4x32 [c.addr], x
+MUL.4x32 x, [c.addr], [d.addr]
+ADD.4x32 x, x, [d.addr]
+SUB n, 1
+JNZ n, again
+STORE.4x32 [a.addr], x
+LOAD.32 result, a[0]
+endprogram result"#;
+
+#[test]
+fn vector_block_boundaries() {
+    for cpu in ["x86_64", "aarch64"] {
+        let call = if cpu == "x86_64" { "call " } else { "bl " };
+        let count = |src: &str| {
+            bad::generate(src, cpu)
+                .unwrap()
+                .lines()
+                .filter(|l| l.trim().starts_with(call))
+                .count()
+        };
+        assert_eq!(count(VECTOR_LOOP), 3);
+        assert_eq!(count(ADDRESS_SPLIT), 3);
+        let before_write =
+            ADDRESS_SPLIT.replace("LOAD.4x32 x, [a.addr]", "ADD.4x32 x, x, [a.addr]");
+        assert!(
+            bad::generate(&before_write, cpu)
+                .unwrap_err()
+                .contains("undefined vector")
+        );
+        let report = bad::call_selection::ledger(&flow_pressure(8), cpu, "json").unwrap();
+        assert!(report.contains("spill ") && report.contains("reload "));
     }
 }

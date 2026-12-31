@@ -178,19 +178,31 @@ It restores the stack before returning.
 
 When a label or jump separates packed operations, the
 [control-flow allocator](../../src/parser/bad/script/packed/allocation/control.rs)
-gives each vector name one fixed register or pair. Every incoming path
+gives each vector name a stable register, pair or private slot. Every incoming path
 uses the same assignment. The normal branch analysis checks initialization
 at joins and before the first iteration. In
 [vector-loop.bad](../../examples/bad/vector-loop.bad), position and speed
 stay in their assigned registers while the scalar loop counter changes.
 
-This path emits one private leaf per packed instruction. These leaves
-share a compiler-internal convention and may only overwrite the destination
-and scratch registers. The ledger marks these assignments as fixed.
+Adjacent packed operations share a private leaf until a label, jump,
+scalar instruction or fourth distinct address starts another group.
+Spill addresses count toward the three-address limit. Each leaf preserves
+memory order and may overwrite only its destinations and scratch registers.
+The ledger identifies each group by its first source line. For example,
+the two initial loads in vector-loop.bad share one call. The addition
+and final store remain separate because control can skip the addition.
+
+If all names fit, registers follow first appearance. Otherwise the compiler
+reserves a result register or pair and gives the remaining registers to
+names with the most source reads, breaking ties by first appearance.
+Other names receive private slots per definition, up to 1 KiB total.
+These slots survive returns from individual leaves. The ledger reports
+each spill and reload. This ranking counts static reads and does not
+estimate loop trip counts.
+
 Ordinary calls in the checked body prevent this allocation. A straight-line
 tail after the last packed instruction may call other functions when
-it cannot jump back. Control-flow allocation requires enough registers
-for every name, even if some lifetimes do not overlap.
+it cannot jump back.
 
 Unsupported regions, including excessive pressure and RV64, use private
 16- or 32-byte slots per definition. Calls preserve those slots. This
