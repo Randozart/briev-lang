@@ -26,6 +26,7 @@ pub(super) struct Functions<'a> {
     regs: &'a super::BadRegisters,
     pub(super) calls: super::Calls,
     called: BTreeSet<String>,
+    pub(super) leaves: BTreeMap<String, super::BadRawBlock>,
     pub(super) active: Vec<String>,
     pub(super) vectors: super::vectors::Slots,
     pub(super) budget: usize,
@@ -91,6 +92,7 @@ impl<'a> Functions<'a> {
             regs,
             calls: super::Calls::default(),
             called: BTreeSet::new(),
+            leaves: Default::default(),
             active: Vec::new(),
             vectors: Default::default(),
             budget: 65536,
@@ -163,6 +165,7 @@ impl<'a> Functions<'a> {
             self.expand(&mut Script::default(), name, args)?;
         }
         self.called.clear();
+        self.leaves.clear();
         self.vectors.clear();
         self.check_cycles()
     }
@@ -443,6 +446,10 @@ impl<'a> Functions<'a> {
         let mut emitted = BTreeSet::new();
         while let Some(name) = self.called.pop_first() {
             if !emitted.insert(name.clone()) {
+                continue;
+            }
+            if let Some(leaf) = self.leaves.remove(&name) {
+                program.items.push(BadTopLevel::RawBlock(leaf));
                 continue;
             }
             if name.contains('.') {

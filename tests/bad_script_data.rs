@@ -93,6 +93,21 @@ fn exercise(cpu: &str) {
     records(cpu);
     packed_outputs(cpu);
     vector_outputs(cpu);
+    run(cpu, &vector_pressure(9), b"", b"", 72);
+    run(cpu, &vector_pressure(4), b"", b"", 32);
+    let alias = r#"import std.simd
+data {
+    a.32[9] = [1,2,3,4,5,6,7,8,9]
+}
+pin out = R0
+MOV out, a.addr
+ADD out, 4
+MUL.8x32 v, [a.addr], [a.addr]
+SUB.8x32 v, v, [a.addr]
+STORE.8x32 [out], v
+LOAD.32 n, a[8]
+endprogram n"#;
+    run(cpu, alias, b"", b"", 56);
     run(
         cpu,
         include_str!("../examples/bad/runtime-prefetch.bad"),
@@ -929,6 +944,12 @@ fn vector_case(cpu: &str, src: &str, op: &str, lanes: usize) {
         .flat_map(u32::to_le_bytes)
         .collect::<Vec<_>>();
     run(cpu, &program, b"", &bytes, 0);
+    // Compare every lane of a closed computation with the version
+    // interrupted by a call, scalar mutation and loop above.
+    let (head, tail) = program.split_once("    STORE.32 [a.addr], 99").unwrap();
+    let (_, compute) = tail.split_once("DISPATCH ").unwrap();
+    let fused = format!("{head}{}", compute.replace("endprogram n", "endprogram 0"));
+    run(cpu, &fused, b"", &bytes, 0);
     if cpu == "x86_64" && lanes == 8 {
         run(cpu, &program.replace("DISPATCH ", ""), b"", &bytes, 0);
     }
@@ -974,4 +995,53 @@ fn vector_contracts() {
         assert_eq!(rows.len(), 4);
         assert!(rows.values().any(|r| r["operation"] == "MUL"));
     }
+}
+
+#[test]
+fn vector_register_allocation() {
+    let src = include_str!("../examples/bad/vector-values.bad");
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let asm = bad::generate(src, cpu).unwrap();
+        let ledger = bad::call_selection::ledger(src, cpu, "json").unwrap();
+        if cpu == "riscv64" {
+            assert!(asm.contains("__bad_vector.") && !ledger.contains("register run"));
+            continue;
+        }
+        let call = if cpu == "x86_64" { "call " } else { "bl " };
+        assert_eq!(
+            asm.lines().filter(|l| l.trim().starts_with(call)).count(),
+            1
+        );
+        assert!(!asm.contains("__bad_vector."));
+        assert!(ledger.contains(if cpu == "x86_64" { "← XMM" } else { "← V" }));
+        let barrier = src.replace("SUB.4x32", "MOV n, 0\nSUB.4x32");
+        assert!(
+            bad::generate(&barrier, cpu)
+                .unwrap()
+                .contains("__bad_vector.")
+        );
+        let pressure = vector_pressure(9);
+        let asm = bad::generate(&pressure, cpu).unwrap();
+        assert!(asm.contains("__bad_vector."));
+        let repeated = src.replace(
+            "SUB.4x32",
+            &("ADD.4x32 scaled, scaled, original\n".repeat(36) + "SUB.4x32"),
+        );
+        assert!(
+            !bad::generate(&repeated, cpu)
+                .unwrap()
+                .contains("__bad_vector.")
+        );
+    }
+}
+
+fn vector_pressure(count: usize) -> String {
+    let mut s = String::from("import std.simd\ndata {\na.32[8] = [1,2,3,4,5,6,7,8]\n}\n");
+    for i in 0..count {
+        s += &format!("LOAD.8x32 v{i}, [a.addr]\n");
+    }
+    for i in 1..count {
+        s += &format!("ADD.8x32 v0, v0, v{i}\n");
+    }
+    s + "STORE.8x32 [a.addr], v0\nLOAD.32 n, a[7]\nendprogram n"
 }

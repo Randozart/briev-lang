@@ -4,9 +4,10 @@
 
 //! Fixed-width operations have an exact byte extent even when split across
 //! narrower instructions. Queries describe one full-width arithmetic op.
+pub(super) mod allocation;
 use super::{BadOperand, Script, Span, functions::Functions, split_ws};
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub(crate) struct Decision {
     pub line: usize,
     pub lanes: usize,

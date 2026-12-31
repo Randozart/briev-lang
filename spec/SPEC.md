@@ -6998,8 +6998,10 @@ register spelling in a separate namespace local to the script entry or
 each definition. Each name has one lane count and must be assigned by
 LOAD or an operation on every incoming path before use. Assigning the
 destination cannot initialize an input of the same instruction. Vectors
-survive calls. This implementation uses private static storage in
-single-threaded, nonrecursive scripts. Names carry no physical pin.
+survive calls. Names carry no physical pin. The compiler may allocate
+physical registers for a closed sequence of packed operations. The
+fallback uses private static storage in single-threaded, nonrecursive
+scripts. Both preserve source order and snapshot semantics.
 
 All input lanes are read
 before the first write. Exact and partial overlap are permitted. Access

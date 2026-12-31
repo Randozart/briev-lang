@@ -582,5 +582,9 @@ which bits differ between the triple and the original. AND keeps bits
 set in both, while OR keeps bits set in either.
 
 A vector name holds a snapshot. Changing the array after LOAD leaves
-the snapshot intact. The compiler currently saves each named vector in
-private memory, so a sequence like this can involve several transfers.
+the snapshot intact. Try compiling [this example](../examples/bad/vector-values.bad)
+with `brievc bad --portability --calls examples/bad/vector-values.bad --target aarch64`.
+Follow the register holding the original through MUL and SUB. Now insert
+`MOV spare, 0` between those operations. This breaks up the packed
+sequence, so the compiler keeps the snapshots in private memory.
+The final answer is still 42.

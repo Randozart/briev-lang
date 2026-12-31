@@ -132,10 +132,20 @@ fn lower_pass(
     flow: &mut flow::Flow,
     mut script: Script,
 ) -> Result<Script, String> {
+    let allocation = packed::allocation::plan(lines, functions.family);
+    let mut resume = 0;
     for (i, &(offset, text, line)) in lines.iter().enumerate() {
+        if i < resume {
+            continue;
+        }
         let span = Span::new(offset, offset + text.len(), line, 0);
         let mut run = || -> Result<(), String> {
             if script.status.is_none() && flow.handle(&mut script, text, span, &lines[i + 1..])? {
+                return Ok(());
+            }
+            if let Some(batch) = allocation.as_ref().filter(|b| b.start == i) {
+                batch.lower(functions, &mut script, span)?;
+                resume = batch.end;
                 return Ok(());
             }
             functions.line(&mut script, text, span)

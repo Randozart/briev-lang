@@ -146,10 +146,26 @@ paths. Only four-byte alignment is required.
 | RV64 | Four ADDW | Eight ADDW | Same scalar loop unrolled |
 
 [vector-values.bad](../../examples/bad/vector-values.bad) keeps a snapshot
-while multiplying and subtracting. A vector name denotes a value in a
-private 16- or 32-byte slot per definition. Calls preserve the slot.
-This costs memory traffic and assumes one active invocation per definition.
-The same operand may be both destination and input.
+while multiplying and subtracting. The same operand may be both
+destination and input. For this example the compiler emits one helper
+call on x86_64 and AArch64. Only the two input arrays and final output
+need memory transfers inside that helper.
+
+The [local allocator](../../src/parser/bad/script/packed/allocation.rs)
+considers the entry and each definition separately. All packed operations
+must form one uninterrupted run of 2–256 plain instructions of equal
+width. It requires local definitions before use, named results, at most
+three distinct bracketed addresses and no semicolon-separated statements
+in the containing body. It checks every address before calling the leaf
+and retains the original load and store order inside it.
+
+The allocator uses caller-saved XMM5–15 or V16–31, one register for
+four lanes or a pair for eight. It allocates a fresh result before
+recycling dead inputs. The packed ledger shows result ← left, right
+for arithmetic and the vector register for LOAD or STORE. These assignments are local to the helper.
+If registers run out, a call or label splits the run, or the target is
+RV64, ordinary lowering uses private 16- or 32-byte slots per definition.
+Calls preserve those slots. This assumes one active invocation per definition.
 
 | Operation | Baseline x86_64 per half | AVX2 wide | AArch64 per half | RV64 per lane |
 |---|---|---|---|---|
