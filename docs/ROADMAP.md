@@ -60,7 +60,9 @@ register pressure and allow independent scalar arithmetic in the sequence.
 carry values across branches and loop iterations in eligible integer bodies.
 [Packed basic blocks](plans/2026-12-31-150516-bad-vector-blocks.md)
 combine adjacent operations and spill excess names across control edges.
-Scalable loops and tails, hardware counters,
+[Counted arrays](plans/2026-12-31-182422-bad-vector-tails.md) lower
+six `.nx32` operations with runtime extents and scalar tails.
+Native scalable-vector backends, masking, reductions, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set

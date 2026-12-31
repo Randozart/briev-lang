@@ -74,6 +74,7 @@ fn select<'a>(lines: &[Line<'a>], family: &str) -> Option<BTreeMap<usize, Batch<
         batch.decisions.push((
             offset,
             Decision {
+                count: None,
                 line,
                 lanes: req.lanes,
                 operation: req.op.name.to_ascii_uppercase(),

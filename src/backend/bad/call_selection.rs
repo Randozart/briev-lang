@@ -351,10 +351,14 @@ fn markdown(report: &Report<'_>) -> String {
     if !report.packed.is_empty() {
         out.push_str("\n## Packed operations by source offset\n\n");
         for (offset, d) in report.packed {
+            let extent = match &d.count {
+                Some(n) => format!("nx32 count {n}"),
+                None => format!("{}x32", d.lanes),
+            };
             writeln!(
                 out,
-                "- Line {} ({offset}) {} {}.{}x32 → {}",
-                d.line, d.request, d.operation, d.lanes, d.recipe
+                "- Line {} ({offset}) {} {}.{extent} → {}",
+                d.line, d.request, d.operation, d.recipe
             )
             .unwrap();
         }

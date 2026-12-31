@@ -95,6 +95,7 @@ fn exercise(cpu: &str) {
     vector_outputs(cpu);
     spill_results(cpu);
     vector_flow_results(cpu);
+    counted_arrays(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1291,4 +1292,122 @@ fn vector_block_boundaries() {
         let report = bad::call_selection::ledger(&flow_pressure(8), cpu, "json").unwrap();
         assert!(report.contains("spill ") && report.contains("reload "));
     }
+}
+
+const TAIL: &str = include_str!("../examples/bad/vector-tail.bad");
+fn counted_arrays(cpu: &str) {
+    run(cpu, TAIL, b"", b"", 42);
+    let mut src = String::from(
+        "import std.simd\nimport std.io\ndata {\na.32[10] = [1,2,3,4,5,6,7,8,9,10]\nconst b.32[10] = [2,3,5,7,11,13,17,19,23,29]\n}\npin keep = R0\nMOV keep, 42\n",
+    );
+    let mut a = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let b = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29];
+    let mut expected = Vec::new();
+    for (op, n) in [
+        ("ADD", 0),
+        ("SUB", 1),
+        ("OR", 3),
+        ("AND", 4),
+        ("MUL", 5),
+        ("XOR", 7),
+        ("SUB", 8),
+        ("ADD", 9),
+        ("MUL", 10),
+    ] {
+        src += &format!(
+            "MOV n, {n}\n{op}.nx32 [a.addr], [a.addr], [b.addr], n\nCALL write(a.addr, a.size)\n"
+        );
+        a[..n]
+            .iter_mut()
+            .zip(b)
+            .for_each(|(x, y)| *x = lane(op, *x, y));
+        expected.extend(a.into_iter().flat_map(u32::to_le_bytes));
+    }
+    src += "endprogram keep";
+    run(cpu, &src, b"", &expected, 42);
+    // Each new sum becomes the next input. Snapshotting four lanes would
+    // change the answer. Count and pointers are all symbolic registers.
+    let overlap = r#"import std.simd
+data {
+a.32[8] = [1,2,3,4,5,6,7,8]
+}
+MOV p, a.addr
+ADD q, p, 4
+MOV n, 7
+ADD.nx32 [q], [p], [q], n
+LOAD.32 result, a[7]
+endprogram result"#;
+    run(cpu, overlap, b"", b"", 36);
+}
+
+#[test]
+fn counted_array_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let json = bad::call_selection::ledger(TAIL, cpu, "json").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let row = data["packed"].as_object().unwrap().values().next().unwrap();
+        assert_eq!(row["count"], "count");
+        assert_eq!(row["lanes"], if cpu == "riscv64" { 1 } else { 4 });
+        assert!(
+            bad::call_selection::ledger(TAIL, cpu, "markdown")
+                .unwrap()
+                .contains("ADD.nx32")
+        );
+    }
+    for bad_operand in [
+        "-1",
+        "8",
+        "positions.size",
+        "positions.addr",
+        "missing",
+        "0xffffffffffffffff",
+        "",
+    ] {
+        let src = TAIL.replace("], count", &format!("], {bad_operand}"));
+        assert!(bad::generate(&src, "x86_64").is_err(), "{bad_operand}");
+    }
+    for op in ["REQUIRE ADD", "DISPATCH ADD", "LOAD", "STORE"] {
+        assert!(
+            bad::generate(&TAIL.replace("ADD.nx32", &format!("{op}.nx32")), "x86_64").is_err(),
+            "{op}"
+        );
+    }
+    assert!(
+        bad::generate(
+            &TAIL.replace("[positions.addr],", "[speeds.addr],"),
+            "x86_64"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn counted_array_runtime_limit() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    // Only the second source is too short. A check on the destination
+    // alone would let this run and return normally.
+    let src = TAIL
+        .replace("positions.units", "7")
+        .replace("speeds.32[7]", "speeds.32[6]")
+        .replace("12, 30]", "12]");
+    std::fs::write(path.join("main.bad"), src).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .current_dir(path)
+        .args(["bad", "main.bad", "--target", "x86_64"])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let out = Command::new("timeout")
+        .current_dir(path)
+        .args(["6", "./main"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.signal(), Some(4), "expected SIGILL from UD2");
 }

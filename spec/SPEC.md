@@ -7034,6 +7034,28 @@ consistent capabilities across eligible CPUs. An earlier query cannot
 satisfy REQUIRE or remove the check from DISPATCH. See the
 [selection rules](../docs/architecture/bad-dialect.md#packed-integer-addition).
 
+**BAD-009 · counted 32-bit arrays.** In Linux scripts with
+`import std.simd` and symbolic registers, write
+`OP.nx32 [dst], [left], [right], count`. ADD, SUB, MUL, AND, OR and XOR
+use the same 32-bit lane arithmetic as fixed vectors. Each address is
+a pointer register or direct object address. The count is a nonnegative
+64-bit integer operand in elements, with a maximum of 2⁶¹−1.
+The form accepts no capability modifiers or named vector operands.
+
+For each index from zero to count−1 in increasing order, read both
+inputs at that index before writing the result there. Exact in-place
+updates are valid. With shifted overlap a later read observes any earlier
+write to that element. Fixed-width operations retain their snapshot
+contract. Count zero accesses no array memory. No operation accesses
+padding beyond the requested extent.
+
+Direct objects must have at least four-byte alignment and destinations
+must be writable. Each direct object limits count to its byte size
+divided by four, rounded down. Invalid constant counts are compile errors.
+A dynamic count outside the allowed range traps before the first array
+access. For pointer registers the caller guarantees aligned, nonwrapping
+ranges of at least count × 4 bytes with the appropriate permissions.
+
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are
 unique within a type. Type and object names share a namespace.

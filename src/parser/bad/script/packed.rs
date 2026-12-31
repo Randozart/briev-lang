@@ -5,12 +5,15 @@
 //! Fixed-width operations have an exact byte extent even when split across
 //! narrower instructions. Queries describe one full-width arithmetic op.
 pub(super) mod allocation;
+mod arrays;
 use super::{BadOperand, Script, Span, functions::Functions, split_ws};
 
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct Decision {
     pub line: usize,
     pub lanes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<String>,
     pub request: &'static str,
     pub operation: String,
     pub recipe: String,
@@ -50,12 +53,17 @@ pub(super) fn parse(piece: &str) -> Option<Request<'_>> {
     let lanes = match width.to_ascii_lowercase().as_str() {
         "4x32" => 4,
         "8x32" => 8,
+        "nx32" if mode == "portable" => 4,
         _ => return None,
     };
     let op = OPS.iter().find(|o| o.name.eq_ignore_ascii_case(name))?;
     Some(Request {
         op,
-        mode,
+        mode: if width.eq_ignore_ascii_case("nx32") {
+            "array"
+        } else {
+            mode
+        },
         lanes,
         args,
     })
@@ -242,6 +250,9 @@ pub(super) fn lower(
     if *script.numbered.get_or_insert(false) {
         return Err("packed operations use ABI calls. Use symbolic registers".into());
     }
+    if request.mode == "array" {
+        return arrays::lower(functions, script, &request, span);
+    }
     let recipe = select(functions, script, &request, span)?;
     let Request { mode, lanes, .. } = request;
     functions.calls.packed.insert(
@@ -250,6 +261,7 @@ pub(super) fn lower(
             line: span.line,
             lanes,
             operation: request.op.name.to_ascii_uppercase(),
+            count: None,
             request: mode,
             recipe,
         },

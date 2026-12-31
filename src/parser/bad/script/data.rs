@@ -433,6 +433,18 @@ impl Script {
         Ok(())
     }
 
+    // Direct object capacities constrain runtime counts. Bare pointers
+    // have no extent metadata, so their caller supplies that guarantee.
+    pub(super) fn lane_capacity(&self, operand: &str) -> Option<usize> {
+        let name = operand
+            .trim()
+            .strip_prefix('[')?
+            .strip_suffix(']')?
+            .trim()
+            .strip_suffix(".addr")?;
+        self.objects.values.get(name).map(|obj| obj.size / 4)
+    }
+
     pub(super) fn packed_pointer(
         &mut self,
         operand: &str,

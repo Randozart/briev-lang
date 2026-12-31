@@ -67,7 +67,7 @@
       "patterns": [
         {
           "name": "support.type.packed.bad",
-          "match": "\\.(?:4|8)[xX]32\\b"
+          "match": "\\.(?:4|8|[nN])[xX]32\\b"
         },
         {
           "name": "support.type.storage.bad",

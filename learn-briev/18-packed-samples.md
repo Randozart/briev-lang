@@ -617,3 +617,34 @@ its own helper? With zero ticks the jump skips ADD entirely.
 When many vectors must survive a jump, look for a name next to
 `spill` and `reload`. That value has a private slot that survives
 the jump. Other values can stay in registers.
+
+### Seven samples, four lanes
+
+What happens to the last three positions when a group holds four?
+Try [vector-tail.bad](../examples/bad/vector-tail.bad).
+
+```bad
+import std.simd
+data {
+    positions.32[7] = [1, 2, 3, 4, 5, 6, 12]
+    const speeds.32[7] = [2, 4, 6, 8, 10, 12, 30]
+}
+MOV count, positions.units
+ADD.nx32 [positions.addr], [positions.addr], [speeds.addr], count
+LOAD.32 last, positions[6]
+endprogram last
+```
+
+The `n` in `.nx32` means the last operand supplies the element count.
+Here `positions.units` is 7. Its byte size is 28. On x86_64 and AArch64
+one group handles the first four additions. Three scalar additions
+finish the tail, including 12 + 30. RV64 performs seven scalar additions.
+
+Replace `positions.units` with 4. The last position now stays at 12.
+With 0, the operation leaves every position untouched. With 8, the
+runtime check stops the program before any write. Putting 8 directly
+in the ADD instruction lets the compiler catch it at compile time.
+
+For an in-place update, use the same starting address as an input.
+If you shift the destination forward by one element, the next iteration
+reads the value just written. This matters when you expect a snapshot.

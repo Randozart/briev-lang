@@ -116,6 +116,7 @@ impl<'a> Bank<'a> {
             b.decisions.push((
                 offset,
                 Decision {
+                    count: None,
                     line,
                     lanes: r.lanes,
                     operation: r.op.name.to_ascii_uppercase(),

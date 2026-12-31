@@ -233,6 +233,28 @@ Each entry in `packed` reports the line, operation, lane count, request and reci
 source offset. The report describes both paths of guarded code. It makes
 no claim about the CPU that will eventually run it.
 
+### Counted arrays and tails
+
+[vector-tail.bad](../../examples/bad/vector-tail.bad) updates seven
+positions in place. The [array selector](../../src/parser/bad/script/packed/arrays.rs)
+passes the three addresses, element count and smallest known capacity
+to a private leaf. The leaf checks the unsigned count before touching
+memory. A failed check traps with UD2, BRK or EBREAK on x86_64, AArch64
+or RV64 respectively. Raw pointers contribute no object capacity.
+
+On x86_64 and AArch64 each complete group of four uses the same SSE2
+or NEON body as the fixed operation. Zero to three remaining elements
+use scalar operations. When the destination starts one to three elements
+above either source, the loop uses scalar operations throughout to
+preserve increasing-index semantics. A distance of at least four elements
+can only affect a later group, after the current group has been stored.
+RV64 uses the scalar loop throughout.
+
+In the JSON call ledger `request` is `array`, `count` is the source
+operand and `lanes` is the baseline group size (4 or 1). The actual
+number of iterations and the overlap path depend on runtime values.
+This implementation does not require SVE, RVV or AVX2.
+
 ### Record layout and addresses
 
 [inventory.bad](../../examples/bad/inventory.bad) reads a price array and
