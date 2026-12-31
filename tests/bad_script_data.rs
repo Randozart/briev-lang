@@ -2097,3 +2097,46 @@ endprogram 0
     let disabled = "import std.simd\ndata {\nzero.32[7]\n}\nMOV p, 0\n[p], 7, [zero] = [p] |> ADD 1 |> MUL 2 |> SUB [p]\n[p], 0, [p] = [p] |> ADD [p]\nendprogram 0";
     run(cpu, disabled, b"", b"", 0);
 }
+
+#[test]
+fn pipeline_operand_reuse() {
+    let source = r#"import std.simd
+data {
+a.32[8]
+b.32[8]
+c.32[8]
+}
+[a] = [a] |> ADD [b] |> MUL 3 |> XOR [c] |> SUB [b] |> ADD 3 |> MUL [c]
+endprogram 0"#;
+    for (cpu, slot, scalar) in [
+        ("x86_64", "(%rdx)", 4),
+        ("aarch64", "[x2, #", 3),
+        ("riscv64", "(a2)", 3),
+    ] {
+        let asm = bad::generate(source, cpu).unwrap();
+        let leaf = asm.split_once("__bad_fn_packed.pipeline.").unwrap().1;
+        let body = leaf
+            .split_once("\n3:\n")
+            .unwrap()
+            .1
+            .split_once("\n4:\n")
+            .unwrap()
+            .0;
+        assert_eq!(body.matches(slot).count(), scalar, "{cpu}: {body}");
+        let report = bad::call_selection::ledger(source, cpu, "markdown").unwrap();
+        assert!(report.contains(&format!("{} scalar RHS register hits", 6 - scalar)));
+        if cpu == "riscv64" {
+            continue;
+        }
+        let group = leaf
+            .split_once("\n1:\n")
+            .unwrap()
+            .1
+            .split_once("\n2:\n")
+            .unwrap()
+            .0;
+        assert_eq!(group.matches(slot).count(), 2, "{cpu}: {group}");
+        assert!(report.contains("4 SIMD RHS register hits"));
+        assert!(report.contains("1 preloaded broadcasts"));
+    }
+}

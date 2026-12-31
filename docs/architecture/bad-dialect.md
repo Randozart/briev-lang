@@ -88,6 +88,21 @@ the existing nonrecursive script vector storage, scoped to a definition
 and source site. No calls intervene between capture and consumption.
 A reentrant runtime would need storage per activation.
 
+The [register planner](../../src/parser/bad/script/packed/pipeline/reuse.rs)
+tracks the next use of each right input in a straight-line group or lane.
+It prefers nearer uses when registers run out. Single-use inputs and
+evicted values can reload through scratch without spilling. A repeated
+array value lives only within one enabled group or scalar lane. Broadcasts
+can stay in SIMD registers across groups, including the scalar detour
+for mixed masks. No array load moves ahead of the mask.
+
+The call ledger reports static counts for the selected paths. A register
+hit means that stage needs no new right-hand load from the table. The
+preloaded broadcast count describes setup outside the SIMD loop.
+These counts exclude overlap checks and do not predict execution time.
+Masked x86-64 scalar code needs both spare registers for mask traversal
+and the mixed-group counter, so it retains its original loads.
+
 The mask participates in the forward overlap check. Classify a complete
 group before accessing its data. Skip empty groups, evaluate fully
 enabled groups together and check mixed groups one word at a time.

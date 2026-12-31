@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! Counted expressions retain all intermediates in one lane accumulator.
+mod reuse;
 mod table;
 use super::{BadOperand, Decision, Functions, OPS, Op, Script, Span, allocation, arrays};
 use crate::ast::bad::BadRawBlock;
@@ -141,7 +142,8 @@ pub(in crate::parser::bad::script) fn lower(
     let count = chain.count(n)?;
     let (args, limit) = chain.arguments(f, s, &count, span)?;
     let name = format!("packed.pipeline.{}", span.start);
-    let lines = chain.emit(f.family)?;
+    let mut reuse = String::new();
+    let lines = chain.emit(f.family, &mut reuse)?;
     f.leaves.insert(
         name.clone(),
         BadRawBlock {
@@ -171,6 +173,7 @@ pub(in crate::parser::bad::script) fn lower(
     );
     if chain.uses_table() {
         recipe.push_str(&format!(", {} staged right inputs", chain.indices.len()));
+        recipe.push_str(&reuse);
     }
     if let Some(mask) = &chain.mask {
         recipe.push_str(&format!(", mask {mask} guards all data accesses"));
@@ -192,9 +195,9 @@ pub(in crate::parser::bad::script) fn lower(
 // x2/rdx and x5/r9 carry the two inputs. The ARM overlap check normally
 // clobbers x5, so preserve the second argument in x7 before the first check.
 impl Chain {
-    fn emit(&self, family: &str) -> Result<Vec<String>, String> {
+    fn emit(&self, family: &str, summary: &mut String) -> Result<Vec<String>, String> {
         if self.uses_table() {
-            return self.table_loop(family);
+            return self.table_loop(family, summary);
         }
         let (head, tail) = match family {
             "x86_64" => (arrays::X86_LEFT, arrays::X86_TAIL),
