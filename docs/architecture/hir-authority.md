@@ -153,6 +153,10 @@ signature, but duplicate signatures and conflicting observations cannot
 select one declaration. Pointer analysis consumes the target only in
 that pre-guard revision. Later typed HIR still needs fresh evidence to
 select between conflicting result types. The temporary map dies before elaboration.
+Final HIR checks the current owner for a declared member using the same
+suffix removal as the checker. Only a missing declaration permits lookup
+of the original suffixed intrinsic. Re-annotation after a declaration
+edit must invalidate any stale result.
 The [shared member checker](../plans/2026-12-29-161657-borrowed-member-dispatch.md)
 borrows the original statements of cell transactions and definitions,
 object members, operators and trait defaults. The context needs only the
@@ -353,6 +357,17 @@ The checker discards name-based facts about the local and joins possible consump
 ## AST emission and proof identity
 
 The [analysis driver](../../src/backend/mod.rs) runs registered HIR reclamation in both emission modes. It supplies tuple placement, region frames and the plan used by overwrite analysis. The AST walk independently builds constraints for audit runs. As of 27 December 2026 both graphs use [the same copy transfer](../../src/analysis/reclamation.rs). Distinct nodes borrow disjoint slots. The destination accumulates aliases, known constants and inexactness even when the first set changes. A self-edge adds nothing. The [tree oracle](../../src/analysis/reclamation/solver_tests.rs) independently checks alias propagation, and explicit expectations check late constants and self-edges. A change of emitter cannot substitute empty lifetime plans.
+
+Both graphs use [shared memory reads](../../src/analysis/reclamation/storage.rs).
+A raw read sees every field. A field read sees raw writes and that field.
+The epoch filter applies before aggregation. When the number of roots
+covers the graph's page count and at least two roots are present, combine
+the input pages in one temporary bitmap, then recover the sorted sparse
+set and exact cardinality. A page outside the estimate restarts the sparse
+union from immutable inputs. No bitmap survives a read. The opt-in work
+report separates successful bulk source pages (`bulk_read_pages`) from
+pairwise union pages (`source_pages`). The [experiment](../plans/2026-12-31-142237-initializer-cost.md)
+also records why per-reader alias snapshots were rejected.
 
 The [HIR worklist](../../src/hir/reclamation/worklist.rs) must wake every
 consumer of a growing output, including an interior address whose base

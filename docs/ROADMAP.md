@@ -7,6 +7,14 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Initializer ownership and final member typing](plans/2026-12-31-142237-initializer-cost.md).**
+Both ownership solvers now aggregate overlapping inputs in a bounded
+temporary bitmap on wide reads. The declaration index took only 10–12 ms
+on the two Codebender roots. Final HIR consults declared members before
+intrinsic fallback even for suffixed calls. Repeated local and inherited
+contract requirements now share one marker. Fresh overload identity and
+general compile-time policy composition remain open.
+
 **[Scalar constants, checked calls and object policies](plans/2026-12-31-121319-checked-constants-methods-policies.md).**
 PR #340 adds regression coverage for independent returns. Body verification
 now uses immutable scalar literal globals in supported reads (#341).
@@ -187,11 +195,12 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Compilation speed.** [Codebender measurements](plans/2026-12-31-121319-checked-constants-methods-policies.md)
-put 91–92% of full check time in global initializer ownership validation
-on two large roots. Split declaration indexing from initializer analysis
-and measure both before changing either. Preserve every reclamation
-decision and foreign ownership diagnostic. Keep graph caching deferred.
+**Compilation speed.** Profile the remaining [ownership propagation](plans/2026-12-31-142237-initializer-cost.md)
+cost on the pinned application and client. Separate raw, named-field and
+copy reads from stores. Compare page traffic and total checking time.
+Avoid per-reader alias snapshots, which barely changed page visits.
+Keep graph caching deferred. Preserve all reclamation decisions and
+ordered foreign ownership diagnostics.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

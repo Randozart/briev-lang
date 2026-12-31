@@ -10,12 +10,25 @@ use std::collections::BTreeMap;
 
 pub(crate) trait Facts: Clone {
     fn empty() -> Self;
+    fn wide_read<'a>(&self, _nodes: usize, _inputs: impl Iterator<Item = &'a Self>) -> Option<Self>
+    where
+        Self: 'a,
+    {
+        None
+    }
     fn insert(&mut self, root: Node);
     fn union_with(&mut self, other: &Self) -> bool;
     fn iter(&self) -> impl Iterator<Item = Node>;
 }
 
 impl Facts for NodeSet {
+    fn wide_read<'a>(&self, nodes: usize, inputs: impl Iterator<Item = &'a Self>) -> Option<Self>
+    where
+        Self: 'a,
+    {
+        self.read_union(nodes, inputs)
+    }
+
     fn empty() -> Self {
         NodeSet::new()
     }
@@ -78,20 +91,24 @@ pub(crate) fn contents_since<S: Facts>(
     field: Option<&str>,
     after: Option<u64>,
 ) -> S {
+    // 2026-12-31: both solvers and both union paths select exactly the
+    // same inputs. A sparse retry starts from the original immutable slots.
+    let inputs = || {
+        points
+            .iter()
+            .map(|root| &memory[root])
+            .filter(|slot| after.is_none_or(|epoch| slot.modified > epoch))
+            .flat_map(|slot| match field {
+                Some(name) => std::iter::once(&slot.raw).chain(slot.fields.get(name)),
+                None => std::iter::once(slot.contents()).chain(None),
+            })
+    };
+    if let Some(result) = points.wide_read(memory.len(), inputs()) {
+        return result;
+    }
     let mut refs = S::empty();
-    for root in points.iter() {
-        let slot = &memory[root];
-        if after.is_some_and(|epoch| slot.modified <= epoch) {
-            continue;
-        }
-        if let Some(field) = field {
-            refs.union_with(&slot.raw);
-            if let Some(values) = slot.fields.get(field) {
-                refs.union_with(values);
-            }
-        } else {
-            refs.union_with(slot.contents());
-        }
+    for input in inputs() {
+        refs.union_with(input);
     }
     refs
 }
@@ -145,6 +162,51 @@ pub(crate) fn reachable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nodes(ids: &[Node]) -> NodeSet {
+        let mut set = NodeSet::new();
+        for &id in ids {
+            set.insert(id);
+        }
+        set
+    }
+
+    #[test]
+    fn wide_reads_preserve_fields_overlap_and_late_writes() {
+        let mut memory = vec![RootMemory::<NodeSet>::default(); 513];
+        let bases = nodes(&[0, 256, 512]);
+        store_at(&bases, &mut memory, &nodes(&[1, 256]), 1);
+        memory[0].store_field("x", &nodes(&[1, 255]));
+        memory[256].store_field("y", &nodes(&[257]));
+        memory[512].store_field("x", &nodes(&[512]));
+        memory[512].modified = 2;
+        let scope = crate::compiler_work::Scope::start();
+        let field = contents(&bases, &memory, Some("x"));
+        assert_eq!(field, nodes(&[1, 255, 256, 512]));
+        assert_eq!(scope.counts().read_pages, 8);
+        assert_eq!(
+            contents(&bases, &memory, None),
+            nodes(&[1, 255, 256, 257, 512])
+        );
+        assert_eq!(
+            contents_since(&bases, &memory, Some("x"), Some(1)),
+            nodes(&[1, 256, 512])
+        );
+        assert_eq!(
+            contents_since(&bases, &memory, None, Some(2)),
+            NodeSet::new()
+        );
+    }
+
+    #[test]
+    fn sparse_retry_preserves_prior_and_outlying_payloads() {
+        let mut memory = vec![RootMemory::<NodeSet>::default(); 2];
+        let bases = nodes(&[0, 1]);
+        seed_external(&mut memory, 0);
+        memory[1].store_field("x", &nodes(&[usize::MAX]));
+        assert_eq!(contents(&bases, &memory, None), nodes(&[0, usize::MAX]));
+        assert_eq!(contents(&bases, &memory, Some("other")), nodes(&[0]));
+    }
 
     #[test]
     fn root_lookup_includes_all_its_fields_and_only_its_fields() {

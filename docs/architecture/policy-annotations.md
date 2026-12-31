@@ -110,6 +110,8 @@ origin information. An incoming strict edge can therefore strengthen a
 shared module even if another branch imported it first. No requirement
 flows back to a caller or unrelated sibling.
 
+Local and inherited contract gates share one temporary marker per callable,
+including when a shared import receives multiple strict paths.
 Temporary markers follow the callable through renaming and checking.
 They are removed before final HIR and scheduling. A policy-aware parse
 bypasses cross-revision raw parse reuse. The native fixture key includes

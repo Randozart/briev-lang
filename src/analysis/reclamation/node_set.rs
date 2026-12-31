@@ -19,6 +19,47 @@ pub(crate) struct NodeSet {
 }
 
 impl NodeSet {
+    /// 2026-12-31: wide alias reads repeatedly union overlapping pages.
+    /// Accumulate once per read and count the final bits once. Keep scratch
+    /// bounded by both graph size and fan-in. Return to sparse union if a
+    /// payload lies outside the graph estimate or the read is narrow.
+    pub(super) fn read_union<'a>(
+        &self,
+        nodes: usize,
+        inputs: impl Iterator<Item = &'a Self>,
+    ) -> Option<Self> {
+        let count = nodes.div_ceil(PAGE_BITS);
+        if self.len < count || self.len < 2 {
+            return None;
+        }
+        let mut pages = vec![[0; PAGE_WORDS]; count];
+        let mut visited = 0;
+        for input in inputs {
+            input.accumulate(&mut pages)?;
+            visited += input.pages.len();
+        }
+        crate::compiler_work::record(|work| work.read_pages += visited as u64);
+        let mut result = Self::new();
+        for (index, page) in pages.into_iter().enumerate() {
+            if page != [0; PAGE_WORDS] {
+                result.len += page
+                    .iter()
+                    .map(|word| word.count_ones() as usize)
+                    .sum::<usize>();
+                result.pages.push((index, page));
+            }
+        }
+        Some(result)
+    }
+
+    fn accumulate(&self, pages: &mut [Page]) -> Option<()> {
+        for (index, source) in &self.pages {
+            let page = pages.get_mut(*index)?;
+            *page = std::array::from_fn(|i| page[i] | source[i]);
+        }
+        Some(())
+    }
+
     pub(crate) fn new() -> Self {
         Self::default()
     }

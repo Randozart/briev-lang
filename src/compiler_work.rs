@@ -15,6 +15,7 @@ pub(crate) struct Work {
     pub from_start: u64,
     pub definitions: u64,
     pub unions: MergeWork,
+    pub read_pages: u64,
     pub pending: MergeWork,
     pub enqueued: u64,
 }
@@ -84,6 +85,7 @@ impl Drop for Scope {
 impl Work {
     pub fn add_owner(&mut self, other: Self) {
         self.unions.add(other.unions);
+        self.read_pages += other.read_pages;
         self.pending.add(other.pending);
         self.enqueued += other.enqueued;
     }
@@ -92,7 +94,7 @@ impl Work {
         let u = self.unions;
         let p = self.pending;
         eprintln!(
-            "owner_work unions={} changed={} source_pages={} pending={} enqueued={} empty_unions={} unchanged_pages={} empty_pending={} pending_changed={} pending_pages={} pending_unchanged_pages={}",
+            "owner_work unions={} changed={} source_pages={} pending={} enqueued={} empty_unions={} unchanged_pages={} empty_pending={} pending_changed={} pending_pages={} pending_unchanged_pages={} bulk_read_pages={}",
             u.calls,
             u.changed,
             u.pages,
@@ -103,7 +105,8 @@ impl Work {
             p.empty,
             p.changed,
             p.pages,
-            p.unchanged_pages
+            p.unchanged_pages,
+            self.read_pages
         );
     }
 

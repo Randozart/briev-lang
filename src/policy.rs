@@ -283,8 +283,46 @@ fn modifiers_for_local(item: &mut TopLevel) -> bool {
 }
 
 fn require(modifiers: &mut Vec<crate::ast::Annotation>) {
+    // 2026-12-31: a local policy and an inherited policy can select the
+    // same obligation. Keep one marker until normalized settings replace it.
+    if modifiers
+        .iter()
+        .any(|a| a.name == crate::parser::policies::CONTRACT_REQUIREMENT)
+    {
+        return;
+    }
     modifiers.push(crate::ast::Annotation {
         name: crate::parser::policies::CONTRACT_REQUIREMENT.into(),
         value: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inherited_and_local_checks_compose_once_and_clear_before_lowering() {
+        let source = "defn read() -> Int {term 7;};";
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let mut items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap();
+        assert!(require_local(&mut items[0]));
+        let inherited = Inheritance {
+            strict: [1].into(),
+            edges: [(1, [2, 3].into()), (2, [3].into()), (3, [1].into())].into(),
+        };
+        inherited.apply(&mut items, &[Some(3)]);
+        let count = |item: &mut TopLevel| {
+            crate::parser::policies::modifiers(item)
+                .unwrap()
+                .iter()
+                .filter(|m| m.name == crate::parser::policies::CONTRACT_REQUIREMENT)
+                .count()
+        };
+        assert_eq!(count(&mut items[0]), 1);
+        finish_checks(&mut items);
+        assert_eq!(count(&mut items[0]), 0);
+    }
 }

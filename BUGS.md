@@ -1,3 +1,11 @@
+## 2026-12-31 — Declared method hidden by intrinsic result in final HIR
+
+At fb02f5f7a an object declaring Boolean `Count()` could pass checking
+while final HIR typed `b.Count#()` as the intrinsic integer result.
+[The regression](src/hir/typing.rs) checks the declared result, then renames
+the member and requires stale evidence to fail verification. Both lookup
+and re-annotation now follow the checker’s declared-member precedence.
+
 ## 2026-12-31 — Literal globals, member identity and object formatting
 
 At 8abde6180 the verifier skipped constant getters and callers that

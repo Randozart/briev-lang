@@ -833,7 +833,11 @@ pub(super) fn method_type(
     let Some(base) = receiver_base(receiver) else {
         return receiver.and_then(|_| fixed_method_result(name));
     };
-    let Some(candidates) = facts.methods.get(&(base.to_string(), name.to_string())) else {
+    // 2026-12-31: declared_member and checked dispatch strip the suffix
+    // for owner lookup. Keep the written name for intrinsic fallback until
+    // the final revision carries checked dispatch directly.
+    let lookup = name.trim_end_matches('#');
+    let Some(candidates) = facts.methods.get(&(base.to_string(), lookup.to_string())) else {
         return fixed_method_result(name);
     };
 
@@ -1197,6 +1201,29 @@ mod tests {
         );
         assert_eq!(resolved, 1, "field-source cast must resolve its lanes");
         let _ = program;
+    }
+
+    #[test]
+    fn declared_member_precedes_fixed_intrinsic_on_each_revision() {
+        let source = "obj Box { defn Count() -> Bool {term true;}; };
+                      defn read(b: Box) -> Bool {term b.Count#();};";
+        let (mut program, _) = annotated(source);
+        let typed = collect_typed(&mut program);
+        assert!(typed.contains(&("method".to_string(), Some(Type::bool_()))));
+        let universe = TypeUniverse::new();
+        let graph = CastingGraph::new();
+        crate::hir::verify::verify_typed(&program, &universe, &graph).unwrap();
+        let declared = program
+            .callables
+            .iter_mut()
+            .find(|f| f.name == "Count")
+            .unwrap();
+        declared.name = "other".into();
+        let err = crate::hir::verify::verify_typed(&program, &universe, &graph).unwrap_err();
+        assert!(err.contains("method result"), "{err}");
+        annotate_types(&mut program, &universe, &graph);
+        let typed = collect_typed(&mut program);
+        assert!(typed.contains(&("method".to_string(), Some(Type::int()))));
     }
 
     #[test]
