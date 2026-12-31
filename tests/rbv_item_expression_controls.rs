@@ -42,7 +42,7 @@ fn b_each_item_expression_controls_render_and_update() {
     );
     let html = std::fs::read_to_string(out.join("rbv_item_expression_controls.html")).unwrap();
     assert!(
-        html.contains("itemSplitAnd") && html.contains("itemCompare"),
+        html.contains("visible: item =>") && html.contains("itemCompare"),
         "generated page must include the bounded item evaluator"
     );
 

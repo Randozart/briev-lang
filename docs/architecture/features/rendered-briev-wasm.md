@@ -153,18 +153,7 @@ target's Briev parameter types by the frontend; per-item `b-each` triggers
 evaluate their item expressions and then pass every argument through the same
 `_writeString`/numeric/bool marshaller as top-level triggers.
 
-`b-show` and `b-hide` evaluate a bounded pure condition (`field`,
-`field <op> <literal>`, a literal, `!condition`, or a conjunction of those with
-`&&`). The shim registers an effect for every distinct referenced field and
-re-evaluates the whole condition when any one flushes, so a two-field
-conjunction cannot leave stale visibility when its second field changes.
-Inside a `b-each` row, item expressions use the same bounded grammar rooted at
-the current item (`row`, `row.field`, literals); string-literal comparisons,
-leading negation and conjunctions are evaluated without JavaScript `eval` by
-the generated item evaluator. The item evaluator intentionally stays
-item-field-only: component mounts are rewritten to qualified state keys and
-resolved through the ordinary binding table before rendering, while an item
-expression cannot reach surrounding global state.
+The [visibility parser](../../../src/view_compiler.rs) builds a shared condition tree for `b-show` and `b-hide`. Comparison terms and groups can be negated. Conjunction binds more tightly than disjunction. Validation and liveness traverse every branch. The [web generator](../../../src/glue/web_generator.rs) registers one effect per distinct field and evaluates constant conditions at initialization. It emits predicates for both keyed collections and scalar vectors from that same tree. Each row resolves only the item and its direct fields. Hiding inverts the entire result. No runtime parsing of Boolean operators or JavaScript `eval` is needed.
 
 The key property: **no JS runs unless a transaction actually commits.** Briev's convergence semantics guarantee that if the pre-condition is false, the transaction body does not execute and `__web_flush_state` is never called. Zero overhead in the idle state.
 

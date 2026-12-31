@@ -38,6 +38,8 @@ txn flip [ready == 1 && flipped == 0][flipped == 1] {
 <button id="flip" b-trigger:click="flip">flip</button>
 <div b-each:row="rows" b-key="row.id">
     <span class="item" b-class="{ 'read': row.kind == 'read', 'ready': row.visible }" b-show="row.kind == 'read' && !row.hidden" b-text="row.id">x</span>
+    <i class="either" b-show="row.kind == 'write' || (row.visible && !row.hidden)">either</i>
+    <i class="inverse" b-hide="row.kind == 'write' || (row.visible && !row.hidden)">inverse</i>
 </div>
 </main>
 </view>

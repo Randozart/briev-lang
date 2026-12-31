@@ -26,7 +26,7 @@ fn js_literal(s: &str) -> String {
     if (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
         || (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
     {
-        format!("\"{}\"", &s[1..s.len() - 1])
+        serde_json::to_string(&s[1..s.len() - 1]).expect("string literal")
     } else {
         s.to_string()
     }
@@ -46,42 +46,56 @@ const MARSHAL_TXN_ARG_JS: &str = r#"  _marshalTxnArg(kind, value) {
   }
 "#;
 
-/// Render a validated visibility-condition tree as a JS expression over the
-/// per-binding local variables created by `binding_to_js`. Field identifiers
-/// are resolved before this call; an absent entry is a compiler bug made
-/// explicit as `undefined` rather than a silent truthy value.
+/// A row predicate and a top-level effect share the same operator tree.
+/// Only the field source and the existing equality conventions differ.
 fn view_condition_js(
     condition: &crate::view_compiler::ViewCondition,
     vars: &[(String, u32, String)],
+    row: bool,
 ) -> String {
     use crate::view_compiler::ViewCondition;
+    let field_js = |field: &str| {
+        if row {
+            return format!("itemValue({field:?}, item)");
+        }
+        vars.iter()
+            .find(|(name, _, _)| name == field)
+            .map(|(_, _, var)| var.clone())
+            .unwrap_or_else(|| "undefined".into())
+    };
     match condition {
         ViewCondition::Literal(lit) => js_literal(lit),
-        ViewCondition::Field(field) => {
-            let var = vars
-                .iter()
-                .find(|(name, _, _)| name == field)
-                .map(|(_, _, var)| var.as_str())
-                .unwrap_or("undefined");
-            format!("Boolean({var})")
-        }
+        ViewCondition::Field(field) => format!("Boolean({})", field_js(field)),
         ViewCondition::Compare { field, op, literal } => {
-            let var = vars
-                .iter()
-                .find(|(name, _, _)| name == field)
-                .map(|(_, _, var)| var.as_str())
-                .unwrap_or("undefined");
-            format!("{var} {op} {}", js_literal(literal))
+            let op = match (row, op.as_str()) {
+                (true, "==") => "===",
+                (true, "!=") => "!==",
+                (_, op) => op,
+            };
+            format!("{} {op} {}", field_js(field), js_literal(literal))
         }
-        ViewCondition::Not(inner) => format!("!({})", view_condition_js(inner, vars)),
-        ViewCondition::And(terms) => {
-            let parts: Vec<String> = terms
+        ViewCondition::Not(inner) => format!("!({})", view_condition_js(inner, vars, row)),
+        ViewCondition::And(terms) | ViewCondition::Or(terms) => {
+            let separator = if matches!(condition, ViewCondition::Or(_)) {
+                " || "
+            } else {
+                " && "
+            };
+            let parts: Vec<_> = terms
                 .iter()
-                .map(|term| view_condition_js(term, vars))
+                .map(|term| view_condition_js(term, vars, row))
                 .collect();
-            format!("({})", parts.join(" && "))
+            format!("({})", parts.join(separator))
         }
     }
+}
+
+fn item_visibility_js(condition: &crate::view_compiler::ViewCondition, hidden: bool) -> String {
+    let invert = if hidden { "!" } else { "" };
+    format!(
+        ", visible: item => {invert}({})",
+        view_condition_js(condition, &[], true)
+    )
 }
 
 /// 2026-10-06 (Phase 3, `.rbv` servable): build the page wrapper for a
@@ -936,9 +950,8 @@ export async function createApp(wasmBytes) {{
     }
 
     /// Emit the bounded item-expression evaluator shared by the scalar-vector
-    /// and collection `b-each` renderers. This mirrors `b-show`'s validated
-    /// field/literal, negation and `&&` grammar without invoking JavaScript
-    /// `eval`; unsupported expressions never reach code generation.
+    /// and collection `b-each` renderers. Visibility predicates are compiled
+    /// separately so the browser never reparses Boolean syntax per item.
     fn item_expression_evaluator_js(&self, item_name: &str) -> String {
         format!(
             r#"const itemValue = (token, item) => {{
@@ -952,23 +965,6 @@ export async function createApp(wasmBytes) {{
   if (token !== "" && !Number.isNaN(Number(token))) return Number(token);
   return undefined;
 }};
-const itemSplitAnd = (expr) => {{
-  const parts = [];
-  let start = 0;
-  let quote = 0;
-  for (let i = 0; i < expr.length; i++) {{
-    const c = expr.charCodeAt(i);
-    if (quote) {{ if (c === quote) quote = 0; continue; }}
-    if (c === 39 || c === 34) {{ quote = c; continue; }}
-    if (c === 38 && expr.charCodeAt(i + 1) === 38) {{
-      parts.push(expr.slice(start, i));
-      i++;
-      start = i + 1;
-    }}
-  }}
-  parts.push(expr.slice(start));
-  return parts;
-}};
 const itemCompare = (expr) => {{
   let quote = 0;
   for (let i = 0; i < expr.length; i++) {{
@@ -981,7 +977,7 @@ const itemCompare = (expr) => {{
   }}
   return null;
 }};
-const itemAtom = (expr, item) => {{
+const evalItem = (expr, item) => {{
   const e = expr.trim();
   const direct = itemValue(e, item);
   if (direct !== undefined) return direct;
@@ -999,15 +995,6 @@ const itemAtom = (expr, item) => {{
     case ">": return lv > rv;
   }}
   return false;
-}};
-const evalItem = (expr, item) => {{
-  const parts = itemSplitAnd(expr.trim());
-  if (parts.length > 1) return parts.every((part) => Boolean(evalItem(part, item)));
-  let e = parts[0].trim();
-  let negated = false;
-  while (e.startsWith("!")) {{ negated = !negated; e = e.slice(1).trim(); }}
-  const value = itemAtom(e, item);
-  return negated ? !Boolean(value) : value;
 }};"#,
             item_name = item_name
         )
@@ -1046,7 +1033,9 @@ const evalItem = (expr, item) => {{
                         ("text", signal.as_str())
                     }
                     crate::view_compiler::ItemDirective::Class { .. } => ("class", ""),
-                    crate::view_compiler::ItemDirective::Show { expr } => ("show", expr.as_str()),
+                    crate::view_compiler::ItemDirective::Show { expr, .. } => {
+                        ("show", expr.as_str())
+                    }
                     crate::view_compiler::ItemDirective::When { expr } => ("when", expr.as_str()),
                     crate::view_compiler::ItemDirective::Trigger { .. } => ("trigger", ""),
                     crate::view_compiler::ItemDirective::Style { value, .. } => {
@@ -1057,6 +1046,9 @@ const evalItem = (expr, item) => {{
                     }
                 };
                 let extra = match &ib.directive {
+                    crate::view_compiler::ItemDirective::Show {
+                        condition, hidden, ..
+                    } => item_visibility_js(condition, *hidden),
                     crate::view_compiler::ItemDirective::Trigger { event, txn, params } => {
                         self.item_trigger_metadata(event, txn, params)
                     }
@@ -1148,7 +1140,7 @@ const evalItem = (expr, item) => {{
              \x20             else if (ib.kind === \"class\") {{ for (const [name, expr] of (ib.cls || [])) target.classList.toggle(name, Boolean(evalItem(expr, item))); }}\n\
              \x20             else if (ib.kind === \"style\") target.style.setProperty(ib.name, evalItem(ib.expr, item));\n\
              \x20             else if (ib.kind === \"attr\") target.setAttribute(ib.name, evalItem(ib.expr, item));\n\
-             \x20             else if (ib.kind === \"show\") target.style.display = evalItem(ib.expr, item) ? '' : 'none';\n\
+             \x20             else if (ib.kind === \"show\") target.style.display = ib.visible(item) ? '' : 'none';\n\
              \x20             else if (ib.kind === \"when\") target.style.display = evalItem(ib.expr, item) ? '' : 'none';\n\
              \x20             else if (ib.kind === \"trigger\" && bindTriggers) {{\n\
              \x20               target.addEventListener(ib.event, () => this._txn(ib.txn)(...(ib.params.length ? ib.params.map(p => evalItem(p, el.__brievItem)) : [el.__brievItem]).map((v, i) => this._marshalTxnArg((ib.paramKinds || [])[i], v))));\n\
@@ -1280,9 +1272,6 @@ const evalItem = (expr, item) => {{
             return String::new();
         };
         let referenced = condition.fields();
-        if referenced.is_empty() {
-            return String::new();
-        }
         let mut vars: Vec<(String, u32, String)> = Vec::with_capacity(referenced.len());
         for (index, field) in referenced.iter().enumerate() {
             let Some(handle) = self.field_handle_for_signal(field) else {
@@ -1290,7 +1279,7 @@ const evalItem = (expr, item) => {{
             };
             vars.push(((*field).to_string(), handle, format!("__briev_v{index}")));
         }
-        let cond = view_condition_js(&condition, &vars);
+        let cond = view_condition_js(&condition, &vars, false);
         let hidden_lit = if hidden { "true" } else { "false" };
         let mut js = format!(
             "(() => {{\n\
@@ -1305,6 +1294,9 @@ const evalItem = (expr, item) => {{
             "          el.style.display = ({hidden_lit} ? !({cond}) : ({cond})) ? '' : 'none';\n"
         ));
         js.push_str("        };\n");
+        if vars.is_empty() {
+            js.push_str("        applyVisibility();\n");
+        }
         for (_, handle, var) in &vars {
             js.push_str(&format!(
                 "        this._registerViewEffect({handle}, (value) => {{ {var} = value; applyVisibility(); }});\n"
@@ -1558,7 +1550,7 @@ const evalItem = (expr, item) => {{
                                 ("text", signal.as_str())
                             }
                             crate::view_compiler::ItemDirective::Class { .. } => ("class", ""),
-                            crate::view_compiler::ItemDirective::Show { expr } => {
+                            crate::view_compiler::ItemDirective::Show { expr, .. } => {
                                 ("show", expr.as_str())
                             }
                             crate::view_compiler::ItemDirective::When { expr } => {
@@ -1573,6 +1565,9 @@ const evalItem = (expr, item) => {{
                             }
                         };
                         let extra = match &ib.directive {
+                            crate::view_compiler::ItemDirective::Show {
+                                condition, hidden, ..
+                            } => item_visibility_js(condition, *hidden),
                             crate::view_compiler::ItemDirective::Trigger { event, txn, params } => {
                                 self.item_trigger_metadata(event, txn, params)
                             }
@@ -1628,7 +1623,7 @@ const evalItem = (expr, item) => {{
                      \x20             }} else if (ib.kind === \"style\") target.style.setProperty(ib.name, evalItem(ib.expr, item));\n\
                      \x20             else if (ib.kind === \"attr\") target.setAttribute(ib.name, evalItem(ib.expr, item));\n\
                      \x20             else if (ib.kind === \"show\" || ib.kind === \"when\") {{\n\
-                     \x20               target.style.display = evalItem(ib.expr, item) ? \"\" : \"none\";\n\
+                     \x20               target.style.display = (ib.kind === \"show\" ? ib.visible(item) : evalItem(ib.expr, item)) ? \"\" : \"none\";\n\
                      \x20             }} else if (ib.kind === \"trigger\" && bindTriggers) {{\n\
                      \x20               target.addEventListener(ib.event, () => this._txn(ib.txn)(...(ib.params.length ? ib.params.map(p => evalItem(p, el.__brievItem)) : [el.__brievItem]).map((v, i) => this._marshalTxnArg((ib.paramKinds || [])[i], v))));\n\
                      \x20             }}\n\

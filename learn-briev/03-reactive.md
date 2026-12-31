@@ -70,3 +70,13 @@ Set the initial count to 11. The error branch prints `Over capacity` and exits w
 What if the batch could be zero? Before running such a version, add a guard requiring a positive batch for delivery and a separate error case for a nonpositive batch while space remains. Otherwise the same state could repeat forever.
 
 [Reactive recipes](../docs/guides/reactive-recipes.md) · [Node semantics](../spec/SPEC.md#94-nodes)
+
+## Show a control when either condition holds
+
+In a rendered Briev view, a dock can show a warning while a load is too large or the gate is closed. With Boolean fields `ready` and `closed` and an integer `loaded`, try this inside `<view>`.
+
+```html
+<p b-show="ready && (loaded > 10 || closed)">Check the dock.</p>
+```
+
+Change only `closed` and the warning updates. Without parentheses, `&&` binds first, so a closed gate would show the warning even before the dock was ready. Use `b-hide` to invert the whole condition.

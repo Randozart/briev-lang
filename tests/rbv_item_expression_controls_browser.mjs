@@ -48,6 +48,10 @@ try {
     await page.goto(pathToFileURL(pagePath).href, { waitUntil: 'load' });
     await page.waitForFunction(() => document.querySelectorAll('.item').length === 3, null, { timeout: 8000 });
 
+    const visible = (selector) => page.evaluate((s) =>
+        [...document.querySelectorAll(s)].map(el => el.style.display !== 'none'), selector);
+    assert.deepEqual(await visible('.either'), [true, true, false]);
+    assert.deepEqual(await visible('.inverse'), [false, false, true]);
     const readState = () => page.evaluate(() => [...document.querySelectorAll('.item')].map((el) => ({
         text: el.textContent.trim(),
         read: el.classList.contains('read'),
@@ -76,6 +80,8 @@ try {
         { text: 'beta', read: true, ready: true, shown: true },
         { text: 'gamma', read: true, ready: true, shown: true },
     ]);
+    assert.deepEqual(await visible('.either'), [true, true, true]);
+    assert.deepEqual(await visible('.inverse'), [false, false, false]);
     assert.equal(await page.evaluate(() => {
         const nodes = [...document.querySelectorAll('.item')];
         return nodes.every((node, i) => node === window.__itemExpressionNodes[i]);

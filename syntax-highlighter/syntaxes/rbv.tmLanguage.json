@@ -136,6 +136,36 @@
     "briev-bindings": {
       "patterns": [
         {
+          "begin": "\\b(b-show|b-hide)(=)([\"\\x27])",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.other.attribute-name.briev"
+            },
+            "2": {
+              "name": "punctuation.separator.key-value.briev"
+            }
+          },
+          "end": "\\3",
+          "patterns": [
+            {
+              "match": "'[^']*'|\"[^\"]*\"",
+              "name": "string.quoted.briev"
+            },
+            {
+              "match": "&&|\\|\\||!(?!=)",
+              "name": "keyword.operator.logical.briev"
+            },
+            {
+              "match": "==|!=|<=|>=|<|>",
+              "name": "keyword.operator.comparison.briev"
+            },
+            {
+              "match": "[()]",
+              "name": "punctuation.section.group.briev"
+            }
+          ]
+        },
+        {
           "match": "\\b(b-[a-z0-9\\-]+)(:([a-z0-9\\-]+))?(=)(\"[^\"]*\")",
           "captures": {
             "1": {

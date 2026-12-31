@@ -1,3 +1,7 @@
+## 2026-12-31 — RBV visibility required mirrored state for alternatives
+
+The Hall could not express `school <= 2 || school == 5`. The bounded grammar deliberately excluded alternatives. [Grouped visibility](docs/plans/2026-12-31-190040-rbv-visibility-or.md) now shares one operator tree across page and row bindings. Literal-only conditions also apply without waiting for a field update.
+
 ## 2026-12-31 — Java and Lua native conversion failures (#342)
 
 The boundary fixture exposed integer prototypes for C strings and Python

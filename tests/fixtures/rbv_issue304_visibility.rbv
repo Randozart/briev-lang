@@ -31,4 +31,10 @@ txn restoreOther [other == false][other == true] {
 <div id="compare-show" b-show="other == true">compare show</div>
 <div id="literal-show" b-show="true">literal show</div>
 <div id="class-target" b-class="{ 'active': flag }">class target</div>
+<div id="alternative" b-show="flag || !other">either</div>
+<div id="inverse" b-hide="flag || !other">neither</div>
+<div id="binding-order" b-show="flag || other && false">precedence</div>
+<div id="grouped" b-show="!(flag || other) && true">neither set</div>
+<div id="constant" b-show="false || !true">never</div>
+<div id="constant-hide" b-hide="false || true">never</div>
 </view>

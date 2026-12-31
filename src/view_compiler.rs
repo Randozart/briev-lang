@@ -145,6 +145,8 @@ pub enum ItemDirective {
     },
     Show {
         expr: String,
+        hidden: bool,
+        condition: ViewCondition,
     },
     When {
         expr: String,
@@ -848,16 +850,8 @@ impl ViewCompiler {
                         });
                     }
                 }
-            } else if attr.starts_with("b-show") {
-                if let Some(expr) = self.extract_attr_value(tag, "b-show") {
-                    match self.check_item_condition(&expr, item_name) {
-                        Ok(()) => out.push(ItemBinding {
-                            marker,
-                            directive: ItemDirective::Show { expr },
-                        }),
-                        Err(msg) => self.validation_errors.push(msg),
-                    }
-                }
+            } else if attr.starts_with("b-show") || attr.starts_with("b-hide") {
+                out.extend(self.item_visibility(tag, attr, marker, item_name));
             } else if attr.starts_with("b-when") {
                 if let Some(expr) = self.extract_attr_value(tag, "b-when") {
                     match self.check_item_expr(&expr, item_name) {
@@ -1008,6 +1002,30 @@ impl ViewCompiler {
             || Self::is_quoted_literal(value)
     }
 
+    fn item_visibility(
+        &mut self,
+        tag: &str,
+        attr: &str,
+        marker: usize,
+        item_name: &str,
+    ) -> Option<ItemBinding> {
+        let hidden = attr.starts_with("b-hide");
+        let name = if hidden { "b-hide" } else { "b-show" };
+        let expr = self.extract_attr_value(tag, name)?;
+        let condition = self
+            .check_item_condition(&expr, item_name)
+            .map_err(|msg| self.validation_errors.push(msg))
+            .ok()?;
+        Some(ItemBinding {
+            marker,
+            directive: ItemDirective::Show {
+                expr,
+                hidden,
+                condition,
+            },
+        })
+    }
+
     /// Validate the field list shared by scalar item expressions and full
     /// item visibility conditions. Every referenced field must be the current
     /// item or one of its direct fields.
@@ -1031,21 +1049,19 @@ impl ViewCompiler {
     /// comparisons, but not negation or conjunctions. Global state fields
     /// remain unsupported until component-scoped state lands.
     fn check_item_expr(&self, expr: &str, item_name: &str) -> Result<(), String> {
-        let condition =
-            parse_view_condition(expr).map_err(|_| self.unsupported_item_msg(expr, item_name))?;
-        if matches!(condition, ViewCondition::Not(_) | ViewCondition::And(_)) {
-            return Err(self.unsupported_item_msg(expr, item_name));
-        }
+        let condition = parse_view_condition_atom(expr.trim(), expr)
+            .map_err(|_| self.unsupported_item_msg(expr, item_name))?;
         self.check_item_condition_fields(&condition, expr, item_name)
     }
 
     /// Validate an item-scoped `b-show` condition with the same bounded
     /// grammar as global visibility: fields, literals, comparisons, leading
-    /// `!`, and `&&` conjunctions, all rooted at the current item.
-    fn check_item_condition(&self, expr: &str, item_name: &str) -> Result<(), String> {
+    /// `!`, `&&`, `||` and grouping, all rooted at the current item.
+    fn check_item_condition(&self, expr: &str, item_name: &str) -> Result<ViewCondition, String> {
         let condition =
             parse_view_condition(expr).map_err(|_| self.unsupported_item_msg(expr, item_name))?;
-        self.check_item_condition_fields(&condition, expr, item_name)
+        self.check_item_condition_fields(&condition, expr, item_name)?;
+        Ok(condition)
     }
 
     /// Is `expr` a direct field projection of the current b-each item
@@ -1063,7 +1079,7 @@ impl ViewCompiler {
         format!(
             "item-scoped expression '{}' is unsupported in b-each — expected `{}`, \
              `{}.field`, a literal, or a bounded `field <op> <literal>` comparison \
-             rooted at `{}` (b-show also accepts `!` and `&&`); global state \
+             rooted at `{}` (visibility also accepts `!`, `&&`, `||` and grouping); global state \
              fields remain unsupported until component-scoped state lands",
             expr, item_name, item_name, item_name
         )
@@ -1085,51 +1101,43 @@ impl ViewCompiler {
         let mut pos = 0;
         let bytes = html.as_bytes();
         while pos < bytes.len() {
-            if bytes[pos] == b'<'
+            let tag_start = bytes[pos] == b'<'
                 && bytes
                     .get(pos + 1)
-                    .map(|&b| b.is_ascii_alphabetic() || b == b'!')
-                    .unwrap_or(false)
-            {
-                if let Some((tag, end_pos)) = self.parse_tag(&html[pos..]) {
-                    let tag_str = &html[pos..pos + end_pos];
-                    let tag_lower = tag_str.to_lowercase();
-                    if tag_lower.starts_with('/') || tag_lower.starts_with('!') {
-                        result.push_str(tag_str);
-                        pos += end_pos;
-                        continue;
-                    }
-                    let has_directive = tag_lower.contains("b-text")
-                        || tag_lower.contains("b-class")
-                        || tag_lower.contains("b-show")
-                        || tag_lower.contains("b-when")
-                        || tag_lower.contains("b-trigger")
-                        || tag_lower.contains("b-on")
-                        || tag_lower.contains("b-attr")
-                        || tag_lower.contains("b-style");
-                    if has_directive {
-                        let marker = *marker_counter;
-                        *marker_counter += 1;
-                        // Inject data-itm before the closing `>`.
-                        let inject_at = tag_str.rfind('>').unwrap_or(end_pos - 1);
-                        let marked = format!(
-                            "{} data-itm=\"{}\"{}",
-                            &tag_str[..inject_at],
-                            marker,
-                            &tag_str[inject_at..]
-                        );
-                        result.push_str(&marked);
-                        self.capture_item_directives(tag_str, marker, item_name, out);
-                    } else {
-                        result.push_str(tag_str);
-                    }
-                    pos += end_pos;
-                    continue;
-                }
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'!');
+            let Some((_, len)) = tag_start.then(|| self.parse_tag(&html[pos..])).flatten() else {
+                let character = html[pos..].chars().next().unwrap_or(' ');
+                result.push(character);
+                pos += character.len_utf8();
+                continue;
+            };
+            let tag_str = &html[pos..pos + len];
+            pos += len;
+            let tag_lower = tag_str.to_ascii_lowercase();
+            let has_directive = [
+                "b-text",
+                "b-class",
+                "b-show",
+                "b-hide",
+                "b-when",
+                "b-trigger",
+                "b-on",
+                "b-attr",
+                "b-style",
+            ]
+            .iter()
+            .any(|name| tag_lower.contains(name));
+            if tag_lower.starts_with("<!") || !has_directive {
+                result.push_str(tag_str);
+                continue;
             }
-            let character = html[pos..].chars().next().unwrap_or(' ');
-            result.push(character);
-            pos += character.len_utf8();
+            let marker = *marker_counter;
+            *marker_counter += 1;
+            let inject_at = tag_str.rfind('>').unwrap_or(len - 1);
+            result.push_str(&tag_str[..inject_at]);
+            result.push_str(&format!(" data-itm=\"{marker}\""));
+            result.push_str(&tag_str[inject_at..]);
+            self.capture_item_directives(tag_str, marker, item_name, out);
         }
         result
     }
@@ -1699,7 +1707,7 @@ impl ViewCompiler {
 
     /// Validate visibility expressions separately from `validate_directives` so
     /// the directive dispatcher stays under its complexity budget. `b-show` and
-    /// `b-hide` accept the bounded unary/conjunction grammar; `b-when` keeps
+    /// `b-hide` accept the bounded Boolean grammar; `b-when` keeps
     /// the original single-term bounded grammar.
     fn validate_visibility_directives(&self, tag: &str) -> Option<String> {
         for directive in ["b-show", "b-hide"] {
@@ -1898,11 +1906,8 @@ impl Default for ViewCompiler {
 
 /// A bounded, pure visibility condition accepted by `b-show`/`b-hide`.
 ///
-/// The grammar is intentionally small: conjunction of unary terms where each
-/// term is an optional `!` over a field, a `field <op> literal` comparison, or
-/// a literal. It gives validation, liveness/SRBV discovery and the JS emitter
-/// one deterministic tree; calls, ternaries, disjunction and string concat stay
-/// compile errors instead of becoming silently dead DOM.
+/// Comparisons remain atomic under negation. Groups, AND and OR share
+/// one tree for scope checking, reactive dependency discovery and emission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewCondition {
     Literal(String),
@@ -1914,6 +1919,7 @@ pub enum ViewCondition {
     },
     Not(Box<ViewCondition>),
     And(Vec<ViewCondition>),
+    Or(Vec<ViewCondition>),
 }
 
 impl ViewCondition {
@@ -1936,7 +1942,9 @@ impl ViewCondition {
             ViewCondition::Field(field) => remember(field),
             ViewCondition::Compare { field, .. } => remember(field),
             ViewCondition::Not(inner) => inner.collect_fields(out),
-            ViewCondition::And(terms) => terms.iter().for_each(|term| term.collect_fields(out)),
+            ViewCondition::And(terms) | ViewCondition::Or(terms) => {
+                terms.iter().for_each(|term| term.collect_fields(out));
+            }
         }
     }
 }
@@ -1990,39 +1998,90 @@ fn view_html_tag_kind<'a>(inner: &'a str, raw: &str) -> ViewHtmlTag<'a> {
 
 fn view_condition_error(expr: &str) -> String {
     format!(
-        "view expression '{}' is unsupported (Phase 2 directives) — only `field`,          `field <op> <literal>`, a literal, `!condition`, or a conjunction          `condition && condition`; calls, ternaries, disjunction, and string          concat remain unsupported",
-        expr
+        "view expression '{expr}' is unsupported. Combine fields, literals or \
+         field-to-literal comparisons with negation (!), conjunction (&&), \
+         disjunction (||) and parentheses. Compute other expressions in a field."
     )
 }
 
-fn split_view_conjunction(expr: &str) -> Vec<&str> {
-    let bytes = expr.as_bytes();
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let byte = bytes[i];
-        if let Some(open) = quote {
-            quote = (byte != open).then_some(open);
-            i += 1;
-            continue;
-        }
-        if byte == b'"' || byte == b'\'' {
-            quote = Some(byte);
-            i += 1;
-            continue;
-        }
-        if byte == b'&' && bytes.get(i + 1) == Some(&b'&') {
-            parts.push(&expr[start..i]);
-            i += 2;
-            start = i;
-            continue;
-        }
-        i += 1;
+/// Consume only visibility syntax. Preserve the full input for diagnostics.
+struct VisibilityParser<'a> {
+    full: &'a str,
+    rest: &'a str,
+}
+
+impl VisibilityParser<'_> {
+    fn take(&mut self, token: &str) -> bool {
+        let Some(rest) = self.rest.trim_start().strip_prefix(token) else {
+            return false;
+        };
+        self.rest = rest.trim_start();
+        true
     }
-    parts.push(&expr[start..]);
-    parts
+
+    fn disjunction(&mut self, depth: usize) -> Result<ViewCondition, String> {
+        let first = self.conjunction(depth)?;
+        if !self.take("||") {
+            return Ok(first);
+        }
+        let mut terms = vec![first, self.conjunction(depth)?];
+        while self.take("||") {
+            terms.push(self.conjunction(depth)?);
+        }
+        Ok(ViewCondition::Or(terms))
+    }
+
+    fn conjunction(&mut self, depth: usize) -> Result<ViewCondition, String> {
+        let first = self.unary(depth)?;
+        if !self.take("&&") {
+            return Ok(first);
+        }
+        let mut terms = vec![first, self.unary(depth)?];
+        while self.take("&&") {
+            terms.push(self.unary(depth)?);
+        }
+        Ok(ViewCondition::And(terms))
+    }
+
+    fn unary(&mut self, depth: usize) -> Result<ViewCondition, String> {
+        let mut negated = false;
+        while self.take("!") {
+            negated = !negated;
+        }
+        let term = if self.take("(") {
+            if depth >= 64 {
+                return Err("Visibility conditions allow 64 nested groups. Move part of the condition into a field.".into());
+            }
+            let inner = self.disjunction(depth + 1)?;
+            if !self.take(")") {
+                return Err(view_condition_error(self.full));
+            }
+            inner
+        } else {
+            let (atom, rest) = self.rest.split_at(visibility_atom_end(self.rest));
+            self.rest = rest;
+            parse_view_condition_atom(atom.trim(), self.full)?
+        };
+        Ok(if negated {
+            ViewCondition::Not(Box::new(term))
+        } else {
+            term
+        })
+    }
+}
+
+/// Ignore punctuation inside quoted comparison values.
+fn visibility_atom_end(input: &str) -> usize {
+    let mut quote = None;
+    for (i, c) in input.char_indices() {
+        match (quote, c) {
+            (Some(start), _) if start == c => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | ')' | '&' | '|') => return i,
+            _ => {}
+        }
+    }
+    input.len()
 }
 
 fn parse_view_comparison(atom: &str) -> Option<(&str, &str, &str)> {
@@ -2036,11 +2095,11 @@ fn parse_view_comparison(atom: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn parse_view_condition_atom(atom: &str, full: &str) -> Result<ViewCondition, String> {
-    if view_identifier(atom) {
-        return Ok(ViewCondition::Field(atom.to_string()));
-    }
     if view_literal(atom) {
         return Ok(ViewCondition::Literal(atom.to_string()));
+    }
+    if view_identifier(atom) {
+        return Ok(ViewCondition::Field(atom.to_string()));
     }
     let Some((left, op, right)) = parse_view_comparison(atom) else {
         return Err(view_condition_error(full));
@@ -2061,35 +2120,15 @@ pub fn parse_view_condition(expr: &str) -> Result<ViewCondition, String> {
     if full.is_empty() {
         return Err("empty view expression".to_string());
     }
-    let parts = split_view_conjunction(full);
-    let mut terms = Vec::with_capacity(parts.len());
-    for part in parts {
-        let mut atom = part.trim();
-        if atom.is_empty() {
-            return Err(view_condition_error(full));
-        }
-        let mut negated = false;
-        while let Some(rest) = atom.strip_prefix('!') {
-            negated = !negated;
-            atom = rest.trim_start();
-        }
-        if atom.is_empty() {
-            return Err(view_condition_error(full));
-        }
-        let parsed = parse_view_condition_atom(atom, full)?;
-        terms.push(if negated {
-            ViewCondition::Not(Box::new(parsed))
-        } else {
-            parsed
-        });
+    let mut parser = VisibilityParser { full, rest: full };
+    let condition = parser.disjunction(0)?;
+    if !parser.rest.trim().is_empty() {
+        return Err(view_condition_error(full));
     }
-    if terms.len() == 1 {
-        return Ok(terms.remove(0));
-    }
-    Ok(ViewCondition::And(terms))
+    Ok(condition)
 }
 
-/// All field names referenced by a view condition, including every conjunct.
+/// All field names referenced by a view condition, including every alternative.
 /// Falls back to the historical first-token extraction for malformed manually
 /// constructed bindings so downstream liveness never drops an existing field.
 pub fn view_condition_fields(expr: &str) -> Vec<String> {
@@ -2994,7 +3033,7 @@ mod tests {
             .expect("b-each binding");
         assert!(item_bindings.iter().any(|binding| matches!(
             &binding.directive,
-            ItemDirective::Show { expr } if expr == "row.kind == 'read' && !row.hidden"
+            ItemDirective::Show { expr, hidden: false, .. } if expr == "row.kind == 'read' && !row.hidden"
         )));
         assert!(item_bindings.iter().any(|binding| matches!(
             &binding.directive,
@@ -3323,8 +3362,74 @@ mod tests {
     }
 
     #[test]
+    fn visibility_precedence_grouping_and_dependencies() {
+        use ViewCondition::{And, Field, Not, Or};
+        let field = |s: &str| Field(s.into());
+        assert_eq!(
+            parse_view_condition("a||b && !c").unwrap(),
+            Or(vec![
+                field("a"),
+                And(vec![field("b"), Not(Box::new(field("c")))])
+            ])
+        );
+        assert_eq!(
+            parse_view_condition("!(a || b) && c").unwrap(),
+            And(vec![
+                Not(Box::new(Or(vec![field("a"), field("b")]))),
+                field("c")
+            ])
+        );
+        assert_eq!(
+            view_condition_fields("school <= 2 || school == 5"),
+            ["school"]
+        );
+        assert_eq!(
+            view_condition_fields("true || (label == 'α || (β) &&' && !ready) || label == 'x'"),
+            ["label", "ready"]
+        );
+        assert!(parse_view_condition(&format!("{}x{}", "(".repeat(64), ")".repeat(64))).is_ok());
+        assert!(parse_view_condition(&format!("{}x{}", "(".repeat(65), ")".repeat(65))).is_err());
+    }
+
+    #[test]
+    fn visibility_alternatives_preserve_item_scope_and_scalar_rules() {
+        let vc = ViewCompiler::new();
+        assert!(
+            vc.check_item_condition("row.visible || (row.id == 1 && !row.hidden)", "row")
+                .is_ok()
+        );
+        assert!(
+            vc.check_item_condition("row.visible || global", "row")
+                .is_err()
+        );
+        assert!(
+            vc.check_item_expr("row.visible || row.hidden", "row")
+                .is_err()
+        );
+        assert!(vc.check_item_expr("(row.visible)", "row").is_err());
+        assert!(
+            vc.validate_visibility_directives(r#"<p b-when="a || b">"#)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn b_show_rejects_unsafe_visibility_expressions_with_fix_hint() {
-        for expr in ["pick()", "a || b", "a + b", "a &&"] {
+        for expr in [
+            "pick()",
+            "a ||",
+            "a + b",
+            "a &&",
+            "|| b",
+            "a | b",
+            "a ||| b",
+            "a || && b",
+            "(a || b",
+            "a || ()",
+            "a || b)",
+            "a || pick()",
+            "a || b ? x : y",
+        ] {
             let mut vc = ViewCompiler::new();
             let html = format!(r#"<div b-show="{expr}">x</div>"#);
             let (_, _, diagnostics) = vc.compile(&html);

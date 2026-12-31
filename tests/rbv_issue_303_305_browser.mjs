@@ -114,6 +114,8 @@ try {
     });
     assert.equal(await page.locator('#class-target').evaluate((el) => el.classList.contains('active')), false);
 
+    await visibilityIs({ alternative: false, inverse: true, 'binding-order': false,
+        grouped: false, constant: false, 'constant-hide': false });
     await page.locator('#set-flag').click();
     await page.waitForFunction(() => document.getElementById('flag-state')?.textContent.trim() === 'true');
     await visibilityIs({
@@ -126,6 +128,7 @@ try {
     });
     assert.equal(await page.locator('#class-target').evaluate((el) => el.classList.contains('active')), true);
 
+    await visibilityIs({ alternative: true, inverse: false, 'binding-order': true });
     await page.locator('#clear-other').click();
     await visibilityIs({
         'neg-show': false,
@@ -150,6 +153,10 @@ try {
         'literal-show': true,
     });
     assert.equal(await page.locator('#class-target').evaluate((el) => el.classList.contains('active')), false);
+    await page.locator('#clear-other').click();
+    await visibilityIs({ alternative: true, inverse: false, 'binding-order': false, grouped: true });
+    await page.locator('#restore-other').click();
+    await visibilityIs({ alternative: false, inverse: true, grouped: false });
     assert.deepEqual(pageErrors, [], '304 page errors');
     assert.deepEqual(consoleErrors, [], '304 console errors');
 

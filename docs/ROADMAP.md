@@ -439,6 +439,8 @@ The [comparative research](architecture/optimization-prior-art.md) connects Ratt
 
 Report each track as pending, reproduced, verified on a named revision, blocked with a specific dependency, or rejected by evidence. Stable native qualification requires no unresolved reproduced native miscompilation in scope, an accounted-for bug ledger and fresh application and target evidence. A skipped device is unverified. A passing model cannot substitute for a live scheduler. Measure retired semantic bypasses and compare before/after latency and runtime with preserved correctness. The programme remains open while required guarantees exist only in the SPEC.
 
+The V2 [visibility extension](plans/2026-12-31-190040-rbv-visibility-or.md) adds grouped alternatives to RBV visibility, with [page](../tests/rbv_issue_303_305_browser.mjs) and [keyed row](../tests/rbv_item_expression_controls_browser.mjs) regressions. The broader V2 qualification remains partial.
+
 ## Keeping this current
 
 The integrator updates the affected IDs in the same change that alters delivery status, priorities, blockers, syntax coverage or qualification. For a new batch, refresh the review date, compiler revision, GitHub snapshot and queue. Keep each ID stable and link the dated plan, test or measured result. Replace stale current claims while retaining the historical records.
