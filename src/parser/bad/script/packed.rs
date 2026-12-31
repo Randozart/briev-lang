@@ -11,10 +11,12 @@ pub(crate) struct Decision {
     pub line: usize,
     pub lanes: usize,
     pub request: &'static str,
-    pub recipe: &'static str,
+    pub operation: String,
+    pub recipe: String,
 }
 
 pub(super) struct Request<'a> {
+    op: &'static Op,
     mode: &'static str,
     lanes: usize,
     args: &'a str,
@@ -43,36 +45,188 @@ pub(super) fn parse(piece: &str) -> Option<Request<'_>> {
         }
         _ => ("portable", word, rest),
     };
-    let lanes = match op.to_ascii_lowercase().as_str() {
-        "add.4x32" => 4,
-        "add.8x32" => 8,
+    let (name, width) = op.split_once('.')?;
+    let lanes = match width.to_ascii_lowercase().as_str() {
+        "4x32" => 4,
+        "8x32" => 8,
         _ => return None,
     };
-    Some(Request { mode, lanes, args })
+    let op = OPS.iter().find(|o| o.name.eq_ignore_ascii_case(name))?;
+    Some(Request {
+        op,
+        mode,
+        lanes,
+        args,
+    })
 }
 
-fn baseline(family: &str, lanes: usize) -> &'static str {
-    match (family, lanes) {
-        ("x86_64", 4) => "SSE2 paddd",
-        ("x86_64", _) => "2 × SSE2 paddd",
-        ("aarch64", 4) => "NEON add .4s",
-        ("aarch64", _) => "2 × NEON add .4s",
-        _ => "scalar RV64 addw per lane",
+struct Op {
+    name: &'static str,
+    sse: &'static str,
+    avx: &'static str,
+    neon: &'static str,
+    rv: &'static str,
+}
+
+const OPS: &[Op] = &[
+    Op {
+        name: "add",
+        sse: "paddd",
+        avx: "vpaddd",
+        neon: "add",
+        rv: "addw",
+    },
+    Op {
+        name: "sub",
+        sse: "psubd",
+        avx: "vpsubd",
+        neon: "sub",
+        rv: "subw",
+    },
+    Op {
+        name: "mul",
+        sse: "pmuludq+shuffle",
+        avx: "vpmulld",
+        neon: "mul",
+        rv: "mulw",
+    },
+    Op {
+        name: "and",
+        sse: "pand",
+        avx: "vpand",
+        neon: "and",
+        rv: "and",
+    },
+    Op {
+        name: "or",
+        sse: "por",
+        avx: "vpor",
+        neon: "orr",
+        rv: "or",
+    },
+    Op {
+        name: "xor",
+        sse: "pxor",
+        avx: "vpxor",
+        neon: "eor",
+        rv: "xor",
+    },
+    Op {
+        name: "load",
+        sse: "",
+        avx: "",
+        neon: "",
+        rv: "",
+    },
+    Op {
+        name: "store",
+        sse: "",
+        avx: "",
+        neon: "",
+        rv: "",
+    },
+];
+
+impl Op {
+    fn copy(&self) -> bool {
+        matches!(self.name, "load" | "store")
+    }
+    fn single_instruction(&self, family: &str, lanes: usize) -> bool {
+        lanes == 4 && (family == "aarch64" || (family == "x86_64" && self.name != "mul"))
+    }
+    fn baseline(&self, family: &str, lanes: usize) -> String {
+        let count = if lanes == 8 { "2 × " } else { "" };
+        match family {
+            "x86_64" => format!("{count}SSE2 {}", self.sse),
+            "aarch64" => format!("{count}NEON {} {}", self.neon, self.view()),
+            _ => format!("scalar RV64 {} per lane", self.rv),
+        }
+    }
+    fn view(&self) -> &'static str {
+        if matches!(self.name, "and" | "or" | "xor") {
+            ".16b"
+        } else {
+            ".4s"
+        }
+    }
+    fn specialize(&self, line: &mut String) {
+        let (mnemonic, rest) = split_ws(line);
+        *line = match mnemonic {
+            "vpaddd" => format!("{} {rest}", self.avx),
+            "jmp" if rest == "__bad_fn_packed.add8" => {
+                format!("jmp __bad_fn_packed.{}8", self.name)
+            }
+            "paddd" => format!("{} {rest}", self.sse),
+            "add" if rest.starts_with('v') => {
+                format!("{} {}", self.neon, rest.replace(".4s", self.view()))
+            }
+            "addw" => format!("{} {rest}", self.rv),
+            _ => return,
+        };
     }
 }
 
-fn operands(script: &mut Script, request: &Request<'_>) -> Result<Vec<BadOperand>, String> {
-    let mut args = request.args.split(',');
-    let bytes = request.lanes * 4;
-    let (Some(dst), Some(a), Some(b), None) = (args.next(), args.next(), args.next(), args.next())
-    else {
-        return Err("use ADD.4x32 [destination], [left], [right]".into());
+// Specialize only the bundled ADD templates, never user assembly.
+pub(super) fn helper(
+    family: &str,
+    name: &str,
+    items: Vec<super::BadTopLevel>,
+) -> Option<super::BadTopLevel> {
+    use super::BadTopLevel::RawBlock;
+    let key = name.strip_prefix("packed.")?;
+    let runtime = key.strip_prefix("runtime.");
+    let id = runtime.or_else(|| key.strip_suffix(['4', '8']))?;
+    let op = OPS.iter().find(|op| !op.copy() && id == op.name);
+    let template = match op {
+        _ if runtime.is_some() => "packed.runtime8",
+        None => name,
+        Some(op) if family == "x86_64" && op.name == "mul" => name,
+        _ if key.ends_with('4') => "packed.add4",
+        _ => "packed.add8",
     };
-    Ok(vec![
-        script.packed_pointer(dst, true, bytes)?,
-        script.packed_pointer(a, false, bytes)?,
-        script.packed_pointer(b, false, bytes)?,
-    ])
+    let label = format!("__bad_fn_{template}");
+    let RawBlock(mut block) = items
+        .into_iter()
+        .find(|i| matches!(i,RawBlock(b) if b.target==family && b.name.as_ref()==Some(&label)))?
+    else {
+        unreachable!()
+    };
+    block.name = Some(format!("__bad_fn_{name}"));
+    if let Some(op) = op {
+        for line in &mut block.lines {
+            op.specialize(line);
+        }
+    }
+    Some(RawBlock(block))
+}
+
+fn operands(
+    functions: &mut Functions<'_>,
+    script: &mut Script,
+    request: &Request<'_>,
+    span: Span,
+) -> Result<Vec<BadOperand>, String> {
+    let args: Vec<_> = request.args.split(',').map(str::trim).collect();
+    let lanes = request.lanes;
+    let mut pointer =
+        |arg: &str, write| super::vectors::pointer(functions, script, arg, (write, lanes), span);
+    match (request.op.name, args.as_slice()) {
+        ("load", [dst, src]) if !dst.starts_with('[') && src.starts_with('[') => {
+            Ok(vec![pointer(dst, true)?, pointer(src, false)?])
+        }
+        ("store", [dst, src]) if dst.starts_with('[') && !src.starts_with('[') => {
+            Ok(vec![pointer(dst, true)?, pointer(src, false)?])
+        }
+        ("load" | "store", _) => {
+            Err("use LOAD.4x32 value, [source] or STORE.4x32 [destination], value".into())
+        }
+        (_, [dst, a, b]) => {
+            let left = pointer(a, false)?;
+            let right = pointer(b, false)?;
+            Ok(vec![pointer(dst, true)?, left, right])
+        }
+        _ => Err("use three packed operands, for example ADD.4x32 result, left, right".into()),
+    }
 }
 
 pub(super) fn lower(
@@ -82,7 +236,7 @@ pub(super) fn lower(
     span: Span,
 ) -> Result<(), String> {
     if !functions.imports.simd() {
-        return Err("packed addition requires import std.simd before data".into());
+        return Err("packed operations require import std.simd before data".into());
     }
     if *script.numbered.get_or_insert(false) {
         return Err("packed operations use ABI calls. Use symbolic registers".into());
@@ -94,6 +248,7 @@ pub(super) fn lower(
         Decision {
             line: span.line,
             lanes,
+            operation: request.op.name.to_ascii_uppercase(),
             request: mode,
             recipe,
         },
@@ -106,13 +261,30 @@ fn select(
     script: &mut Script,
     request: &Request<'_>,
     span: Span,
-) -> Result<&'static str, String> {
-    let Request { mode, lanes, args } = *request;
-    let native = matches!((functions.family, lanes), ("x86_64" | "aarch64", 4));
+) -> Result<String, String> {
+    let Request {
+        op,
+        mode,
+        lanes,
+        args,
+    } = *request;
+    if op.copy() {
+        if mode != "portable" {
+            return Err("packed LOAD and STORE do not accept capability modifiers".into());
+        }
+        let inputs = operands(functions, script, request, span)?;
+        functions.call(script, &format!("packed.copy{lanes}"), inputs, span)?;
+        return Ok(format!(
+            "{} byte copy via private vector storage",
+            lanes * 4
+        ));
+    }
+    let native = op.single_instruction(functions.family, lanes);
     if mode == "required" && !native {
         return Err(format!(
-            "{} has no single baseline ADD.{lanes}x32 instruction. Remove REQUIRE to allow splitting or scalar lanes",
-            functions.family
+            "{} has no single baseline {}.{lanes}x32 instruction. Remove REQUIRE to allow splitting or multi-instruction lowering",
+            functions.family,
+            op.name.to_ascii_uppercase()
         ));
     }
     if matches!(
@@ -128,11 +300,11 @@ fn select(
             vec![BadOperand::Int(native.into())],
             span,
         )?;
-        return Ok(if native { "available" } else { "unavailable" });
+        return Ok(if native { "available" } else { "unavailable" }.into());
     }
-    let inputs = operands(script, request)?;
-    functions.call(script, &format!("packed.add{lanes}"), inputs, span)?;
-    Ok(baseline(functions.family, lanes))
+    let inputs = operands(functions, script, request, span)?;
+    functions.call(script, &format!("packed.{}{lanes}", op.name), inputs, span)?;
+    Ok(op.baseline(functions.family, lanes))
 }
 
 fn runtime8(
@@ -140,18 +312,27 @@ fn runtime8(
     script: &mut Script,
     request: &Request<'_>,
     span: Span,
-) -> Result<&'static str, String> {
+) -> Result<String, String> {
     let query = request.mode == "runtime query";
     let mut inputs = if query {
         vec![BadOperand::Int(0); 3]
     } else {
-        operands(script, request)?
+        operands(functions, script, request, span)?
     };
     inputs.push(BadOperand::Int(query.into()));
-    let result = functions.call(script, "packed.runtime8", inputs, span)?;
+    let result = functions.call(
+        script,
+        &format!("packed.runtime.{}", request.op.name),
+        inputs,
+        span,
+    )?;
     if query {
         script.write(request.args, ("mov", 64), vec![result], span)?;
-        return Ok("AVX2 probe (CPUID and XCR0)");
+        return Ok("AVX2 probe (CPUID and XCR0)".into());
     }
-    Ok("AVX2 vpaddd if CPUID and XCR0 permit, otherwise 2 × SSE2 paddd")
+    Ok(format!(
+        "AVX2 {} if CPUID and XCR0 permit, otherwise {}",
+        request.op.avx,
+        request.op.baseline(functions.family, 8)
+    ))
 }

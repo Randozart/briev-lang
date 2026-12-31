@@ -15,6 +15,7 @@ mod loops;
 pub(crate) mod packed;
 mod placement;
 mod scopes;
+mod vectors;
 use super::{Parser, is_ident, split_ws};
 use crate::ast::bad::*;
 use crate::backend::bad::registry::BadRegisters;
@@ -149,7 +150,7 @@ fn starts_script(line: &str) -> bool {
     if word.ends_with(':') {
         return false;
     }
-    if hints::recognizes(word) {
+    if hints::recognizes(word) || packed::parse(line).is_some() {
         return true;
     }
     let op = word.split(['.', '(']).next().unwrap_or_default();

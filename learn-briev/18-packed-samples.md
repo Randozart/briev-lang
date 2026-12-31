@@ -555,3 +555,32 @@ two 128-bit additions. DISPATCH lets a compatible machine select one
 256-bit addition after a feature check. RV64 computes each pair separately.
 Try REQUIRE instead of DISPATCH to see why a portable result can be
 available even when a single instruction cannot produce it.
+
+### Keep a snapshot
+
+Suppose you need twice each sample but only have a table of triples.
+Keep the original values and subtract them from the triples.
+
+```bad
+import std.simd
+data {
+    samples.32[4] = [3, 5, 7, 21]
+    const scale.32[4] = [3, 3, 3, 3]
+}
+LOAD.4x32 original, [samples.addr]
+MUL.4x32 scaled, original, [scale.addr]
+SUB.4x32 scaled, scaled, original
+STORE.4x32 [samples.addr], scaled
+LOAD.32 last, samples[3]
+endprogram last
+```
+
+The last lane starts at 21. MUL produces 63 and SUB replaces it with
+42. Try reversing the last two inputs of SUB. What happens when a
+32-bit lane goes below zero? Try changing the operation to XOR to see
+which bits differ between the triple and the original. AND keeps bits
+set in both, while OR keeps bits set in either.
+
+A vector name holds a snapshot. Changing the array after LOAD leaves
+the snapshot intact. The compiler currently saves each named vector in
+private memory, so a sequence like this can involve several transfers.

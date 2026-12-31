@@ -50,7 +50,9 @@ add compile-time prefetch queries, optional hints and mandatory recipes.
 [Runtime write-prefetch dispatch](plans/2026-12-31-092245-bad-runtime-prefetch.md)
 adds opt-in x86_64 PREFETCHW and RV64 Zicbop probes. [Fixed-width addition](plans/2026-12-31-095938-bad-packed-add.md)
 covers four and eight wrapping 32-bit lanes with explicit AVX2 dispatch.
-General vector registers, scalable loops and tails, hardware counters,
+[Named vectors](plans/2026-12-31-120139-bad-vector-values.md) add LOAD,
+STORE, SUB, MUL, AND, OR and XOR with private storage. Physical vector
+allocation, scalable loops and tails, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set

@@ -33,6 +33,7 @@ fn estimate(program: &BadProgram, asm: &str) -> Cost {
                 && !line.starts_with(['.', '#', '@'])
                 && !line.starts_with("//")
                 && !line.starts_with("__bad_data_")
+                && !line.starts_with("__bad_vector.")
                 && !line.ends_with(':')
         })
         .count();
@@ -352,8 +353,8 @@ fn markdown(report: &Report<'_>) -> String {
         for (offset, d) in report.packed {
             writeln!(
                 out,
-                "- Line {} ({offset}) {} ADD.{}x32 → {}",
-                d.line, d.request, d.lanes, d.recipe
+                "- Line {} ({offset}) {} {}.{}x32 → {}",
+                d.line, d.request, d.operation, d.lanes, d.recipe
             )
             .unwrap();
         }

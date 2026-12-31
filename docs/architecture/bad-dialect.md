@@ -145,6 +145,24 @@ paths. Only four-byte alignment is required.
 | AArch64 with Advanced SIMD | ADD V.4S | Two ADD V.4S | Same pair |
 | RV64 | Four ADDW | Eight ADDW | Same scalar loop unrolled |
 
+[vector-values.bad](../../examples/bad/vector-values.bad) keeps a snapshot
+while multiplying and subtracting. A vector name denotes a value in a
+private 16- or 32-byte slot per definition. Calls preserve the slot.
+This costs memory traffic and assumes one active invocation per definition.
+The same operand may be both destination and input.
+
+| Operation | Baseline x86_64 per half | AVX2 wide | AArch64 per half | RV64 per lane |
+|---|---|---|---|---|
+| SUB | PSUBD | VPSUBD | SUB .4S | SUBW |
+| MUL | PMULUDQ on even and shifted odd lanes, shuffle and interleave low words | VPMULLD | MUL .4S | MULW |
+| AND | PAND | VPAND | AND .16B | AND |
+| OR | POR | VPOR | ORR .16B | OR |
+| XOR | PXOR | VPXOR | EOR .16B | XOR |
+
+Four-lane MUL on x86_64 has no SSE4.1 probe. Even HAS.runtime
+reports zero for that shape. The eight-lane dispatch uses the following
+check for all six operations.
+
 The x86_64 helper saves RBX and the arguments overwritten by CPUID. It
 checks that basic leaf 7 exists, then leaf 1 ECX bits 26–28 for XSAVE,
 OSXSAVE and AVX. Only then can it read XCR0. Both XMM and YMM state
@@ -154,7 +172,7 @@ all buffer accesses. Dispatch probes on each call, which may cost more than
 the addition. Measure the complete operation before selecting it for speed.
 
 Use `brievc bad --portability --calls examples/bad/packed-add.bad --target x86_64 --format json`.
-Each entry in `packed` reports the line, lane count, request and recipe by
+Each entry in `packed` reports the line, operation, lane count, request and recipe by
 source offset. The report describes both paths of guarded code. It makes
 no claim about the CPU that will eventually run it.
 

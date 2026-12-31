@@ -102,6 +102,7 @@ const positive = [
   // bad dialect — real files under examples/bad/, bad-dialect.md §Grammar
   ["bad", "struct Stock {\n", "storage.type.bad", "bad: natural record"],
   ["bad", "MOV n, Stock.price.offset\n", "variable.other.property.bad", "bad: field offset"],
+  ["bad", "XOR.8x32 result, left, right\n", "support.type.packed.bad", "bad: packed bitwise"],
   ["bad", "ADD.4x32 [out], [a], [b]\n", "support.type.packed.bad", "bad: packed width"],
   ["bad", "HAS.runtime ok, PREFETCH.write\n", "keyword.control.hint.bad", "bad: runtime query"],
   ["bad", "DISPATCH PREFETCH.write [p]\n", "keyword.control.hint.bad", "bad: guarded hint"],

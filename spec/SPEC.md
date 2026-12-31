@@ -6984,11 +6984,24 @@ contracts. Code relying on a probe must run where the probe itself is
 permitted. A sandbox that traps CPUID or terminates a process issuing a
 restricted syscall can prevent fallback.
 
-**OPT-02 · fixed-width packed addition.** Linux scripts with
-`import std.simd` and symbolic registers accept
-`ADD.4x32 [dst], [left], [right]` and `ADD.8x32 [dst], [left], [right]`.
-Each bracket contains one pointer register or `object.addr`. For each lane
-i, store the sum of input lane i modulo 2³². All input lanes are read
+**OPT-02 · fixed-width packed integers.** Linux scripts with
+`import std.simd` and symbolic registers accept `OP.4x32 dst, left, right`
+and `OP.8x32 dst, left, right`. ADD, SUB and MUL compute the sum,
+left minus right and product modulo 2³² independently in each lane.
+AND, OR and XOR operate bitwise. Each operand is a vector name or a
+bracketed pointer register or object address, such as `[samples.addr]`.
+
+`LOAD.4x32 v, [src]` snapshots memory into a named vector.
+`STORE.4x32 [dst], v` writes its current value. Both also accept 8x32.
+These transfers take no capability modifiers. Vector names use symbolic
+register spelling in a separate namespace local to the script entry or
+each definition. Each name has one lane count and must be assigned by
+LOAD or an operation on every incoming path before use. Assigning the
+destination cannot initialize an input of the same instruction. Vectors
+survive calls. This implementation uses private static storage in
+single-threaded, nonrecursive scripts. Names carry no physical pin.
+
+All input lanes are read
 before the first write. Exact and partial overlap are permitted. Access
 exactly 16 or 32 bytes per operand, aligned to at least four bytes. Direct
 object addresses are checked for size, alignment and writable destination.
@@ -6999,13 +7012,14 @@ memory. The operation has no atomicity or device access guarantees.
 |---|---|
 | Plain ADD | Use the baseline implementation. Splitting and scalarization preserve every lane. |
 | `HAS dst, ADD.4x32` | Return 1 when the selected baseline supports a single full-width arithmetic instruction, otherwise 0. |
-| `REQUIRE ADD.4x32 ...` | Reject splitting or scalarization. Loads, stores and ABI calls are still permitted. |
+| `REQUIRE ADD.4x32 ...` | Require a single full-width compute instruction. Loads, stores and ABI calls are still permitted. |
 | `HAS.runtime dst, ADD.8x32` | Query the available full-width implementation, including the x86_64 AVX2 probe. |
 | `DISPATCH ADD.8x32 ...` | Use the guarded implementation when available. Otherwise execute the baseline operation. |
 
-All forms accept either width. The x86_64 baseline uses SSE2 and the
-AArch64 profile assumes Advanced SIMD. Both use two additions for eight
-lanes. Baseline RV64 uses scalar additions. Only the x86_64 eight-lane
+The table applies to all six operations at either width. The x86_64
+SSE2 baseline uses multiple instructions for four-lane MUL, so HAS
+returns zero and REQUIRE rejects it. AArch64 assumes Advanced SIMD.
+Both split eight lanes into halves. Baseline RV64 uses scalar operations. Only the x86_64 eight-lane
 runtime forms probe the CPU. They require user-mode CPUID access and
 consistent capabilities across eligible CPUs. An earlier query cannot
 satisfy REQUIRE or remove the check from DISPATCH. See the

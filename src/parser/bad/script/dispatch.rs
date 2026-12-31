@@ -15,6 +15,10 @@ pub(super) fn helper(family: &str, name: &str) -> Result<BadTopLevel, String> {
     };
     let program =
         crate::parser::bad::parse_bad(source).map_err(|e| format!("std/bad helper {name}: {e}"))?;
+    if name != HELPER {
+        return super::packed::helper(family, name, program.items)
+            .ok_or_else(|| format!("missing {name} helper for {family}"));
+    }
     let label = format!("__bad_fn_{name}");
     program.items.into_iter().find(|item| {
         matches!(item,BadTopLevel::RawBlock(b) if b.target==family && b.name.as_ref()==Some(&label))

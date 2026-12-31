@@ -92,6 +92,7 @@ fn run(cpu: &str, src: &str, input: &[u8], output: &[u8], status: i32) {
 fn exercise(cpu: &str) {
     records(cpu);
     packed_outputs(cpu);
+    vector_outputs(cpu);
     run(
         cpu,
         include_str!("../examples/bad/runtime-prefetch.bad"),
@@ -850,10 +851,17 @@ fn packed_contracts() {
 #[test]
 #[ignore = "requires QEMU x86 user mode"]
 fn packed_runtime_profiles() {
+    for op in ["ADD", "SUB", "MUL", "AND", "OR", "XOR"] {
+        packed_model(op);
+    }
+}
+
+fn packed_model(op: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let src = PACKED
         .replace("DISPATCH", "HAS.runtime wide, ADD.8x32\nDISPATCH")
+        .replace("ADD.8x32", &format!("{op}.8x32"))
         .replace("endprogram last", "ADD last, wide\nendprogram last");
     std::fs::write(path.join("main.bad"), src).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
@@ -866,7 +874,104 @@ fn packed_runtime_profiles() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    model(path, "x86_64", "max,-avx2", 42);
-    model(path, "x86_64", "max,-xsave", 42);
-    model(path, "x86_64", "max,+avx2", 43);
+    let expected = lane(op, 19, 23).wrapping_add(lane(op, u32::MAX, 1)) as u8;
+    model(path, "x86_64", "max,-avx2", expected.into());
+    model(path, "x86_64", "max,-xsave", expected.into());
+    model(path, "x86_64", "max,+avx2", expected.wrapping_add(1).into());
+}
+
+fn vector_outputs(cpu: &str) {
+    run(
+        cpu,
+        include_str!("../examples/bad/vector-values.bad"),
+        b"",
+        b"",
+        42,
+    );
+    let src = r#"import std.simd
+import std.io
+data {
+    a.32[8] = [1, 0xffffffff, 7, 0x80000000, 13, 17, 19, 23]
+    const b.32[8] = [2, 3, 11, 0x80000000, 5, 6, 7, 8]
+}
+defn disturb() {
+    LOAD.4x32 saved, [b.addr]
+    RET 2
+}
+beginprogram
+    LOAD.W saved, [a.addr]
+    STORE.32 [a.addr], 99
+    MOV n, CALL disturb()
+again:
+    SUB n, 1
+    JGE n, 1, again
+    DISPATCH OP.W saved, saved, [b.addr]
+    STORE.W [a.addr], saved
+    CALL write(a.addr, a.size)
+endprogram n"#;
+    for op in ["ADD", "SUB", "MUL", "AND", "OR", "XOR"] {
+        vector_case(cpu, src, op, 4);
+        vector_case(cpu, src, op, 8);
+    }
+}
+
+fn vector_case(cpu: &str, src: &str, op: &str, lanes: usize) {
+    let a = [1u32, u32::MAX, 7, 0x80000000, 13, 17, 19, 23];
+    let b = [2, 3, 11, 0x80000000, 5, 6, 7, 8];
+    let program = src.replace(".W", &format!(".{lanes}x32")).replace("OP", op);
+    let mut expected = a;
+    expected[..lanes]
+        .iter_mut()
+        .zip(b)
+        .for_each(|(x, y)| *x = lane(op, *x, y));
+    let bytes = expected
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    run(cpu, &program, b"", &bytes, 0);
+    if cpu == "x86_64" && lanes == 8 {
+        run(cpu, &program.replace("DISPATCH ", ""), b"", &bytes, 0);
+    }
+}
+
+fn lane(op: &str, a: u32, b: u32) -> u32 {
+    match op {
+        "ADD" => a.wrapping_add(b),
+        "SUB" => a.wrapping_sub(b),
+        "MUL" => a.wrapping_mul(b),
+        "AND" => a & b,
+        "OR" => a | b,
+        "XOR" => a ^ b,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn vector_contracts() {
+    for op in [
+        "XOR.4x32 x, x, [a.addr]",
+        "LOAD.4x32 x, [a.addr]\nSTORE.8x32 [a.addr], x",
+        "LOAD.8x32 x, [b.addr]",
+        "LOAD.8x32 x, [a.addr]\nSTORE.8x32 [c.addr], x",
+        "LOAD.4x32 x, [a.addr]\nSTORE.4x32 [b.addr], x",
+        "LOAD.4x32 R0, [a.addr]",
+        "HAS x, STORE.4x32",
+        "DISPATCH LOAD.4x32 x, [a.addr]",
+        "MOV n, 1\nJGE n, 1, done\nLOAD.4x32 x, [a.addr]\ndone:\nSTORE.4x32 [a.addr], x",
+    ] {
+        let src = format!(
+            "import std.simd\ndata {{\na.32[8]\nconst b.32[4] = [1,2,3,4]\nc.32[4]\n}}\n{op}\nendprogram 0"
+        );
+        assert!(bad::generate(&src, "x86_64").is_err(), "{op}");
+    }
+    let example = include_str!("../examples/bad/vector-values.bad");
+    let required = example.replace("MUL.", "REQUIRE MUL.");
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        assert_eq!(bad::generate(&required, cpu).is_ok(), cpu == "aarch64");
+        let json = bad::call_selection::ledger(example, cpu, "json").unwrap();
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let rows = report["packed"].as_object().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert!(rows.values().any(|r| r["operation"] == "MUL"));
+    }
 }

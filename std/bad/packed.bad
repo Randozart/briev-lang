@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// ADD blocks double as templates for same-shape operations. The compiler
+// substitutes only the arithmetic opcode, NEON lane view and fallback label.
 // Linux private ABI (destination, left, right). All source reads finish
 // before any store so partially overlapping buffers have snapshot semantics.
 raw x86_64 __bad_fn_packed.add4
@@ -128,6 +130,107 @@ raw riscv64 __bad_fn_packed.add8
     lw a3, 28(a1)
     lw a4, 28(a2)
     addw a3, a3, a4
+    sw t0, 0(a0)
+    sw t1, 4(a0)
+    sw t2, 8(a0)
+    sw t3, 12(a0)
+    sw t4, 16(a0)
+    sw t5, 20(a0)
+    sw t6, 24(a0)
+    sw a3, 28(a0)
+    ret
+end raw
+
+// SSE2 PMULUDQ multiplies lanes 0 and 2. Repeat on the shifted operands,
+// discard the high words and interleave low products in original order.
+raw x86_64 __bad_fn_packed.mul4
+    movdqu (%rsi), %xmm0
+    movdqu (%rdx), %xmm2
+    movdqa %xmm0, %xmm4
+    psrldq $4, %xmm4
+    pmuludq %xmm2, %xmm0
+    psrldq $4, %xmm2
+    pmuludq %xmm2, %xmm4
+    pshufd $0x88, %xmm0, %xmm0
+    pshufd $0x88, %xmm4, %xmm4
+    punpckldq %xmm4, %xmm0
+    movdqu %xmm0, (%rdi)
+    ret
+end raw
+
+raw x86_64 __bad_fn_packed.mul8
+    movdqu (%rsi), %xmm0
+    movdqu 16(%rsi), %xmm1
+    movdqu (%rdx), %xmm2
+    movdqu 16(%rdx), %xmm3
+    movdqa %xmm0, %xmm4
+    psrldq $4, %xmm4
+    pmuludq %xmm2, %xmm0
+    psrldq $4, %xmm2
+    pmuludq %xmm2, %xmm4
+    pshufd $0x88, %xmm0, %xmm0
+    pshufd $0x88, %xmm4, %xmm4
+    punpckldq %xmm4, %xmm0
+    movdqa %xmm1, %xmm4
+    psrldq $4, %xmm4
+    pmuludq %xmm3, %xmm1
+    psrldq $4, %xmm3
+    pmuludq %xmm3, %xmm4
+    pshufd $0x88, %xmm1, %xmm1
+    pshufd $0x88, %xmm4, %xmm4
+    punpckldq %xmm4, %xmm1
+    movdqu %xmm0, (%rdi)
+    movdqu %xmm1, 16(%rdi)
+    ret
+end raw
+
+raw x86_64 __bad_fn_packed.copy4
+    movdqu (%rsi), %xmm0
+    movdqu %xmm0, (%rdi)
+    ret
+end raw
+
+raw x86_64 __bad_fn_packed.copy8
+    movdqu (%rsi), %xmm0
+    movdqu 16(%rsi), %xmm1
+    movdqu %xmm0, (%rdi)
+    movdqu %xmm1, 16(%rdi)
+    ret
+end raw
+
+raw aarch64 __bad_fn_packed.copy4
+    ldr q0, [x1]
+    str q0, [x0]
+    ret
+end raw
+
+raw aarch64 __bad_fn_packed.copy8
+    ldp q0, q1, [x1]
+    stp q0, q1, [x0]
+    ret
+end raw
+
+raw riscv64 __bad_fn_packed.copy4
+    lw t0, 0(a1)
+    lw t1, 4(a1)
+    lw t2, 8(a1)
+    lw t3, 12(a1)
+    sw t0, 0(a0)
+    sw t1, 4(a0)
+    sw t2, 8(a0)
+    sw t3, 12(a0)
+    ret
+end raw
+
+raw riscv64 __bad_fn_packed.copy8
+    lw t0, 0(a1)
+    lw t1, 4(a1)
+    lw t2, 8(a1)
+    lw t3, 12(a1)
+    lw t4, 16(a1)
+    lw t5, 20(a1)
+    lw t6, 24(a1)
+    lw a3, 28(a1)
     sw t0, 0(a0)
     sw t1, 4(a0)
     sw t2, 8(a0)

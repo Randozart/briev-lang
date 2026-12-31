@@ -26,7 +26,8 @@ pub(super) struct Functions<'a> {
     regs: &'a super::BadRegisters,
     pub(super) calls: super::Calls,
     called: BTreeSet<String>,
-    active: Vec<String>,
+    pub(super) active: Vec<String>,
+    pub(super) vectors: super::vectors::Slots,
     pub(super) budget: usize,
     work: usize,
     graph: BTreeMap<String, BTreeSet<String>>,
@@ -91,6 +92,7 @@ impl<'a> Functions<'a> {
             calls: super::Calls::default(),
             called: BTreeSet::new(),
             active: Vec::new(),
+            vectors: Default::default(),
             budget: 65536,
             work: 1048576,
             graph: BTreeMap::new(),
@@ -161,6 +163,7 @@ impl<'a> Functions<'a> {
             self.expand(&mut Script::default(), name, args)?;
         }
         self.called.clear();
+        self.vectors.clear();
         self.check_cycles()
     }
 
@@ -443,8 +446,8 @@ impl<'a> Functions<'a> {
                 continue;
             }
             if name.contains('.') {
-                if name == "packed.runtime8" {
-                    self.called.insert("packed.add8".into());
+                if let Some(op) = name.strip_prefix("packed.runtime.") {
+                    self.called.insert(format!("packed.{op}8"));
                 }
                 program
                     .items
@@ -479,6 +482,7 @@ impl<'a> Functions<'a> {
                 span,
             }));
         }
+        super::vectors::emit(&self.vectors, &mut program, span);
         Ok(program)
     }
 }
