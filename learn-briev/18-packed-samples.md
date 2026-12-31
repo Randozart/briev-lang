@@ -697,3 +697,36 @@ is 42 again. Any nonzero word enables the entire addition.
 The count still includes stopped carts. The processor needs their
 signals, but skips their input and output data. With a separate output
 array, a disabled lane keeps whatever was already in that output slot.
+
+### Find the speeding carts
+
+The previous example supplied the mask. Now let the program decide
+which carts need braking. Predict what happens to the second cart,
+whose speed equals its limit.
+
+```bad
+import std.simd
+data {
+    speed.32[7] = [8, 12, 19, 20, 7, 4, 45]
+    const limit.32[7] = [10, 12, 15, 21, 7, 5, 42]
+    const brake.32[7] = [2, 2, 4, 3, 1, 1, 3]
+    fast.32[7]
+}
+CMP.GT.nx32 [fast.addr], [speed.addr], [limit.addr], speed.units
+MASK.SUB.nx32 [speed.addr], [speed.addr], [brake.addr], [fast.addr], speed.units
+LOAD.32 last, speed[6]
+endprogram last
+```
+
+GT means strictly greater than. Only the third and seventh carts are
+speeding. Their mask words become `0xffffffff`, and the others become
+zero. After braking, the speeds are `[8, 12, 15, 20, 7, 4, 42]`.
+Change GT to GE and load `speed[1]`. The second cart now slows to 10.
+
+Why set all 32 bits for true? Try AND with the speed and mask arrays.
+Every bit of a selected speed survives. A mask of 1 would keep only the
+lowest bit.
+
+Use GT for signed values and HI for unsigned values, just like JGT and
+JHI. For example, `0xffffffff` is −1 under GT and 4,294,967,295 under
+HI. Only HI considers it greater than zero.

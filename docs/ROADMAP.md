@@ -66,6 +66,8 @@ six `.nx32` operations with runtime extents and scalar tails.
 combine a range into a scalar with ADD, MUL, AND, OR or XOR.
 [Masked arrays](plans/2026-12-31-194328-bad-vector-masks.md)
 skip disabled data accesses for all six counted binary operations.
+[Comparison masks](plans/2026-12-31-195926-bad-vector-comparisons.md)
+support equality and signed or unsigned ordering across counted arrays.
 Native scalable-vector backends, hardware counters,
 cache maintenance and device-specific access remain separate work.
 

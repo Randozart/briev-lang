@@ -7056,6 +7056,22 @@ A dynamic count outside the allowed range traps before the first array
 access. For pointer registers the caller guarantees aligned, nonwrapping
 ranges of at least count × 4 bytes with the appropriate permissions.
 
+**BAD-009 · comparison masks.** `CMP.cc.nx32 [dst], [left], [right], count`
+writes one 32-bit word per element, `0xffffffff` for true or zero for
+false. Operands, count checks, zero length and increasing-index overlap
+follow the counted array rules above. Both inputs are array addresses.
+Each comparison uses the 32-bit lane values directly. No branch or
+implicit condition state is involved.
+
+| Relation | Equal | Unequal | Less | Less or equal | Greater | Greater or equal |
+|---|---|---|---|---|---|---|
+| Signed two’s complement | EQ | NE | LT | LE | GT | GE |
+| Unsigned | EQ | NE | LO | LS | HI | HS |
+
+The suffixes follow the corresponding conditional jumps. Masks can be
+combined with counted AND, OR or XOR before use. Only the counted
+comparison form is defined, without capability modifiers.
+
 **BAD-009 · masked arrays.** `MASK.OP.nx32 [dst], [left], [right], [mask], count`
 uses the six counted binary operations above. The mask is a fourth
 array of 32-bit words. At each index in increasing order, read the mask

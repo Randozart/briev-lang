@@ -6,7 +6,7 @@
 //! then the optional mask pointer. The mask is also a forward dependency.
 //! A destination 1..15 bytes above an input can affect a later lane in
 //! the same group. Larger distances cross a completed store boundary.
-use super::{BadOperand, Decision, Functions, Op, Request, Script, Span};
+use super::{BadOperand, Decision, Functions, Op, Request, Script, Span, comparisons};
 use crate::ast::bad::{BadRawBlock, BadTopLevel};
 
 const MAX_LANES: i64 = i64::MAX / 4;
@@ -24,6 +24,9 @@ pub(super) fn lower(
         (true, 4) | (false, 3) => (),
         (true, _) => {
             return Err("use MASK.ADD.nx32 [destination], [left], [right], [mask], count".into());
+        }
+        (false, _) if r.mode == "comparison" => {
+            return Err("use CMP.GT.nx32 [mask], [left], [right], count".into());
         }
         _ => return Err("use ADD.nx32 [destination], [left], [right], count in elements".into()),
     }
@@ -46,33 +49,26 @@ pub(super) fn lower(
     }
     let name = format!("packed.{}.{}", r.mode, r.op.name);
     if !f.leaves.contains_key(&name) {
-        let leaf = build(f.family, r.op, &name, span, masked)?;
+        let leaf = if r.mode == "comparison" {
+            comparisons::build(f.family, r.op, &name, span)?
+        } else {
+            build(f.family, r.op, &name, span, masked)?
+        };
         f.leaves.insert(name.clone(), leaf);
     }
     f.call(s, &name, args, span)?;
     let lanes = if f.family == "riscv64" { 1 } else { 4 };
-    let mut recipe = r.op.baseline(f.family, lanes);
-    if lanes == 4 {
-        recipe.push_str(", scalar tail and forward overlap fallback");
-    }
-    if masked && lanes == 4 {
-        recipe.push_str(", SIMD only for fully enabled groups, scalar mixed lanes");
-    }
-    if let Some(mask) = addresses.get(3) {
-        recipe.push_str(&format!(
-            ", mask {mask} skips zero lanes without data access"
-        ));
-    }
-    recipe.push_str(&format!(", maximum {limit} elements"));
+    let recipe = describe(r, f.family, lanes, limit, addresses.get(3).copied());
+    let prefix = match r.mode {
+        "masked" => "MASK.",
+        "comparison" => "CMP.",
+        _ => "",
+    };
     f.calls.packed.insert(
         span.start,
         Decision {
             line: span.line,
-            operation: if masked {
-                format!("MASK.{}", r.op.name.to_ascii_uppercase())
-            } else {
-                r.op.name.to_ascii_uppercase()
-            },
+            operation: format!("{prefix}{}", r.op.name.to_ascii_uppercase()),
             request: r.mode,
             count: Some(n.to_string()),
             lanes,
@@ -80,6 +76,33 @@ pub(super) fn lower(
         },
     );
     Ok(())
+}
+
+fn describe(r: &Request<'_>, family: &str, lanes: usize, limit: i64, mask: Option<&str>) -> String {
+    let mut recipe = r.op.baseline(family, lanes);
+    if family == "aarch64" && r.mode == "comparison" {
+        match r.op.name {
+            "ne" => recipe.push_str(" + invert"),
+            "lt" | "le" | "lo" | "ls" => recipe.push_str(" reversed"),
+            _ => (),
+        }
+    }
+    if lanes == 4 {
+        recipe.push_str(", scalar tail and forward overlap fallback");
+    }
+    if r.mode == "masked" && lanes == 4 {
+        recipe.push_str(", SIMD only for fully enabled groups, scalar mixed lanes");
+    }
+    if let Some(mask) = mask {
+        recipe.push_str(&format!(
+            ", mask {mask} skips zero lanes without data access"
+        ));
+    }
+    recipe.push_str(&format!(", maximum {limit} elements"));
+    if r.mode == "comparison" {
+        recipe.push_str(", true = 0xffffffff, false = 0");
+    }
+    recipe
 }
 
 pub(super) fn extent(
@@ -149,7 +172,12 @@ fn build(
         }
         lines.extend(chunk.lines);
     }
-    append(&mut lines, &tail.replace("OP", scalar));
+    let body = match family {
+        "x86_64" => format!("{scalar}l (%rdx), %eax"),
+        "aarch64" => format!("{scalar} w5, w5, w6"),
+        _ => format!("{scalar} t0, t0, t1"),
+    };
+    append(&mut lines, &tail.replace("SCALAR", &body));
     Ok(BadRawBlock {
         target: family.into(),
         name: Some(format!("__bad_fn_{name}")),
@@ -162,7 +190,7 @@ fn append(lines: &mut Vec<String>, text: &str) {
     lines.extend(text.trim().lines().map(str::to_owned));
 }
 
-const X86_HEAD: &str = r"
+pub(super) const X86_HEAD: &str = r"
 cmpq %r8, %rcx
 ja 9f
 cmpq $4, %rcx
@@ -177,7 +205,7 @@ subq %rdx, %rax
 decq %rax
 cmpq $15, %rax
 jb 2f";
-const X86_TAIL: &str = r"
+pub(super) const X86_TAIL: &str = r"
 addq $16, %rdi
 addq $16, %rsi
 addq $16, %rdx
@@ -189,7 +217,7 @@ testq %rcx, %rcx
 jz 4f
 3:
 movl (%rsi), %eax
-OPl (%rdx), %eax
+SCALAR
 movl %eax, (%rdi)
 addq $4, %rdi
 addq $4, %rsi
@@ -201,7 +229,7 @@ ret
 9:
 ud2";
 
-const ARM_HEAD: &str = r"
+pub(super) const ARM_HEAD: &str = r"
 cmp x3, x4
 b.hi 9f
 cmp x3, #4
@@ -214,7 +242,7 @@ sub x5, x0, x2
 sub x5, x5, #1
 cmp x5, #15
 b.lo 2f";
-const ARM_TAIL: &str = r"
+pub(super) const ARM_TAIL: &str = r"
 add x0, x0, #16
 add x1, x1, #16
 add x2, x2, #16
@@ -226,7 +254,7 @@ cbz x3, 4f
 3:
 ldr w5, [x1], #4
 ldr w6, [x2], #4
-OP w5, w5, w6
+SCALAR
 str w5, [x0], #4
 subs x3, x3, #1
 b.ne 3b
@@ -235,13 +263,13 @@ ret
 9:
 brk #0";
 
-const RV_LOOP: &str = r"
+pub(super) const RV_LOOP: &str = r"
 bltu a4, a3, 9f
 beqz a3, 4f
 3:
 lw t0, 0(a1)
 lw t1, 0(a2)
-OP t0, t0, t1
+SCALAR
 sw t0, 0(a0)
 addi a0, a0, 4
 addi a1, a1, 4
@@ -292,7 +320,7 @@ movl $4, %r10d
 cmpl $0, (%r9)
 je 5f
 movl (%rsi), %eax
-OPl (%rdx), %eax
+SCALAR
 movl %eax, (%rdi)
 5:
 addq $4, %rdi
@@ -345,7 +373,7 @@ ldr w5, [x7], #4
 cbz w5, 5f
 ldr w5, [x1]
 ldr w6, [x2]
-OP w5, w5, w6
+SCALAR
 str w5, [x0]
 5:
 add x0, x0, #4
@@ -370,7 +398,7 @@ lw t0, 0(a5)
 beqz t0, 5f
 lw t0, 0(a1)
 lw t1, 0(a2)
-OP t0, t0, t1
+SCALAR
 sw t0, 0(a0)
 5:
 addi a0, a0, 4

@@ -255,6 +255,23 @@ operand and `lanes` is the baseline group size (4 or 1). The actual
 number of iterations and the overlap path depend on runtime values.
 This implementation does not require SVE, RVV or AVX2.
 
+### Generating masks
+
+[vector-compare.bad](../../examples/bad/vector-compare.bad) compares
+seven speeds with their limits before applying a masked subtraction.
+The [comparison selector](../../src/parser/bad/script/packed/comparisons.rs)
+uses the counted array checks and loop tails. The ledger records
+`comparison`, the full operation name, the count and the baseline recipe.
+The output is a materialized array, so it can feed several consumers.
+
+SSE2 uses PCMPEQD or PCMPGTD with operand reversal or inversion as
+needed. For unsigned order it flips bit 31 on both operands to map
+unsigned order to signed order. NEON uses signed or unsigned comparisons
+and inverts equality for NE. Scalar tails expand the predicate with SETcc
+and negation on x86-64 or CSETM on AArch64. RV64 uses XOR for equality
+tests and SLT or SLTU for ordering. Negation expands a positive predicate,
+while subtracting one expands its inverse to a full word.
+
 ### Masked arrays
 
 [vector-mask.bad](../../examples/bad/vector-mask.bad) updates only carts

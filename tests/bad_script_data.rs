@@ -98,6 +98,7 @@ fn exercise(cpu: &str) {
     counted_arrays(cpu);
     reduction_results(cpu);
     masked_results(cpu);
+    comparison_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1577,6 +1578,108 @@ fn masked_array_contracts() {
     ] {
         assert!(
             bad::generate(&MASK.replace(from, to), "x86_64").is_err(),
+            "{from} -> {to}"
+        );
+    }
+}
+
+const COMPARE: &str = include_str!("../examples/bad/vector-compare.bad");
+
+fn comparison_results(cpu: &str) {
+    run(cpu, COMPARE, b"", b"", 42);
+    // Signed and unsigned order disagree across bit 31. Repeat equal
+    // and unequal pairs in the scalar tail, checking every output bit.
+    let a = [
+        0u32,
+        1,
+        u32::MAX,
+        1 << 31,
+        0x7fff_ffff,
+        4,
+        5,
+        0,
+        u32::MAX,
+        0,
+        1 << 31,
+    ];
+    let b = [
+        0u32,
+        0,
+        1,
+        0x7fff_ffff,
+        1 << 31,
+        5,
+        4,
+        1,
+        u32::MAX,
+        1 << 31,
+        1,
+    ];
+    let mut src = format!(
+        "import std.simd\nimport std.io\ndata {{\nconst a.32[11] = {a:?}\nconst b.32[11] = {b:?}\nout.32[11]\n}}\nMOV n, a.units\nMOV p, a.addr\n"
+    );
+    let mut expected = Vec::new();
+    for cc in ["EQ", "NE", "LT", "LE", "GT", "GE", "LO", "LS", "HI", "HS"] {
+        src += &format!(
+            "CMP.{cc}.nx32 [out.addr], [p], [b.addr], n\nCALL write(out.addr, out.size)\n"
+        );
+        expected.extend(a.into_iter().zip(b).flat_map(|(x, y)| {
+            let (sx, sy) = (x as i32, y as i32);
+            let yes = match cc {
+                "EQ" => x == y,
+                "NE" => x != y,
+                "LT" => sx < sy,
+                "LE" => sx <= sy,
+                "GT" => sx > sy,
+                "GE" => sx >= sy,
+                "LO" => x < y,
+                "LS" => x <= y,
+                "HI" => x > y,
+                "HS" => x >= y,
+                _ => panic!("missing condition {cc}"),
+            };
+            if yes { [255; 4] } else { [0; 4] }
+        }));
+    }
+    src += "endprogram 0";
+    run(cpu, &src, b"", &expected, 0);
+}
+
+#[test]
+fn comparison_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let report = bad::call_selection::ledger(COMPARE, cpu, "json").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let rows = data["packed"].as_object().unwrap();
+        assert_eq!(rows.len(), 2);
+        let row = rows
+            .values()
+            .find(|r| r["request"] == "comparison")
+            .unwrap();
+        assert_eq!(row["count"], "speed.units");
+        assert_eq!(row["operation"], "CMP.GT");
+        assert_eq!(row["lanes"], if cpu == "riscv64" { 1 } else { 4 });
+        assert!(row["recipe"].as_str().unwrap().contains("0xffffffff"));
+        assert!(
+            bad::call_selection::ledger(COMPARE, cpu, "markdown")
+                .unwrap()
+                .contains("CMP.GT.nx32")
+        );
+    }
+    for (from, to) in [
+        ("CMP.GT", "CMP.ADD"),
+        ("CMP.GT", "GT"),
+        ("CMP.GT", "MASK.GT"),
+        ("CMP.GT", "REQUIRE CMP.GT"),
+        ("CMP.GT.nx32", "CMP.GT.4x32"),
+        ("[fast.addr]", "[limit.addr]"),
+        ("[limit.addr], ", ""),
+        ("speed.units", "8"),
+        ("[limit.addr]", "5"),
+        ("import std.simd", ""),
+    ] {
+        assert!(
+            bad::generate(&COMPARE.replacen(from, to, 1), "x86_64").is_err(),
             "{from} -> {to}"
         );
     }

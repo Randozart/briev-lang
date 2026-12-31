@@ -6,6 +6,7 @@
 //! narrower instructions. Queries describe one full-width arithmetic op.
 pub(super) mod allocation;
 mod arrays;
+mod comparisons;
 mod reductions;
 use super::{BadOperand, Script, Span, functions::Functions, split_ws};
 
@@ -56,12 +57,13 @@ pub(super) fn parse(piece: &str) -> Option<Request<'_>> {
             .strip_suffix(".nx32")
             .and_then(|op| op.split_once('.'))
         {
-            let mode = match prefix {
-                "reduce" => "reduction",
-                "mask" => "masked",
+            let (mode, ops) = match prefix {
+                "reduce" => ("reduction", OPS),
+                "mask" => ("masked", OPS),
+                "cmp" => ("comparison", comparisons::OPS),
                 _ => return None,
             };
-            let op = OPS.iter().find(|o| o.name == name)?;
+            let op = ops.iter().find(|o| o.name == name)?;
             return Some(Request {
                 op,
                 mode,
@@ -274,7 +276,7 @@ pub(super) fn lower(
     if request.mode == "reduction" {
         return reductions::lower(functions, script, &request, span);
     }
-    if matches!(request.mode, "array" | "masked") {
+    if matches!(request.mode, "array" | "masked" | "comparison") {
         return arrays::lower(functions, script, &request, span);
     }
     let recipe = select(functions, script, &request, span)?;
