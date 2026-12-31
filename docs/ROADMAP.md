@@ -212,13 +212,14 @@ on either edge. No elapsed-time improvement has been established.
 before broadening field access, mutation or collection operations. Check
 for lost proofs separately from newly admitted declarations.
 
-**Compilation speed.** Keep dense union. [Page sharing](plans/2026-12-31-202237-ownership-page-reuse.md)
-and [whole-set comparisons](plans/2026-12-31-205307-ownership-set-reuse.md)
-both slowed Codebender checks. Duplicate sets account for 99.94% of
-wide-read page visits on both roots. Next measure exact set identities
-established once per changed slot within a solve. Include invalidation
-cost and memory retention. Preserve reclamation decisions and ordered
-foreign ownership diagnostics. Keep persistent graph caching deferred.
+**Compilation speed.** [Solve-local identities](plans/2026-12-31-211832-ownership-identities.md)
+won all four paired checks on both Codebender roots with 7–11 MiB more
+peak RSS. Production still uses dense union. Next integrate invalidation
+at the shared storage boundary, test mostly unique sets and small inputs,
+and qualify both HIR and AST solvers. Preserve sparse fallback, ordered
+diagnostics and reclamation decisions. [Page sharing](plans/2026-12-31-202237-ownership-page-reuse.md)
+and [repeated comparisons](plans/2026-12-31-205307-ownership-set-reuse.md)
+lost. Keep persistent graph caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against
