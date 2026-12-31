@@ -363,10 +363,11 @@ pub fn eval_symbolic(expr: &Expr, state: &SymbolicState) -> SymbolicValue {
             _ => SymbolicValue::Unknown,
         },
 
-        // Other unary operations produce no trackable value.
-        Expr::UnaryOp(UnaryOpKind::Not, _) | Expr::UnaryOp(UnaryOpKind::BitNot, _) => {
-            SymbolicValue::Unknown
+        // A negated Boolean is equal to false. Keep the operand snapshot.
+        Expr::UnaryOp(UnaryOpKind::Not, inner) => {
+            relational_atom(BinaryOpKind::Eq, inner, &Expr::Bool(false), state)
         }
+        Expr::UnaryOp(UnaryOpKind::BitNot, _) => SymbolicValue::Unknown,
 
         // Compound and complex expressions
         Expr::List(_)
@@ -377,32 +378,9 @@ pub fn eval_symbolic(expr: &Expr, state: &SymbolicState) -> SymbolicValue {
         | Expr::Block(_)
         | Expr::Lambda(_, _) => SymbolicValue::Unknown,
 
-        // Comparison operators don't produce symbolic values (boolean expressions)
-        // A relational value (`a == b`, `i < n`) is opaque, but *self-identical*:
-        // keyed on the operator and both symbolic operands, so `term` bound to
-        // `CharCount#(s) == 0` compares equal to the same comparison in the
-        // postcondition while two different comparisons stay distinct. Without
-        // this, a Bool-returning body that *is* its own postcondition is
-        // undecidable purely because the value has no scalar form.
-        Expr::BinaryOp(
-            kind @ (BinaryOpKind::Eq
-            | BinaryOpKind::Neq
-            | BinaryOpKind::Lt
-            | BinaryOpKind::Le
-            | BinaryOpKind::Gt
-            | BinaryOpKind::Ge),
-            left,
-            right,
-        ) => relational_atom(*kind, left, right, state),
-
-        Expr::BinaryOp(BinaryOpKind::Eq, _, _)
-        | Expr::BinaryOp(BinaryOpKind::Neq, _, _)
-        | Expr::BinaryOp(BinaryOpKind::Lt, _, _)
-        | Expr::BinaryOp(BinaryOpKind::Le, _, _)
-        | Expr::BinaryOp(BinaryOpKind::Gt, _, _)
-        | Expr::BinaryOp(BinaryOpKind::Ge, _, _)
-        | Expr::BinaryOp(BinaryOpKind::And, _, _)
-        | Expr::BinaryOp(BinaryOpKind::Or, _, _) => SymbolicValue::Unknown,
+        // Keep both operand snapshots. Unsupported lazy operands cannot
+        // supply a fact, even when the other side is a constant.
+        Expr::BinaryOp(kind, left, right) => relational_atom(*kind, left, right, state),
 
         // Type-level operations
         Expr::Cast(_, _) | Expr::IsType(_, _) | Expr::Within(_, _) => SymbolicValue::Unknown,
@@ -474,13 +452,9 @@ pub(crate) fn simplify_binary(
     }
 }
 
-/// Match interpreter/SMT wrapping arithmetic without host-profile overflow panics.
-/// Exceptional division stays symbolic: native division is not a total operation.
-/// An opaque, self-identical atom for a comparison's boolean result.
-///
-/// Keyed on the operator and the *symbolic* operands, so it is stable across
-/// re-evaluation but changes when an operand does — the same discipline as the
-/// length atom. Two different comparisons never collapse into one value.
+/// 2026-12-31 (#345) Preserve comparison identity across re-evaluation
+/// while retaining typed operands for substitution into caller contracts.
+/// An opaque identifier would discard the relation to the parameters.
 fn relational_atom(
     kind: BinaryOpKind,
     left: &Expr,
@@ -492,7 +466,7 @@ fn relational_atom(
     if l == SymbolicValue::Unknown || r == SymbolicValue::Unknown {
         return SymbolicValue::Unknown;
     }
-    SymbolicValue::Identifier(format!("cmp#{kind:?}#{l:?}#{r:?}"))
+    SymbolicValue::Binary(kind.to_string(), Box::new(l), Box::new(r))
 }
 
 /// The stored-length atom of a handle, as a non-negative integer.

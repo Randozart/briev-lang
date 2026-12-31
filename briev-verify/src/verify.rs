@@ -272,6 +272,8 @@ macro_rules! z3_profile_record {
 }
 
 mod calls;
+mod endpoints;
+pub mod evidence;
 mod interval;
 mod literals;
 use interval::{Interval as Bound, Relation};
@@ -449,6 +451,13 @@ impl OriginTable {
 }
 
 impl BodyReport {
+    fn append(&mut self, result: Self) {
+        self.proven.extend(result.proven);
+        self.violated.extend(result.violated);
+        self.unproven.extend(result.unproven);
+        self.skipped.extend(result.skipped);
+    }
+
     /// Render the report as JSON for tooling (`--verify-report`).
     ///
     /// Entries become `{ "name", "reason" }` objects so a consumer never parses
@@ -606,6 +615,23 @@ pub fn verify_bodies_with_checked_outputs(
     has_checked_gate: &dyn Fn(usize) -> bool,
     checked_output: &dyn Fn(usize) -> Option<crate::domain::ScalarModel>,
 ) -> BodyReport {
+    verify_with_evidence(
+        items,
+        resolve,
+        &|index| (has_checked_gate(index), checked_output(index)),
+        None,
+        &|_| None,
+    )
+}
+
+/// Collect modular proof dependencies only for an explicit report request.
+pub fn verify_with_evidence(
+    items: &[TopLevel],
+    resolve: &crate::domain::TypeResolver<'_>,
+    checked: &dyn Fn(usize) -> (bool, Option<crate::domain::ScalarModel>),
+    mut evidence: Option<&mut evidence::Evidence>,
+    project: &dyn Fn(&TopLevel) -> Option<TopLevel>,
+) -> BodyReport {
     let mut report = BodyReport::default();
     let globals = crate::domain::global_names(items);
     // C3: value summaries let a body be proved through the helpers it calls.
@@ -617,6 +643,8 @@ pub fn verify_bodies_with_checked_outputs(
     // a verdict never depends on item order.
     let contracts = build_call_contracts(items());
     for (item_index, item) in items().enumerate() {
+        let projected = project(item);
+        let item = projected.as_ref().unwrap_or(item);
         let Some((name, contract, body)) = proof_target(item) else {
             continue;
         };
@@ -633,58 +661,76 @@ pub fn verify_bodies_with_checked_outputs(
         // which is why both checks run before call lowering.
         // The caller's checked-gate fact is ORed in as an extra veto, never
         // replacing the AST detector.
-        let source_has_gate = has_checked_gate(item_index) || contains_gate(&normalized_body);
+        let (has_gate, output) = checked(item_index);
+        let source_has_gate = has_gate || contains_gate(&normalized_body);
         // 2026-11-19: facts belong to the call's evaluation point and path.
         // Gate snapshotting must see current arguments, before the surrounding
         // assignment changes them; branch-local calls cannot constrain entry.
-        let lowered = calls::lower(
-            &normalized_body,
-            &contracts,
-            name,
-            contract,
-            value_types.keys(),
-        );
-        let body: &[Statement] = &lowered;
-        if let Some(reason) = crate::domain::unsupported_declaration(item, resolve, &globals) {
-            report.skipped.push(format!("{name}: {reason}"));
-            continue;
-        }
-        if let Some(reason) = unsupported_length_reflection(body, &value_types) {
-            report.skipped.push(format!("{name}: {reason}"));
-            continue;
-        }
-        if unsupported_handle_claim(item, &contract.post_condition) {
-            report.skipped.push(format!(
-                "{name}: a handle-returning contract about the value is outside the word model (length claims are modelled)"
-            ));
-            continue;
-        }
-        // A loop carrying an `invariant` annotation is proved by its three
-        // Hoare obligations, not as one straight-line body. Each obligation is
-        // loop-free, so the ordinary path walk discharges it.
-        // 2026-11-15 (phase 1b): Bool-typed defns declare `term` as `Bool` in
-        // the SMT query. Resolve the AST output rather than matching a type name.
-        let (ast_output, bool_params) = signature_models(item, resolve);
-        let context = BodyContext {
-            item,
-            name,
-            contract,
-            body,
-            sums: &sums,
-            sorts: crate::smt::encoding::BodySorts {
-                term: None,
-                bool_params: &bool_params,
-            },
-            source_has_gate,
+        let mut trace = evidence::Trace::new(evidence.is_some());
+        let lower = |trace: &mut evidence::Trace| {
+            calls::lower(
+                &normalized_body,
+                &contracts,
+                (name, contract),
+                value_types.keys(),
+                trace,
+            )
         };
-        verify_signature(&mut report, context, ast_output, checked_output(item_index));
+        let lowered = lower(&mut trace);
+        let verify = |body: &[Statement]| {
+            let mut result = BodyReport::default();
+            let report = &mut result;
+            const HANDLE_CLAIM: &str = "a handle-returning contract about the value is outside the word model (length claims are modelled)";
+            let reason = crate::domain::unsupported_declaration(item, resolve, &globals)
+                .or_else(|| endpoints::unsupported(item, resolve))
+                .or_else(|| unsupported_length_reflection(body, &value_types))
+                .or_else(|| {
+                    unsupported_handle_claim(item, &contract.post_condition)
+                        .then(|| HANDLE_CLAIM.into())
+                });
+            if let Some(reason) = reason {
+                report.skipped.push(format!("{name}: {reason}"));
+                return result;
+            }
+            // A loop carrying an `invariant` annotation is proved by its three
+            // Hoare obligations, not as one straight-line body. Each obligation is
+            // loop-free, so the ordinary path walk discharges it.
+            // 2026-11-15 (phase 1b): Bool-typed defns declare `term` as `Bool` in
+            // the SMT query. Resolve the AST output rather than matching a type name.
+            let (ast_output, bool_params) = signature_models(item, resolve);
+            let context = BodyContext {
+                item,
+                name,
+                contract,
+                body,
+                sums: &sums,
+                sorts: crate::smt::encoding::BodySorts {
+                    term: None,
+                    bool_params: &bool_params,
+                },
+                source_has_gate,
+            };
+            verify_signature(report, context, ast_output, output);
+            result
+        };
+        let result = verify(&lowered);
+        if let Some(graph) = evidence.as_deref_mut() {
+            graph.record((item_index, name), &result, trace, |omit| {
+                verify(&lower(omit))
+            });
+        }
+        report.append(result);
     }
+    emit_profile();
+    report
+}
+
+fn emit_profile() {
     // Emit Z3 escalation histogram when profiling is active.
     // This fires once per top-level verify_bodies_with_types call — callers can
     // grep for "Z3 profile" to collect data without the feature enabled.
     #[cfg(feature = "z3-profile")]
     z3_profile::report();
-    report
 }
 
 // Skip unwritten contracts — `[true][true]` placeholders are not
@@ -4049,6 +4095,17 @@ fn substitute_frozen(
                 None => Some(expr.clone()),
             }
         }
+        // 2026-12-31 (#344) endpoints::unsupported checked the original
+        // parameter identity and excluded writes before call lowering.
+        Expr::Reflect(base, target, _) if target == "Length" => {
+            let Expr::Identifier(name) = base.as_ref() else {
+                return None;
+            };
+            if conditional.contains(name) || bindings.iter().any(|(n, _)| n == name) {
+                return None;
+            }
+            Some(expr.clone())
+        }
         Expr::Decimal(_)
         | Expr::Char(_)
         | Expr::Bool(_)
@@ -4403,7 +4460,7 @@ struct Summary {
     value: Expr,
 }
 
-/// Build value summaries for pure-integer definitions, closing over callees.
+/// Build parameter-only word and Boolean summaries, closing over pure callees.
 ///
 /// Iterates to a fixpoint: a body calling a function with no summary yet is
 /// retried next round. Recursion therefore never acquires a summary — the sound

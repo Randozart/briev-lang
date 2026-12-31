@@ -5,6 +5,7 @@
 // the parser this workspace's compiler crate owns.
 
 pub use briev_verify::verify::*;
+mod projections;
 
 use crate::ast::{TopLevel, Type};
 use crate::casting::graph::CastingGraph;
@@ -183,14 +184,31 @@ pub fn verify_checked_bodies_in_universe(
     universe: &TypeUniverse,
     int_bits: u64,
 ) -> Result<BodyReport, String> {
+    verify_checked_with_evidence(items, universe, int_bits, None)
+}
+
+/// Keep the optional evidence replay on the same checked HIR revision.
+pub fn verify_checked_with_evidence(
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+    evidence: Option<&mut evidence::Evidence>,
+) -> Result<BodyReport, String> {
     let (program, origins) = crate::hir::lower::lower_checked_with_origins(items, universe)?;
     verify_checked_parameters(items, &program, &origins)?;
     let model = BodyTypeModel::new(items, universe, int_bits);
-    Ok(verify_bodies_with_checked_outputs(
+    let projections = projections::Projections::new(items, &program, &model);
+    Ok(verify_with_evidence(
         items,
         &|ty| model.resolve(ty),
-        &|index: usize| item_has_source_gate(&program, &origins, index),
-        &|index: usize| item_checked_output(&program, &origins, &model, index),
+        &|index| {
+            (
+                item_has_source_gate(&program, &origins, index),
+                item_checked_output(&program, &origins, &model, index),
+            )
+        },
+        evidence,
+        &|item| projections.project(item),
     ))
 }
 
@@ -644,7 +662,15 @@ mod tests {
                 "{report:?}"
             );
         }
-        let incomplete = verify_bodies(&parse_raw_items(&src.replace("term -1", "term 0")));
+        // #345 can now summarize the comparison. Preserve the missing
+        // summary control with an input that genuinely needs external state.
+        let honest = src.replace("term -1", "term 0");
+        let supported = verify_bodies(&parse_raw_items(&honest));
+        assert!(
+            supported.proven.iter().any(|e| e == "bounded"),
+            "{supported:?}"
+        );
+        let incomplete = verify_bodies(&parse_raw_items(&honest.replace("b == 9", "b == Argc#()")));
         assert!(
             incomplete
                 .skipped
@@ -901,7 +927,7 @@ mod point_bound_tests {
     fn bounded_report(body: &str) -> BodyReport {
         verify_bodies(&parse_program(&format!(
             "defn predicate(b: Int) [true][term == true || term == false] -> Bool {{
-                term b == 32 || b == 9;
+                term b == 32 || b == Argc#();
             }};
             defn bounded(i: Int, n: Int) [i >= 0 && n >= 0][term >= 0] -> Int {{ {body} }};"
         )))

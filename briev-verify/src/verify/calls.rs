@@ -9,9 +9,9 @@ use std::collections::HashSet;
 pub(super) fn lower<'a>(
     body: &[Statement],
     contracts: &CallContracts,
-    self_name: &str,
-    contract: &Contract,
+    (self_name, contract): (&str, &Contract),
     bindings: impl Iterator<Item = &'a String>,
+    trace: &mut super::evidence::Trace,
 ) -> Vec<Statement> {
     let mut used: HashSet<String> = bindings.cloned().collect();
     let mut collect = |expr: &Expr| {
@@ -24,6 +24,7 @@ pub(super) fn lower<'a>(
     collect_let_names(body, &mut used);
     Lowering {
         contracts,
+        trace,
         self_name,
         used,
         counter: 0,
@@ -48,6 +49,7 @@ fn collect_let_names(body: &[Statement], used: &mut HashSet<String>) {
 
 struct Lowering<'a> {
     contracts: &'a CallContracts,
+    trace: &'a mut super::evidence::Trace,
     self_name: &'a str,
     used: HashSet<String>,
     counter: usize,
@@ -170,9 +172,11 @@ impl Lowering<'_> {
         let atoms: Vec<Expr> = (0..(*arity).max(1))
             .map(|field| self.fresh(name, field))
             .collect();
+        let facts = post_facts_for_atom(params, post, &args, &atoms);
         prefix.extend(
-            post_facts_for_atom(params, post, &args, &atoms)
+            facts
                 .into_iter()
+                .filter(|fact| self.trace.include(name, fact))
                 .map(Statement::Gate),
         );
         if atoms.len() == 1 {

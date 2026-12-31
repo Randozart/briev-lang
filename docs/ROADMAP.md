@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Proof reporting and checked reads](plans/2026-12-31-185910-verification-and-field-reads.md).**
+The report now groups obligations by declaration, records assumption
+replay and follows unresolved dependencies (#343). The verifier accepts
+checked immutable handle length endpoints (#344), Boolean helper summaries
+(#345), and a narrow HIR-backed field and literal count model (#346).
+See [admission limits](architecture/verifier-arithmetic.md#body-proof-evidence-and-checked-projections).
+
 **[Native extensions and ownership costs](plans/2026-12-31-182427-jni-ownership-profile.md).**
 Java now copies borrowed string results before releasing inputs and
 handles Boolean exports (#342). Native descriptors must supply their
@@ -201,12 +208,13 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Track proof provenance (#343), loop-entry lengths (#344),
-Boolean call summaries (#345) and immutable field and length facts (#346).
+**Verification.** Move projection and call identities onto checked HIR
+before broadening field access, mutation or collection operations. Check
+for lost proofs separately from newly admitted declarations.
 
-**Compilation speed.** Split [field-load costs](plans/2026-12-31-182427-jni-ownership-profile.md)
-between raw storage, matching fields and merging results. Count pages
-that add facts and compare total check time on both pinned roots.
+**Compilation speed.** Measure exact reuse of identical page contents
+on the two pinned Codebender roots. Raw slots account for most wide
+field-load visits. Under 0.04% of visits changed the temporary union.
 Avoid per-reader alias snapshots, which barely changed page visits.
 Keep graph caching deferred. Preserve all reclamation decisions and
 ordered foreign ownership diagnostics.

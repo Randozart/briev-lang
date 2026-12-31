@@ -6,7 +6,14 @@ use std::path::Path;
 use std::process::Command;
 
 fn run(src: &str) -> (i32, String) {
+    run_with_modules(src, &[])
+}
+
+fn run_with_modules(src: &str, modules: &[(&str, &str)]) -> (i32, String) {
     let dir = tempfile::tempdir().unwrap();
+    for (name, src) in modules {
+        std::fs::write(dir.path().join(name), src).unwrap();
+    }
     let file = dir.path().join("probe.bv");
     std::fs::write(&file, src).unwrap();
     let report = dir.path().join("report.json");
@@ -15,7 +22,7 @@ fn run(src: &str) -> (i32, String) {
         .arg(&file)
         .args(["--llvm", "--out"])
         .arg(dir.path().join("out"))
-        .args(["--verify-report"])
+        .args(["--verify-bodies", "--verify-report"])
         .arg(&report)
         .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -325,4 +332,120 @@ fn boolean_parameters_and_results_share_the_declared_sort() {
         assert_eq!(outcomes, [bucket], "{source}");
         assert_eq!(code != 0, bucket == "violated", "{source}");
     }
+}
+
+fn declaration<'a>(report: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    report["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap_or_else(|| panic!("missing declaration {name}"))
+}
+
+#[test]
+fn modular_evidence_and_checked_projection_controls() {
+    let (code, json) = run(include_str!("fixtures/verification_evidence.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "get",
+        "forward",
+        "nothing",
+        "three",
+        "positive",
+        "negative",
+        "takes_false",
+        "ignores",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    for name in [
+        "source",
+        "reassigned",
+        "alias",
+        "mutates",
+        "other",
+        "changed",
+        "uses_bad",
+        "uses_effect",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
+    }
+    for name in ["wrong_field", "wrong_count", "wrong_loop", "discarded"] {
+        assert_eq!(entry(name)["complete"], false);
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "violated",
+            "{name}"
+        );
+    }
+    assert_eq!(entry("overflow")["complete"], false);
+    assert_eq!(entry("ignores")["facts"][0]["replay"], "unused");
+    if !briev_verify::smt::is_z3_available() {
+        return;
+    }
+    for name in [
+        "caller",
+        "opposite",
+        "guard_case",
+        "count",
+        "early",
+        "compound",
+    ] {
+        assert_eq!(entry(name)["complete"], true, "{name}");
+    }
+    assert_eq!(entry("wrong")["obligations"][0]["verdict"], "violated");
+    assert_eq!(entry("count")["obligations"].as_array().unwrap().len(), 3);
+    assert_eq!(entry("early")["obligations"].as_array().unwrap().len(), 4);
+    for name in ["even_left", "even_right"] {
+        assert_eq!(entry(name)["proof"], "unknown");
+        assert!(!entry(name)["unresolved"].as_array().unwrap().is_empty());
+    }
+    for name in ["sink", "relay"] {
+        assert_eq!(entry(name)["proof"], "conditional", "{name}");
+    }
+    assert_eq!(entry("sink")["facts"][0]["target"], entry("relay")["id"]);
+    assert_eq!(entry("sink")["unresolved"][0], entry("source")["id"]);
+    assert_eq!(entry("relay")["facts"][0]["replay"], "retained");
+}
+
+#[test]
+fn private_proof_identities_survive_root_relocation() {
+    let source = r#"import { east } from "./east.bv"; import { west } from "./west.bv";"#;
+    let modules = [
+        (
+            "east.bv",
+            "defn hidden(x: Int) [true][term == x] -> Int { term x; }; defn east(x: Int) [true][term == x] -> Int { term hidden(x); };",
+        ),
+        (
+            "west.bv",
+            "defn hidden(x: Int) [true][term == x] -> Int { term x; }; defn west(x: Int) [true][term == x] -> Int { term hidden(x); };",
+        ),
+    ];
+    let ids = || {
+        let (code, json) = run_with_modules(source, &modules);
+        assert_eq!(code, 0);
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let hidden: Vec<_> = report["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                entry["name"].as_str().unwrap().contains("hidden")
+                    && matches!(entry["module"].as_str(), Some("east.bv" | "west.bv"))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(hidden.len(), 2);
+        assert_ne!(hidden[0]["id"], hidden[1]["id"]);
+        assert_ne!(hidden[0]["module"], hidden[1]["module"]);
+        hidden
+    };
+    assert_eq!(ids(), ids());
 }

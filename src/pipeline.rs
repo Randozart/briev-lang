@@ -1585,6 +1585,8 @@ pub struct RootFacts {
     pub user_txns: std::collections::HashSet<String>,
     /// Root-file declaration names (used by build origin reporting).
     pub own_decl_names: std::collections::HashSet<String>,
+    /// Resolved report identities before plugins can reorder items.
+    pub proof_modules: std::collections::BTreeMap<String, String>,
 }
 
 /// Shared result of preprocessing, parsing and checking through Typed.
@@ -1739,6 +1741,36 @@ fn prepare_parsed_frontend(
     })
 }
 
+fn proof_modules(
+    items: &[TopLevel],
+    resolver: &crate::import_resolver::ImportResolver,
+    file: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let path = std::path::Path::new(file)
+        .canonicalize()
+        .unwrap_or_else(|_| file.into());
+    let root = path.parent().unwrap_or(std::path::Path::new("."));
+    let mut modules = std::collections::BTreeMap::new();
+    for (item, origin) in items.iter().zip(&resolver.item_origins) {
+        let Some(name) = crate::analysis::verify_bodies::report_name(item) else {
+            continue;
+        };
+        let module = origin.and_then(|id| resolver.modules.get(id as usize));
+        let source = module.map_or(&path, |m| &m.source_path);
+        let logical = source
+            .strip_prefix(root)
+            .ok()
+            .and_then(|p| p.to_str())
+            .or_else(|| module.map(|m| m.specifier.as_str()))
+            .unwrap_or("root");
+        modules
+            .entry(name.to_string())
+            .and_modify(|m| *m = "ambiguous".into())
+            .or_insert_with(|| logical.into());
+    }
+    modules
+}
+
 fn capture_root_facts(items: &[TopLevel]) -> RootFacts {
     // 2026-10-06 (BUGS.md:5698): root-file txn names stay user-facing for
     // liveness warnings; capture them before imports merge into the program.
@@ -1756,6 +1788,7 @@ fn capture_root_facts(items: &[TopLevel]) -> RootFacts {
     RootFacts {
         user_txns,
         own_decl_names,
+        proof_modules: Default::default(),
     }
 }
 
@@ -1939,7 +1972,7 @@ pub fn prepare_frontend(
     } = prepare_parsed_frontend(file_path, source, opts, &mut plugins)?;
     let parse = lap(&mut rolling_start);
     crate::graphics::project_imports(file_path, &mut items, &opts.draw_rates)?;
-    let root_facts = capture_root_facts(&items);
+    let mut root_facts = capture_root_facts(&items);
     rolling_start = timings_enabled.then(std::time::Instant::now);
     let mut resolver = prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
     resolver.policies = policies;
@@ -1950,6 +1983,9 @@ pub fn prepare_frontend(
         &mut resolver.item_origins,
         preprocessed.style_css.take(),
     )?;
+    if opts.verify_report.is_some() {
+        root_facts.proof_modules = proof_modules(&items, &resolver, file_path);
+    }
     let resolve_imports = lap(&mut rolling_start);
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
     let resolved_plugins = lap(&mut rolling_start);

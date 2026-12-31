@@ -369,3 +369,54 @@ When reversing a fact fails, any independently representable direction
 remains usable. These constraints govern proof bookkeeping only. They
 do not establish equivalence between mathematical integers and arbitrary
 machine arithmetic.
+
+## Body proof evidence and checked projections
+
+The driver accepts `brievc build file.bv --llvm --verify-bodies --verify-report report.json`.
+The original four verdict arrays and summary remain available. The added
+`declarations` array groups reported obligations under their actual parent.
+Use `complete` for the whole declaration. A missing sibling in an incomplete
+group carries no positive evidence. The legacy arrays suppress successful
+siblings when another obligation fails.
+
+Each declaration has an opaque `id`, a resolved `name`, a logical `module`
+and an `obligations` array with IDs, names and verdicts. The resolver captures
+module paths relative to the root directory where possible and otherwise
+uses the import specifier. Missing attribution is null and duplicate names
+can be ambiguous. IDs include the checked unit's item position. They survive
+relocation of the same relative import tree but can change after source edits.
+
+The [evidence collector](../../briev-verify/src/verify/evidence.rs) records
+the ordered synthetic postcondition gates in `facts`. Each has a callee,
+target declaration ID when unique, substituted fact and replay status.
+It replays the body with one more gate removed, retaining the original
+result atoms, source guards and order. The cumulative process prevents two
+identical facts from each being dismissed in reliance on the other.
+
+- `unused` means the complete proof survived removal.
+- `retained` means the verifier reported an unproven or violated obligation
+  without the fact. This measures dependence of this proof procedure in
+  this order. A solver timeout can also prevent discharge.
+- `unknown` covers incomplete original proofs, skipped replays and mismatched
+  fact sequences. No inference of mathematical necessity follows from a failed replay.
+
+Following retained edges produces `unresolved` IDs. A complete proof is
+`independent` if this traversal discharges all dependencies, `conditional`
+if it reaches incomplete bodies, and `unknown` on cycles, ambiguous targets
+or uncertain replay. Incomplete declarations are unknown. This graph concerns
+modular postcondition assumptions. Pure value substitution and ordinary
+calls without a synthetic gate do not add edges. Reporting has no authority
+to change verification outcomes.
+
+| Supported read | Evidence | Exclusions |
+|---|---|---|
+| Boolean helper | Parameter-only summary retaining literals, comparisons, negation, conjunction and disjunction in snapshots. Arguments are substituted before path checking. | Unresolved helpers, unsupported operands even on lazy paths, unmodelled effects and recursion do not supply summaries. |
+| Range endpoint | Direct stored length of a unique opaque handle parameter in the checked signature. The existing range machinery freezes bounds for entry, iteration, exit and early returns. | Rebinding, shadowing, possible alias writes, methods, calls and complex bases veto the new proof. Compound bounds retain wrapping arithmetic. |
+| Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
+| Collection count | An unmodified local growable compiler-managed collection initialized from an empty or decimal literal list, immediately returned through `Count#()`. | Fixed storage, user operators, intervening statements, rebinding, escaping references and mutations invalidate this model. No persistent count cache. |
+
+[Compiler projections](../../src/analysis/verify_bodies/projections.rs) use
+the current checked HIR and collection storage classifier. The projected
+signature exists for one proof only. Summary and call-contract tables retain
+the original declarations. See the [CLI controls](../../tests/verify_report.rs)
+and [mixed positive and negative fixture](../../tests/fixtures/verification_evidence.bv).

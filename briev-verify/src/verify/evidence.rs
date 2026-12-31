@@ -1,0 +1,245 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+//! 2026-12-31 (#343) Replay without synthetic gates. Never change call
+//! atoms or source gates. Replace replay when the solver supplies proof cores.
+use super::{BodyReport, Expr};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub(super) struct Trace {
+    capture: bool,
+    next: usize,
+    facts: Vec<(String, String)>,
+    omit: BTreeSet<usize>,
+}
+
+impl Trace {
+    pub(super) fn new(capture: bool) -> Self {
+        Self {
+            capture,
+            ..Self::default()
+        }
+    }
+    pub(super) fn include(&mut self, callee: &str, fact: &Expr) -> bool {
+        let index = self.next;
+        self.next += 1;
+        if self.capture {
+            self.facts.push((callee.into(), fact.to_string()));
+        }
+        !self.omit.contains(&index)
+    }
+}
+
+struct Proof {
+    index: usize,
+    name: String,
+    complete: bool,
+    obligations: Vec<(String, &'static str)>,
+    facts: Vec<(String, String, &'static str)>,
+}
+
+/// One checked unit. Names that do not resolve uniquely have no proof edge.
+#[derive(Default)]
+pub struct Evidence(Vec<Proof>);
+
+fn complete(r: &BodyReport) -> bool {
+    !r.proven.is_empty() && r.skipped.is_empty() && r.violated.is_empty() && r.unproven.is_empty()
+}
+
+impl Evidence {
+    pub(super) fn record(
+        &mut self,
+        (index, name): (usize, &str),
+        r: &BodyReport,
+        trace: Trace,
+        replay: impl Fn(&mut Trace) -> BodyReport,
+    ) {
+        let mut obligations = Vec::new();
+        for (verdict, entries) in [
+            ("proven", &r.proven),
+            ("violated", &r.violated),
+            ("skipped", &r.skipped),
+            ("unproven", &r.unproven),
+        ] {
+            obligations.extend(
+                entries
+                    .iter()
+                    .map(|line| (line.split(": ").next().unwrap_or(line).to_string(), verdict)),
+            );
+        }
+        let mut omit = BTreeSet::new();
+        let mut facts = Vec::new();
+        for (i, (callee, fact)) in trace.facts.iter().enumerate() {
+            let status = if complete(r) {
+                necessity(i, &mut omit, &trace.facts, &replay)
+            } else {
+                "unknown"
+            };
+            facts.push((callee.clone(), fact.clone(), status));
+        }
+        self.0.push(Proof {
+            index,
+            name: name.into(),
+            complete: complete(r),
+            obligations,
+            facts,
+        });
+    }
+
+    /// The caller supplies module provenance captured before AST rewriting.
+    pub fn json(&self, modules: &BTreeMap<String, String>) -> Value {
+        let mut targets = BTreeMap::new();
+        for (i, p) in self.0.iter().enumerate() {
+            targets
+                .entry(p.name.clone())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(i));
+        }
+        let graph = Graph {
+            proofs: &self.0,
+            modules,
+            targets,
+        };
+        Value::Array(
+            self.0
+                .iter()
+                .enumerate()
+                .map(|(i, p)| graph.entry(i, p))
+                .collect(),
+        )
+    }
+}
+
+// Drop redundant facts cumulatively so duplicate facts cannot each be
+// dismissed using the other. The retained set depends on evaluation order.
+fn necessity(
+    i: usize,
+    omit: &mut BTreeSet<usize>,
+    expected: &[(String, String)],
+    replay: &impl Fn(&mut Trace) -> BodyReport,
+) -> &'static str {
+    omit.insert(i);
+    let mut trace = Trace {
+        capture: true,
+        omit: omit.clone(),
+        ..Trace::default()
+    };
+    let r = replay(&mut trace);
+    if trace.facts != expected {
+        omit.remove(&i);
+        return "unknown";
+    }
+    if complete(&r) {
+        return "unused";
+    }
+    omit.remove(&i);
+    if !r.violated.is_empty() || !r.unproven.is_empty() {
+        "retained"
+    } else {
+        "unknown"
+    }
+}
+
+struct Graph<'a> {
+    proofs: &'a [Proof],
+    modules: &'a BTreeMap<String, String>,
+    targets: BTreeMap<String, Option<usize>>,
+}
+
+impl Graph<'_> {
+    fn id(&self, p: &Proof) -> String {
+        let module = self
+            .modules
+            .get(&p.name)
+            .map(String::as_str)
+            .unwrap_or("unknown");
+        format!("{}:{module}:{}:{}", module.len(), p.index, p.name)
+    }
+
+    fn enqueue(&self, node: &Proof, stack: &mut Vec<(usize, bool)>) -> bool {
+        let mut unknown = false;
+        for (name, _, status) in &node.facts {
+            if *status == "unused" {
+                continue;
+            }
+            unknown |= *status == "unknown";
+            match self.targets.get(name) {
+                Some(Some(next)) => stack.push((*next, false)),
+                _ => unknown = true,
+            }
+        }
+        unknown
+    }
+
+    fn entry(&self, i: usize, p: &Proof) -> Value {
+        let id = self.id(p);
+        let mut unresolved = BTreeSet::new();
+        let mut unknown = false;
+        let mut active = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![(i, false)];
+        while let Some((at, end)) = stack.pop() {
+            if end {
+                active.remove(&at);
+                continue;
+            }
+            let node = &self.proofs[at];
+            if active.contains(&at) || !node.complete {
+                unknown |= active.contains(&at);
+                unresolved.insert(self.id(node));
+                continue;
+            }
+            if !seen.insert(at) {
+                continue;
+            }
+            active.insert(at);
+            stack.push((at, true));
+            unknown |= self.enqueue(node, &mut stack);
+        }
+        let class = match (p.complete, unknown, unresolved.is_empty()) {
+            (true, false, true) => "independent",
+            (true, false, false) => "conditional",
+            _ => "unknown",
+        };
+        let facts: Vec<_> = p
+            .facts
+            .iter()
+            .map(|(name, fact, status)| {
+                let target = self
+                    .targets
+                    .get(name)
+                    .copied()
+                    .flatten()
+                    .map(|j| self.id(&self.proofs[j]));
+                json!({"callee":name,"target":target,"fact":fact,"replay":status})
+            })
+            .collect();
+        let obligations: Vec<_> = p.obligations.iter().enumerate().map(|(j,(name,status))| {
+            json!({"id":format!("{id}/{j}/{name}"),"name":name,"verdict":status})
+        }).collect();
+        json!({"id":id,"name":p.name,"module":self.modules.get(&p.name),"complete":p.complete,
+            "obligations":obligations,"facts":facts,"proof":class,"unresolved":unresolved})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_replay_order_cannot_remove_an_assumption() {
+        let expected = vec![("first".to_string(), "true".to_string())];
+        let mut omit = BTreeSet::new();
+        let status = necessity(0, &mut omit, &expected, &|trace| {
+            assert!(!trace.include("second", &Expr::Bool(true)));
+            BodyReport {
+                proven: vec!["caller".into()],
+                ..BodyReport::default()
+            }
+        });
+        assert_eq!(status, "unknown");
+        assert!(omit.is_empty());
+    }
+}

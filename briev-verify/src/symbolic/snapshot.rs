@@ -49,6 +49,11 @@ fn convert(value: &SymbolicValue, depth: usize) -> Option<Expr> {
 /// production leaf boundary shared by postconditions, summaries and guards.
 fn leaf(value: &SymbolicValue) -> Option<Expr> {
     match value {
+        SymbolicValue::Literal(value, hint) if hint == "bool" => match value {
+            0 => Some(Expr::Bool(false)),
+            1 => Some(Expr::Bool(true)),
+            _ => None,
+        },
         SymbolicValue::Literal(value, _) => Some(Expr::Decimal(*value)),
         SymbolicValue::Identifier(name) => Some(Expr::Identifier(name.clone())),
         _ => None,
@@ -62,6 +67,14 @@ fn operator(symbol: &str) -> Option<Op> {
         "*" => Some(Op::Mul),
         "/" => Some(Op::Div),
         "%" => Some(Op::Mod),
+        "==" => Some(Op::Eq),
+        "!=" => Some(Op::Neq),
+        "<" => Some(Op::Lt),
+        "<=" => Some(Op::Le),
+        ">" => Some(Op::Gt),
+        ">=" => Some(Op::Ge),
+        "&&" => Some(Op::And),
+        "||" => Some(Op::Or),
         _ => None,
     }
 }

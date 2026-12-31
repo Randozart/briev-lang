@@ -1,3 +1,11 @@
+## 2026-12-31 — Body verification evidence and skipped reads (#343–346)
+
+The report hid modular dependencies. Snapshots lost Boolean literal sorts
+and comparison operands. Frozen ranges excluded immutable handle lengths,
+and scalar admission rejected even isolated checked field and count reads.
+The [verification matrix](docs/architecture/verifier-arithmetic.md#body-proof-evidence-and-checked-projections)
+records the supported cases, replay limits and conservative exclusions.
+
 ## 2026-12-31 — RBV visibility required mirrored state for alternatives
 
 The Hall could not express `school <= 2 || school == 5`. The bounded grammar deliberately excluded alternatives. [Grouped visibility](docs/plans/2026-12-31-190040-rbv-visibility-or.md) now shares one operator tree across page and row bindings. Literal-only conditions also apply without waiting for a field update.

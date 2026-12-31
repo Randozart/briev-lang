@@ -540,6 +540,7 @@ fn compile_program(
             &items,
             &universe,
             BodyVerifyOrigins {
+                modules: &root_facts.proof_modules,
                 own: &own_decl_names,
                 imported: &imported_decl_names,
             },
@@ -1659,6 +1660,7 @@ fn validate_contract_tautologies(items: &[TopLevel]) -> Result<(), String> {
 // stale binary cannot masquerade as an older prover. 2026-11-17: attribute
 // each verdict to the root file or an import, by name captured before merges.
 struct BodyVerifyOrigins<'a> {
+    modules: &'a std::collections::BTreeMap<String, String>,
     own: &'a HashSet<String>,
     imported: &'a HashSet<String>,
 }
@@ -1677,8 +1679,15 @@ fn verify_body_contracts(
         }
         _ => 0,
     };
-    let report = briev_compiler::analysis::verify_bodies::verify_checked_bodies_in_universe(
-        items, universe, proof_bits,
+    let mut evidence = opts
+        .verify_report
+        .as_ref()
+        .map(|_| briev_compiler::analysis::verify_bodies::evidence::Evidence::default());
+    let report = briev_compiler::analysis::verify_bodies::verify_checked_with_evidence(
+        items,
+        universe,
+        proof_bits,
+        evidence.as_mut(),
     )?;
     let origin_table = briev_compiler::analysis::verify_bodies::OriginTable::new(
         origins.own.clone(),
@@ -1707,7 +1716,11 @@ fn verify_body_contracts(
         own_skipped
     );
     if let Some(path) = &opts.verify_report {
-        let json = serde_json::to_string_pretty(&report.to_json_with_origins(&origin_table))
+        let mut document = report.to_json_with_origins(&origin_table);
+        if let Some(graph) = evidence {
+            document["declarations"] = graph.json(origins.modules);
+        }
+        let json = serde_json::to_string_pretty(&document)
             .map_err(|e| format!("cannot serialise the verify report: {e}"))?;
         std::fs::write(path, json)
             .map_err(|e| format!("cannot write verify report '{path}': {e}"))?;
