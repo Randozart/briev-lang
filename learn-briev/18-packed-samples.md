@@ -648,3 +648,27 @@ in the ADD instruction lets the compiler catch it at compile time.
 For an in-place update, use the same starting address as an input.
 If you shift the destination forward by one element, the next iteration
 reads the value just written. This matters when you expect a snapshot.
+
+### Turn a row of deliveries into one total
+
+Each entry tells you how many crates arrived in a delivery. How many
+crates arrived altogether? A reduction combines the entries into a
+single register. The delivery list stays intact.
+
+```bad
+import std.simd
+data {
+    const crates.32[7] = [3, 5, 7, 9, 2, 6, 10]
+}
+REDUCE.ADD.nx32 total, [crates.addr], crates.units
+endprogram total
+```
+
+The first four entries give 24. The remaining three add 18, so the
+program returns 42. Try replacing `crates.units` with 4, then 0.
+A sum of zero deliveries is 0. What should a product of zero factors be?
+
+Try `REDUCE.MUL.nx32` with count 0, then 2. Starting at 1 lets the first
+factor keep its value, so the answers are 1 and 15. Both arithmetic
+operations keep the low 32 bits. You can also combine flags with AND,
+OR or XOR. An empty AND starts with every bit set, OR and XOR start at 0.

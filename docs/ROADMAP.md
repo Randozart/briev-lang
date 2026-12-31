@@ -62,7 +62,9 @@ carry values across branches and loop iterations in eligible integer bodies.
 combine adjacent operations and spill excess names across control edges.
 [Counted arrays](plans/2026-12-31-182422-bad-vector-tails.md) lower
 six `.nx32` operations with runtime extents and scalar tails.
-Native scalable-vector backends, masking, reductions, hardware counters,
+[Counted reductions](plans/2026-12-31-185717-bad-vector-reductions.md)
+combine a range into a scalar with ADD, MUL, AND, OR or XOR.
+Native scalable-vector backends, masking, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set

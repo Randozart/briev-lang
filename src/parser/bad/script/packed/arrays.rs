@@ -20,25 +20,13 @@ pub(super) fn lower(
     let [dst, left, right, n] = args.as_slice() else {
         return Err("use ADD.nx32 [destination], [left], [right], count in elements".into());
     };
-    if r.op.copy() || n.ends_with(".addr") {
+    if r.op.copy() {
         return Err(
             "counted operations require binary arithmetic or logic and an integer lane count"
                 .into(),
         );
     }
-    let count = s.read(n, 64)?;
-    let limit = [dst, left, right]
-        .into_iter()
-        .filter_map(|a| s.lane_capacity(a))
-        .min()
-        .map_or(MAX_LANES, |v| v as i64);
-    if let BadOperand::Int(value) = count
-        && !(0..=limit).contains(&value)
-    {
-        return Err(format!(
-            "array count {value} exceeds the valid extent. Use 0 through {limit} elements"
-        ));
-    }
+    let (count, limit) = extent(s, n, &[dst, left, right])?;
     let args = vec![
         s.packed_pointer(dst, true, 0)?,
         s.packed_pointer(left, false, 0)?,
@@ -70,6 +58,30 @@ pub(super) fn lower(
         },
     );
     Ok(())
+}
+
+pub(super) fn extent(
+    s: &mut Script,
+    n: &str,
+    addresses: &[&str],
+) -> Result<(BadOperand, i64), String> {
+    if n.ends_with(".addr") {
+        return Err("use an integer element count, not an address".into());
+    }
+    let count = s.read(n, 64)?;
+    let limit = addresses
+        .iter()
+        .filter_map(|a| s.lane_capacity(a))
+        .min()
+        .map_or(MAX_LANES, |v| v as i64);
+    if let BadOperand::Int(value) = count
+        && !(0..=limit).contains(&value)
+    {
+        return Err(format!(
+            "array count {value} exceeds the valid extent. Use 0 through {limit} elements"
+        ));
+    }
+    Ok((count, limit))
 }
 
 fn build(family: &str, op: &Op, name: &str, span: Span) -> Result<BadRawBlock, String> {

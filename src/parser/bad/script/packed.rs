@@ -6,6 +6,7 @@
 //! narrower instructions. Queries describe one full-width arithmetic op.
 pub(super) mod allocation;
 mod arrays;
+mod reductions;
 use super::{BadOperand, Script, Span, functions::Functions, split_ws};
 
 #[derive(Clone, serde::Serialize)]
@@ -49,6 +50,21 @@ pub(super) fn parse(piece: &str) -> Option<Request<'_>> {
         }
         _ => ("portable", word, rest),
     };
+    if mode == "portable" {
+        let lower = op.to_ascii_lowercase();
+        if let Some(name) = lower
+            .strip_prefix("reduce.")
+            .and_then(|s| s.strip_suffix(".nx32"))
+        {
+            let op = OPS.iter().find(|o| o.name == name)?;
+            return Some(Request {
+                op,
+                mode: "reduction",
+                lanes: 4,
+                args,
+            });
+        }
+    }
     let (name, width) = op.split_once('.')?;
     let lanes = match width.to_ascii_lowercase().as_str() {
         "4x32" => 4,
@@ -249,6 +265,9 @@ pub(super) fn lower(
     }
     if *script.numbered.get_or_insert(false) {
         return Err("packed operations use ABI calls. Use symbolic registers".into());
+    }
+    if request.mode == "reduction" {
+        return reductions::lower(functions, script, &request, span);
     }
     if request.mode == "array" {
         return arrays::lower(functions, script, &request, span);

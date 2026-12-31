@@ -255,6 +255,21 @@ operand and `lanes` is the baseline group size (4 or 1). The actual
 number of iterations and the overlap path depend on runtime values.
 This implementation does not require SVE, RVV or AVX2.
 
+### Counted reductions
+
+[vector-reduce.bad](../../examples/bad/vector-reduce.bad) produces one
+scalar from a read-only range. The [selector](../../src/parser/bad/script/packed/reductions.rs)
+shares the array extent check and passes base, count and maximum to a
+private Linux leaf. The ledger records `request` as `reduction`, the
+operation as e.g. `REDUCE.ADD`, and the empty result in the recipe.
+
+SSE2 and NEON seed from the first full group, combine remaining groups,
+fold the lanes to a scalar and finish any tail. SSE2 MUL pairs adjacent
+factors before multiplying the even lanes. Only the low 32 bits of each
+product contribute. NEON ADD uses ADDV. RV64 folds scalar words and
+clears the upper 32 bits before returning. All targets check the unsigned
+count before loading even the first element.
+
 ### Record layout and addresses
 
 [inventory.bad](../../examples/bad/inventory.bad) reads a price array and

@@ -7056,6 +7056,24 @@ A dynamic count outside the allowed range traps before the first array
 access. For pointer registers the caller guarantees aligned, nonwrapping
 ranges of at least count × 4 bytes with the appropriate permissions.
 
+**BAD-009 · counted reductions.** `REDUCE.OP.nx32 dst, [source], count`
+reads the first `count` 32-bit elements under the same import, alignment,
+count and extent rules as counted arrays. The symbolic scalar destination
+receives the zero-extended 32-bit result. Source address and count are
+evaluated before assigning the destination. The source may be read-only.
+
+| OP | Combination | Empty result |
+|---|---|---|
+| ADD | Sum modulo 2³² | 0 |
+| MUL | Product modulo 2³² | 1 |
+| AND | Bitwise intersection | 0xffffffff |
+| OR | Bitwise union | 0 |
+| XOR | Bitwise exclusive or | 0 |
+
+An empty reduction reads no array memory. Implementations may regroup
+these associative operations. SUB is excluded because regrouping can
+change the result. Only the counted form is defined.
+
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are
 unique within a type. Type and object names share a namespace.

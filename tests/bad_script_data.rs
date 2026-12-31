@@ -96,6 +96,7 @@ fn exercise(cpu: &str) {
     spill_results(cpu);
     vector_flow_results(cpu);
     counted_arrays(cpu);
+    reduction_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1410,4 +1411,77 @@ fn counted_array_runtime_limit() {
         .output()
         .unwrap();
     assert_eq!(out.status.signal(), Some(4), "expected SIGILL from UD2");
+}
+
+const REDUCE: &str = include_str!("../examples/bad/vector-reduce.bad");
+
+fn reduction_results(cpu: &str) {
+    run(cpu, REDUCE, b"", b"", 42);
+    for (op, identity) in [
+        ("ADD", 0),
+        ("MUL", 1),
+        ("AND", u32::MAX),
+        ("OR", 0),
+        ("XOR", 0),
+    ] {
+        reduction_prefixes(cpu, op, identity);
+    }
+}
+
+fn reduction_prefixes(cpu: &str, op: &str, identity: u32) {
+    // Compare all eight bytes, including zero extension after a wrapping
+    // multiply. Reuse the count as the result and keep a pin live across calls.
+    let values = [0xffff_fffd, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41u32];
+    let mut src = format!(
+        "import std.simd\nimport std.io\ndata {{\nconst a.32[13] = {values:?}\nout.64\n}}\npin keep = R0\nMOV keep, 42\nMOV p, a.addr\n"
+    );
+    let mut expected = u64::from(identity).to_le_bytes().to_vec();
+    let mut value = identity;
+    for &element in &values {
+        value = lane(op, value, element);
+        expected.extend(u64::from(value).to_le_bytes());
+    }
+    for n in 0..=values.len() {
+        src += &format!(
+            "MOV n, {n}\nREDUCE.{op}.nx32 n, [p], n\nSTORE.64 [out.addr], n\nCALL write(out.addr, out.size)\n"
+        );
+    }
+    src += "endprogram keep";
+    run(cpu, &src, b"", &expected, 42);
+}
+
+#[test]
+fn reduction_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let json = bad::call_selection::ledger(REDUCE, cpu, "json").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let row = data["packed"].as_object().unwrap().values().next().unwrap();
+        assert_eq!(row["count"], "crates.units");
+        assert_eq!(row["request"], "reduction");
+        assert_eq!(row["lanes"], if cpu == "riscv64" { 1 } else { 4 });
+        assert!(
+            bad::call_selection::ledger(REDUCE, cpu, "markdown")
+                .unwrap()
+                .contains("REDUCE.ADD.nx32")
+        );
+    }
+    for (from, to) in [
+        ("crates.units", "8"),
+        ("crates.units", "-1"),
+        ("crates.units", "crates.addr"),
+        ("[crates.addr]", "crates.addr"),
+        ("total", "r0"),
+        ("total", "[crates.addr]"),
+        ("ADD", "SUB"),
+        ("ADD", "LOAD"),
+        ("nx32", "4x32"),
+        ("REDUCE", "REQUIRE REDUCE"),
+        (", crates.units", ""),
+        ("import std.simd", ""),
+    ] {
+        assert!(
+            bad::generate(&REDUCE.replace(from, to), "x86_64").is_err(),
+            "{from} -> {to}"
+        );
+    }
 }
