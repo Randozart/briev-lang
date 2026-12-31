@@ -7113,6 +7113,46 @@ An empty reduction reads no array memory. Implementations may regroup
 these associative operations. SUB is excluded because regrouping can
 change the result. Only the counted form is defined.
 
+**BAD-009 · value pipelines (proposal only).** The proposed `.bad`
+script operator `|>` connects a value to the first source operand of
+the next operation. It is not accepted by the current compiler. The
+removed core Briev spelling in §4.4 stays removed outside this proposal.
+
+```text
+result = a |> ADD b |> MUL 8 |> XOR mask
+
+result = a
+    |> ADD b
+    |> MUL 8
+    |> XOR mask
+```
+
+Both forms evaluate left to right as `((a + b) * 8) XOR mask`.
+In particular, `a |> SUB b` computes `a - b`. Each binary stage takes
+exactly one explicit source. The destination is assigned once, after
+the last stage. A reference to the destination on the right reads its
+incoming value. Intermediate results have no user-visible register,
+store or flag effect. Each stage still observes its operation’s width
+and wrapping rules. An explicit width constrains that stage. Initially
+reject differing stage widths until conversion rules are specified.
+
+Recognize the contiguous token `|>` in a pipeline expression. A leading
+`|>` continues the preceding expression across whitespace, comments or
+blank lines. Indentation is cosmetic. A statement terminator, label,
+directive or new instruction ends the expression. Reject orphan stages,
+missing operands and stages with control flow, calls, stores or observable
+intermediate effects. Keep dots for widths and properties. A dotted list
+of mnemonics is not a pipeline.
+
+The first proposed implementation covers pure scalar operations.
+Counted lanes require a separate extent and alias contract. For example,
+`[position] = [position] |> ADD [velocity] |> MUL 2` remains illustrative.
+Infer extents only when proven unambiguous. Never assume equal lengths
+from bare pointers. An optimizer may fuse either spelling of equivalent
+computations when dependencies, traps, access order, masks and explicit
+placement permit. A pipeline promises neither fusion nor a particular
+instruction count. Ordinary instructions remain equally eligible.
+
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are
 unique within a type. Type and object names share a namespace.

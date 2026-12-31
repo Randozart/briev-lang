@@ -73,6 +73,27 @@ let all ten counted comparisons share one right-hand value across lanes.
 Native scalable-vector backends, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
+**BAD-009 · value pipelines (proposed).** See [§20.1](../spec/SPEC.md#201-the-bad-assembly-dialect)
+and the [implementation plan](plans/2026-12-31-211802-bad-pipelines-and-broadcasts.md).
+Keep this work separate from the shipping scalar broadcasts.
+
+1. Parse `result = a |> ADD b |> MUL 8 |> XOR mask` in `.bad` only.
+   Test inline and leading-pipe forms, comments, statement boundaries,
+   invalid arity, orphan stages, widths and neighboring operator spellings.
+   Keep the core language rejection in §4.4.
+2. Lower pure scalar stages to the same value operations used for ordinary
+   instructions. Compare explicit temporaries against pipelines for SUB
+   order, wrapping, destination reuse, pins and target selections. Explain
+   any fusion or materialization in the portability ledger.
+3. Specify counted extents, broadcasts, masked faults and overlap before
+   enabling array pipelines. Test equivalence against an explicit per-lane
+   reference on all supported targets. Separate whole-array passes can
+   observe different values under aliasing. Require proof before combining
+   passes, regardless of spelling.
+4. In AssemBLOCK, connect output to input for data flow and keep vertical
+   placement for instruction order. Round-trip both through source and
+   the ledger. Teach the difference with one computation written both ways.
+
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set
 of whole-program lowerings per target. Explicit CALL and INLINE remain fixed.
 The [call ledger](architecture/bad-dialect.md#private-integer-functions) explains
