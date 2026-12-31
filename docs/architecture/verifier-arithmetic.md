@@ -345,3 +345,19 @@ The replay uses the ordinary contract, sort, inlining and feasibility
 checks. Only a violation can replace the original skip. Generated loop
 obligations and transaction convergence retain their own rules. See
 [issue #339 and the controls](../plans/2026-12-31-092120-independent-return-obligations.md).
+
+## Call-site linear deduction
+
+The [call-site checker](../plans/2026-12-31-095913-graph-edit-profile-hir.md) uses checked i128 arithmetic
+internally for integer linear bounds. A missing graph path has no weight.
+Facts and goals use the same directed edge conversion. An equality goal
+requires both directions, and a goal with no representable requirements
+cannot succeed by vacuous agreement. Only exact path sums participate in
+closure. An overflowing path leaves other paths available.
+
+Elimination requires exact scaling and addition of every coefficient and
+right-hand side. An unrepresentable elimination cannot establish infeasibility.
+When reversing a fact fails, any independently representable direction
+remains usable. These constraints govern proof bookkeeping only. They
+do not establish equivalence between mathematical integers and arbitrary
+machine arithmetic.

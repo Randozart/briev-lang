@@ -84,6 +84,13 @@ impl<'g> Env<'g> {
 
 type Returns = HashMap<String, Vec<Type>>;
 
+#[derive(PartialEq)]
+struct MethodResult {
+    arity: usize,
+    receiver: bool,
+    result: Option<Type>,
+}
+
 /// Struct/object field tables for `Field`/`Index` typing (A2). Generic
 /// parameter lists are kept so a `Box<T>` receiver substitutes at the use site.
 pub(super) struct TypeFacts<'a> {
@@ -93,7 +100,7 @@ pub(super) struct TypeFacts<'a> {
     /// (owner, method) → declared result types by arity. `owner` is the type
     /// or trait that owns the member callable; a dyn receiver resolves through
     /// its trait owner.
-    methods: HashMap<(String, String), Vec<(usize, Option<Type>)>>,
+    methods: HashMap<(String, String), Vec<MethodResult>>,
     /// Enum generic parameters and tuple-variant payload types by name.
     enums: HashMap<String, (Vec<String>, HashMap<String, Vec<Type>>)>,
 }
@@ -149,7 +156,19 @@ pub(super) fn build_type_facts<'a>(
             .methods
             .entry((owner.clone(), callable.name.clone()))
             .or_default()
-            .push((callable.params.len(), result));
+            .push(MethodResult {
+                arity: callable.params.len(),
+                receiver: callable
+                    .params
+                    .first()
+                    .is_some_and(|p| crate::typechecker::first_param_is_receiver(&p.ty, owner)),
+                // A method's own parameters require separate inference.
+                result: if callable.type_params.is_empty() && !callable.variadic {
+                    result
+                } else {
+                    None
+                },
+            });
     }
     facts
 }
@@ -803,7 +822,7 @@ fn receiver_base(receiver: Option<&Type>) -> Option<&str> {
 
 /// `receiver.method(args)` result type from the owning member callable with
 /// matching arity. Ambiguous arities with differing results stay untyped.
-fn method_type(
+pub(super) fn method_type(
     facts: &TypeFacts,
     receiver: Option<&Type>,
     name: &str,
@@ -818,16 +837,31 @@ fn method_type(
         return fixed_method_result(name);
     };
 
+    // 2026-12-31: the omitted parameter must be a possible receiver.
+    // Preserve the implicit reading when the written arity already fits.
+    // Replace candidate agreement when HIR carries resolved call identity.
     let mut results = candidates
         .iter()
-        .filter(|(params, _)| *params == argc || *params == argc + 1)
-        .map(|(_, result)| result.clone());
+        .filter(|m| m.arity == argc || (m.receiver && m.arity.checked_sub(1) == Some(argc)))
+        .map(|m| m.result.as_ref());
     let first = results.next()??;
-    if results.all(|r| r.as_ref() == Some(&first)) {
-        Some(first)
-    } else {
-        None
+    if !results.all(|other| other == Some(first)) {
+        return None;
     }
+    let Some((params, _)) = facts.fields.get(base) else {
+        return Some(first.clone());
+    };
+    if params.is_empty() {
+        return Some(first.clone());
+    }
+    let Type::Applied(_, args) = receiver? else {
+        return None;
+    };
+    if args.len() != params.len() {
+        return None;
+    }
+    let subst = params.iter().cloned().zip(args.iter().cloned()).collect();
+    Some(crate::typechecker::substitute_type(first, &subst))
 }
 
 fn fixed_method_result(name: &str) -> Option<Type> {
@@ -1166,9 +1200,100 @@ mod tests {
     }
 
     #[test]
+    fn member_results_follow_receiver_substitution() {
+        let (mut program, resolved) = annotated(
+            "obj Box<T> { value: T; defn get() -> T {term value;}; }; defn read(b: Box<Int>) -> Float { term b.get() as Float; };",
+        );
+        let HirStmtKind::Term(Some(cast)) = &body_of(&program, "read").body.statements[0].kind
+        else {
+            panic!("expected return")
+        };
+        let HirExprKind::Cast { inner, .. } = &cast.kind else {
+            panic!("expected cast")
+        };
+        assert_eq!(inner.ty, Some(Type::int()));
+        assert_eq!(resolved, 1);
+        let universe = TypeUniverse::new();
+        let graph = CastingGraph::new();
+        crate::hir::verify::verify_typed(&program, &universe, &graph).unwrap();
+        let read = program
+            .callables
+            .iter_mut()
+            .find(|c| c.name == "read")
+            .unwrap();
+        let HirStmtKind::Term(Some(cast)) = &mut read.body.statements[0].kind else {
+            panic!("expected return")
+        };
+        let HirExprKind::Cast { inner, .. } = &mut cast.kind else {
+            panic!("expected cast")
+        };
+        inner.ty = Some(Type::bool_());
+        let error = crate::hir::verify::verify_typed(&program, &universe, &graph).unwrap_err();
+        assert!(error.contains("method result"), "{error}");
+    }
+
+    #[test]
+    fn unknown_owner_arguments_and_conflicting_results_stay_untyped() {
+        let (program, _) = annotated(
+            "obj Box<T> { value: T; defn get() -> T {term value;}; };
+             obj Pair { defn pick(x: Int) -> Int {term x;}; defn pick(x: Float) -> Float {term x;}; };",
+        );
+        let universe = TypeUniverse::new();
+        let facts = build_type_facts(&program, &universe);
+        assert_eq!(
+            method_type(&facts, Some(&Type::Custom("Box".into())), "get", 0),
+            None
+        );
+        let pair = Type::Custom("Pair".into());
+        assert_eq!(facts.methods[&("Pair".into(), "pick".into())].len(), 2);
+        assert_eq!(method_type(&facts, Some(&pair), "pick", 1), None);
+    }
+
+    #[test]
+    fn method_arity_requires_an_actual_receiver() {
+        let (program, _) = annotated(
+            "obj Pair { defn take(x: Int) -> Int { term x; }; defn merge(other: Pair) -> Int {term 0;}; };",
+        );
+        let universe = TypeUniverse::new();
+        let facts = build_type_facts(&program, &universe);
+        let pair = Type::Custom("Pair".into());
+        assert_eq!(method_type(&facts, Some(&pair), "take", 0), None);
+        assert_eq!(
+            method_type(&facts, Some(&pair), "take", 1),
+            Some(Type::int())
+        );
+        for n in [0, 1] {
+            assert_eq!(
+                method_type(&facts, Some(&pair), "merge", n),
+                Some(Type::int())
+            );
+        }
+    }
+
+    #[test]
+    fn bare_parameter_named_self_is_still_an_ordinary_argument() {
+        let src = "obj Box { defn get(self) -> Int { term 1; }; };
+                   defn read(b: Box) -> Float { term b.get() as Float; };";
+        let err = crate::library::parse_and_check("<test>", src)
+            .err()
+            .unwrap();
+        assert!(err.contains("member takes 1"), "{err}");
+        let (program, resolved) = annotated(src);
+        assert_eq!(resolved, 0);
+        let universe = TypeUniverse::new();
+        let facts = build_type_facts(&program, &universe);
+        let owner = Type::Custom("Box".into());
+        assert_eq!(method_type(&facts, Some(&owner), "get", 0), None);
+        assert_eq!(
+            method_type(&facts, Some(&owner), "get", 1),
+            Some(Type::int())
+        );
+    }
+
+    #[test]
     fn method_results_and_reflection_get_types() {
         let (mut program, resolved) = annotated(
-            "obj Box { defn get(self) -> Int { term 1; }; };\n\
+            "obj Box { defn get(self: Box) -> Int { term 1; }; };\n\
              defn f(b: Box, xs: List<Int>) -> Float { term b.get() as Float; };\n\
              defn g(xs: List<Int>) -> Float { term xs::Length as Float; };",
         );

@@ -11002,9 +11002,9 @@ fn member_params(m: &TopLevel) -> Vec<Type> {
 /// receiver when lining written args up with parameters. Matches both the
 /// bare obj name (`ByteBuf`) and an applied generic head (`Stack<T>` written
 /// as `Stack`); the generic type args are checked separately by `subst`.
-fn first_param_is_receiver(param_ty: &Type, type_name: &str) -> bool {
+pub(crate) fn first_param_is_receiver(param_ty: &Type, type_name: &str) -> bool {
     match param_ty {
-        Type::Custom(n) => n == type_name,
+        Type::Custom(n) => n == type_name || n == "Self",
         Type::Applied(n, _) => n == type_name,
         _ => false,
     }
@@ -11055,9 +11055,7 @@ pub(crate) fn member_receiver_offset(
 ) -> Result<usize, TypeError> {
     let has_receiver = params
         .first()
-        .map(|p| {
-            matches!(p, Type::Custom(n) if n == "Self") || first_param_is_receiver(p, type_name)
-        })
+        .map(|p| first_param_is_receiver(p, type_name))
         .unwrap_or(false);
     let offset = if has_receiver && supplied + 1 == params.len() {
         1

@@ -484,9 +484,23 @@ fn verify_expr_types(
         HirExprKind::Field { receiver, .. } | HirExprKind::Reflect { receiver, .. } => {
             verify_expr_types(receiver, env, universe, graph, facts)
         }
-        HirExprKind::MethodCall { receiver, args, .. } => {
+        HirExprKind::MethodCall {
+            receiver,
+            name,
+            args,
+            ..
+        } => {
             verify_expr_types(receiver, env, universe, graph, facts)?;
-            verify_expr_types_in(args, env, universe, graph, facts)
+            verify_expr_types_in(args, env, universe, graph, facts)?;
+            let expected =
+                super::typing::method_type(facts, receiver.ty.as_ref(), name, args.len());
+            if expr.ty != expected {
+                return Err(format!(
+                    "method result for {name} has type {:?}, expected {expected:?}",
+                    expr.ty
+                ));
+            }
+            Ok(())
         }
         _ => verify_container_types(expr, env, universe, graph, facts),
     }

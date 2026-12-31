@@ -1,3 +1,14 @@
+## 2026-12-31 — Unreachable bounds, coefficient overflow and member results
+
+At 014f67923 a disconnected graph could prove a large finite bound.
+Overflow in elimination could erase a variable and refute a feasible
+system, and reversing the minimum coefficient could panic. Explicit
+reachability and checked operations now keep these deductions out of
+proofs. HIR also accepted an omitted ordinary parameter and passed an
+owner type parameter through to a cast. It now checks receiver eligibility,
+specializes the result and rejects stale annotations. See the
+[controls and measurements](docs/plans/2026-12-31-095913-graph-edit-profile-hir.md).
+
 ## 2026-12-31 — Independent returns, empty arguments and cell formatting
 
 At 727fed4ba a later call without a summary suppressed a feasible

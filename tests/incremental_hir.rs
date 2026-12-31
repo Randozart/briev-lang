@@ -37,6 +37,20 @@ fn changed_result_refreshes_the_unchanged_caller_before_replay() {
 }
 
 #[test]
+fn receiver_eligibility_changes_invalidate_unchanged_callers() {
+    let universe = TypeUniverse::new();
+    let mut session = TypingSession::new(&universe);
+    for ty in ["Pair", "Int", "Pair"] {
+        let items = parse(&format!(
+            "obj Pair {{ defn take(x: {ty}) -> Int {{ term 1; }}; }};
+             defn read(p: Pair) -> Int {{ term p.take(); }};"
+        ));
+        compare(&mut session, &items, 0);
+        compare(&mut session, &items, 2);
+    }
+}
+
+#[test]
 fn shared_type_edits_retype_an_unchanged_reader() {
     let universe = TypeUniverse::new();
     let mut session = TypingSession::new(&universe);
@@ -208,14 +222,14 @@ fn enum_payload_changes_retype_pattern_bindings() {
 fn method_arity_changes_retype_unchanged_calls() {
     let universe = TypeUniverse::new();
     let mut session = TypingSession::new(&universe);
-    let src = "obj Box { defn get(self) -> Int { term 1; }; };
+    let src = "obj Box { defn get(self: Box) -> Int { term 1; }; };
                defn f(b: Box) -> Float { term b.get() as Float; };";
     let items = parse(src);
     compare(&mut session, &items, 0);
     compare(&mut session, &items, 2);
     compare(
         &mut session,
-        &parse(&src.replace("get(self)", "get(self, x: Int)")),
+        &parse(&src.replace("get(self: Box)", "get(self: Box, x: Int)")),
         0,
     );
 }

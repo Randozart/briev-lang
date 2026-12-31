@@ -155,6 +155,17 @@ Cloned expressions cannot identify live source occurrences. Missing or
 conflicting evidence leaves structural analysis in charge. Never infer a
 scalar or fresh return from an unresolved receiver or a shadowed direct call.
 
+[Member result typing](../plans/2026-12-31-095913-graph-edit-profile-hir.md) shares the checker's receiver
+eligibility rule. A written argument for every parameter is valid even if
+the first parameter has the owner type. Omitting one requires an owner
+or Self parameter. Its spelling alone proves nothing. An applied object's
+arguments specialize its declared result before cast resolution. Conflicting
+results, incomplete owner arguments, method-local generics and variadic
+declarations cannot establish a result on this path. This is type evidence
+only. Selecting a declaration still requires dispatch evidence. The session
+compares receiver eligibility as part of the method table, and typed
+verification recomputes results from the current declarations.
+
 The [function value pass](../plans/2026-12-29-165215-hir-function-values.md) follows
 single-binding, unmodified lets in the outer statement list of a free
 definition or transaction. Each copy maps a lexical declaration key to a

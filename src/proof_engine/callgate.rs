@@ -195,7 +195,9 @@ fn linify(e: &Expr) -> Option<(Vec<(String, i128)>, i128)> {
         Expr::BinaryOp(BinaryOpKind::Sub, l, r) => {
             let (mut tl, cl) = linify(l)?;
             let (tr, cr) = linify(r)?;
-            tl.extend(tr.into_iter().map(|(a, k)| (a, -k)));
+            for (a, k) in tr {
+                tl.push((a, k.checked_neg()?));
+            }
             Some((tl, cl.checked_sub(cr)?))
         }
         Expr::BinaryOp(BinaryOpKind::Mul, l, r) => {
@@ -203,23 +205,26 @@ fn linify(e: &Expr) -> Option<(Vec<(String, i128)>, i128)> {
             let (lt, lc) = linify(l)?;
             let (rt, rc) = linify(r)?;
             if lt.is_empty() {
-                let mut out = rt;
-                for (_, k) in out.iter_mut() {
-                    *k = k.checked_mul(lc)?;
-                }
-                Some((out, rc.checked_mul(lc)?))
+                scale_linear(rt, rc, lc)
             } else if rt.is_empty() {
-                let mut out = lt;
-                for (_, k) in out.iter_mut() {
-                    *k = k.checked_mul(rc)?;
-                }
-                Some((out, lc.checked_mul(rc)?))
+                scale_linear(lt, lc, rc)
             } else {
                 None
             }
         }
         _ => Some((vec![(atom_key(e), 1)], 0)),
     }
+}
+
+fn scale_linear(
+    mut terms: Vec<(String, i128)>,
+    constant: i128,
+    factor: i128,
+) -> Option<(Vec<(String, i128)>, i128)> {
+    for (_, k) in &mut terms {
+        *k = k.checked_mul(factor)?;
+    }
+    Some((terms, constant.checked_mul(factor)?))
 }
 
 /// Normalize `lhs op rhs` to the canonical `T op c` form (T moved left,
@@ -341,18 +346,28 @@ fn literal_cmp(l: &Expr, op: BinaryOpKind, r: &Expr) -> Option<bool> {
     Some(verdict)
 }
 
+// 2026-12-31: MIN has no positive counterpart. Losing a coefficient
+// can invent a contradiction. Keep this boundary until the linear
+// domain supports exact unbounded arithmetic.
+fn reverse_terms(terms: &[(String, i128)]) -> Option<Vec<(String, i128)>> {
+    terms
+        .iter()
+        .map(|(name, k)| Some((name.clone(), k.checked_neg()?)))
+        .collect()
+}
+
 /// The NEGATION of a canonical constraint, in the same canonical family:
 /// not(T <= c) = -T < -c; not(T < c) = -T <= -c; not(T = c) = T != c;
 /// not(T != c) = T = c.
 fn negate_canonical(g: &LinC) -> Option<LinC> {
     match g.op {
         BinaryOpKind::Le => Some(LinC {
-            terms: g.terms.iter().map(|(a, k)| (a.clone(), -k)).collect(),
+            terms: reverse_terms(&g.terms)?,
             const_: g.const_.checked_neg()?,
             op: BinaryOpKind::Lt,
         }),
         BinaryOpKind::Lt => Some(LinC {
-            terms: g.terms.iter().map(|(a, k)| (a.clone(), -k)).collect(),
+            terms: reverse_terms(&g.terms)?,
             const_: g.const_.checked_neg()?,
             op: BinaryOpKind::Le,
         }),
@@ -383,24 +398,23 @@ fn fact_entails(fact: &LinC, goal: &LinC) -> bool {
         let Some(neg_const) = fact.const_.checked_neg() else {
             return false;
         };
-        let mut reversed = Vec::with_capacity(fact.terms.len());
-        for (atom, coeff) in &fact.terms {
-            let Some(neg_coeff) = coeff.checked_neg() else {
-                return false;
-            };
-            reversed.push((atom.clone(), neg_coeff));
-        }
+        let Some(reversed) = reverse_terms(&fact.terms) else {
+            return false;
+        };
         if reversed == goal.terms && neg_const == goal.const_ {
             return true;
         }
     }
     if fact.op == BinaryOpKind::Eq {
-        let neg_terms: Vec<(String, i128)> =
-            fact.terms.iter().map(|(a, k)| (a.clone(), -k)).collect();
+        let (Some(neg_terms), Some(neg_const)) =
+            (reverse_terms(&fact.terms), fact.const_.checked_neg())
+        else {
+            return false;
+        };
         if neg_terms == goal.terms {
             let twin = LinC {
                 terms: neg_terms,
-                const_: fact.const_.wrapping_neg(),
+                const_: neg_const,
                 op: BinaryOpKind::Eq,
             };
             return entail_same_terms(&twin, goal);
@@ -496,30 +510,7 @@ fn diff_edges(lc: &LinC) -> Vec<(String, String, i128)> {
 }
 
 fn difference_proves(goal: &LinC, facts: &ProofFacts<'_>) -> bool {
-    let Some((x, y, c, op)) = lin_to_diff(goal) else {
-        return false;
-    };
-    let requirements = match op {
-        BinaryOpKind::Le => vec![(y.clone(), x.clone(), c)],
-        BinaryOpKind::Lt => c
-            .checked_sub(1)
-            .map(|v| vec![(y.clone(), x.clone(), v)])
-            .unwrap_or_default(),
-        BinaryOpKind::Ge => c
-            .checked_neg()
-            .map(|v| vec![(x.clone(), y.clone(), v)])
-            .unwrap_or_default(),
-        BinaryOpKind::Gt => c
-            .checked_neg()
-            .and_then(|v| v.checked_sub(1))
-            .map(|v| vec![(x.clone(), y.clone(), v)])
-            .unwrap_or_default(),
-        BinaryOpKind::Eq => match (c.checked_neg()) {
-            Some(v) => vec![(y.clone(), x.clone(), c), (x.clone(), y.clone(), v)],
-            None => Vec::new(),
-        },
-        _ => Vec::new(),
-    };
+    let requirements = diff_edges(goal);
     if requirements.is_empty() {
         return false;
     }
@@ -531,15 +522,7 @@ fn difference_proves(goal: &LinC, facts: &ProofFacts<'_>) -> bool {
         return false;
     }
     let mut nodes: Vec<String> = Vec::new();
-    for (a, b, _) in &edges {
-        if !nodes.contains(a) {
-            nodes.push(a.clone());
-        }
-        if !nodes.contains(b) {
-            nodes.push(b.clone());
-        }
-    }
-    for (a, b, _) in &requirements {
+    for (a, b, _) in edges.iter().chain(&requirements) {
         if !nodes.contains(a) {
             nodes.push(a.clone());
         }
@@ -553,37 +536,40 @@ fn difference_proves(goal: &LinC, facts: &ProofFacts<'_>) -> bool {
         .enumerate()
         .map(|(i, s)| (s.as_str(), i))
         .collect();
-    let inf = i128::MAX / 4;
-    let mut dist = vec![vec![inf; n]; n];
-    for i in 0..n {
-        dist[i][i] = 0;
+    // 2026-12-31: no finite weight means unreachable. A sentinel
+    // compared as an integer used to prove disconnected large bounds.
+    // Omit an overflowing path unless a wider exact domain replaces i128.
+    let mut dist = vec![vec![None; n]; n];
+    for (i, row) in dist.iter_mut().enumerate() {
+        row[i] = Some(0i128);
     }
     for (a, b, w) in edges {
-        let (i, j) = (idx[a.as_str()], idx[b.as_str()]);
-        if w < dist[i][j] {
-            dist[i][j] = w;
+        let slot = &mut dist[idx[a.as_str()]][idx[b.as_str()]];
+        if slot.is_none_or(|old| w < old) {
+            *slot = Some(w);
         }
     }
-    for k in 0..n {
-        for i in 0..n {
-            if dist[i][k] >= inf {
-                continue;
-            }
-            for j in 0..n {
-                if dist[k][j] >= inf {
-                    continue;
-                }
-                let v = dist[i][k].saturating_add(dist[k][j]);
-                if v < dist[i][j] {
-                    dist[i][j] = v;
-                }
-            }
-        }
-    }
+    close_distances(&mut dist);
     requirements.iter().all(|(a, b, w)| {
         let (i, j) = (idx[a.as_str()], idx[b.as_str()]);
-        dist[i][j] <= *w
+        dist[i][j].is_some_and(|distance| distance <= *w)
     })
+}
+
+fn close_distances(dist: &mut [Vec<Option<i128>>]) {
+    for k in 0..dist.len() {
+        for i in 0..dist.len() {
+            let Some(prefix) = dist[i][k] else { continue };
+            for j in 0..dist.len() {
+                let Some(weight) = dist[k][j].and_then(|v| prefix.checked_add(v)) else {
+                    continue;
+                };
+                if dist[i][j].is_none_or(|old| weight < old) {
+                    dist[i][j] = Some(weight);
+                }
+            }
+        }
+    }
 }
 
 /// 2026-10-26: bounded Fourier-Motzkin feasibility fallback for linear goals
@@ -597,30 +583,22 @@ const FM_MAX_CONS: usize = 1024;
 fn lin_le_constraints(lc: &LinC) -> Vec<(Vec<(String, i128)>, i128)> {
     let terms = lc.terms.clone();
     let c = lc.const_;
-    let neg = |t: &Vec<(String, i128)>, k: i128| -> Option<Vec<(String, i128)>> {
-        t.iter()
-            .map(|(a, v)| Some((a.clone(), v.checked_mul(k)?)))
-            .collect()
-    };
+    let reversed = || Some((reverse_terms(&terms)?, c.checked_neg()?));
     match lc.op {
         BinaryOpKind::Le => vec![(terms, c)],
         BinaryOpKind::Lt => c
             .checked_sub(1)
             .map(|v| vec![(terms, v)])
             .unwrap_or_default(),
-        BinaryOpKind::Ge => c
-            .checked_neg()
-            .map(|v| vec![(neg(&terms, -1).unwrap_or_default(), v)])
-            .unwrap_or_default(),
-        BinaryOpKind::Gt => c
-            .checked_neg()
-            .and_then(|v| v.checked_sub(1))
-            .map(|v| vec![(neg(&terms, -1).unwrap_or_default(), v)])
-            .unwrap_or_default(),
-        BinaryOpKind::Eq => c
-            .checked_neg()
-            .map(|v| vec![(terms.clone(), c), (neg(&terms, -1).unwrap_or_default(), v)])
-            .unwrap_or_default(),
+        BinaryOpKind::Ge => reversed().into_iter().collect(),
+        BinaryOpKind::Gt => reversed()
+            .and_then(|(terms, c)| Some((terms, c.checked_sub(1)?)))
+            .into_iter()
+            .collect(),
+        BinaryOpKind::Eq => {
+            let reverse = reversed();
+            std::iter::once((terms, c)).chain(reverse).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -628,24 +606,37 @@ fn lin_le_constraints(lc: &LinC) -> Vec<(Vec<(String, i128)>, i128)> {
 fn goal_negation_constraints(g: &LinC) -> Option<Vec<(Vec<(String, i128)>, i128)>> {
     let terms = g.terms.clone();
     let c = g.const_;
-    let neg = |k: i128| -> Option<Vec<(String, i128)>> {
-        terms
-            .iter()
-            .map(|(a, v)| Some((a.clone(), v.checked_mul(k)?)))
-            .collect()
-    };
     let out = match g.op {
-        BinaryOpKind::Le => vec![(neg(-1)?, c.checked_neg()?.checked_sub(1)?)],
-        BinaryOpKind::Lt => vec![(neg(-1)?, c.checked_neg()?)],
+        BinaryOpKind::Le => vec![(reverse_terms(&terms)?, c.checked_neg()?.checked_sub(1)?)],
+        BinaryOpKind::Lt => vec![(reverse_terms(&terms)?, c.checked_neg()?)],
         BinaryOpKind::Ge => vec![(terms.clone(), c.checked_sub(1)?)],
         BinaryOpKind::Gt => vec![(terms.clone(), c)],
         BinaryOpKind::Eq => vec![
             (terms.clone(), c.checked_sub(1)?),
-            (neg(-1)?, c.checked_neg()?.checked_sub(1)?),
+            (reverse_terms(&terms)?, c.checked_neg()?.checked_sub(1)?),
         ],
         _ => return None,
     };
     Some(out)
+}
+
+// A failed product cannot be replaced by zero or a large finite
+// coefficient. Abandon this deduction if exact cancellation fails.
+fn eliminate_pair(
+    pos: (&[i128], i128),
+    neg: (&[i128], i128),
+    v: usize,
+) -> Option<(Vec<i128>, i128)> {
+    let a = neg.0[v].checked_neg()?;
+    let b = pos.0[v];
+    let combine = |x: i128, y: i128| x.checked_mul(a)?.checked_add(y.checked_mul(b)?);
+    let coeff = pos
+        .0
+        .iter()
+        .zip(neg.0)
+        .map(|(&x, &y)| combine(x, y))
+        .collect::<Option<Vec<_>>>()?;
+    Some((coeff, combine(pos.1, neg.1)?))
 }
 
 fn fourier_motzkin_infeasible(mut cons: Vec<(Vec<i128>, i128)>, nvars: usize) -> bool {
@@ -660,30 +651,13 @@ fn fourier_motzkin_infeasible(mut cons: Vec<(Vec<i128>, i128)>, nvars: usize) ->
                 _ => negc.push((coeff, rhs)),
             }
         }
-        if pos.is_empty() || negc.is_empty() {
-            cons = zero;
-            continue;
-        }
         let mut next = zero;
         for (pc, pr) in &pos {
             for (nc, nr) in &negc {
-                let a = -nc[v];
-                let b = pc[v];
-                let mut coeff = pc.clone();
-                for i in 0..nvars {
-                    coeff[i] = coeff[i].checked_mul(a).unwrap_or(i128::MAX / 4);
-                    coeff[i] = coeff[i]
-                        .checked_add(nc[i].checked_mul(b).unwrap_or(0))
-                        .unwrap_or(i128::MAX / 4);
-                }
-                coeff[v] = 0;
-                let rhs = pr
-                    .checked_mul(a)
-                    .and_then(|x| nr.checked_mul(b).and_then(|y| x.checked_add(y)));
-                let Some(rhs) = rhs else {
+                let Some(row) = eliminate_pair((pc, *pr), (nc, *nr), v) else {
                     return false;
                 };
-                next.push((coeff, rhs));
+                next.push(row);
                 if next.len() > FM_MAX_CONS {
                     return false;
                 }
@@ -2696,6 +2670,84 @@ mod tests {
             prove_precondition(&e("m >= pow2b(b)"), &facts),
             Verdict::Proven
         );
+    }
+
+    #[test]
+    fn unreachable_is_not_a_large_finite_distance() {
+        let facts = [e("x <= y")];
+        let goal = LinC {
+            terms: vec![("z".into(), 1)],
+            const_: i128::MAX,
+            op: BinaryOpKind::Le,
+        };
+        assert!(!difference_proves(&goal, &ProofFacts::new(&facts)));
+        let wide = e("z <= 9000000000000000000 * 9000000000000000000");
+        assert_eq!(prove_precondition(&wide, &facts), Verdict::Unproven);
+        let connected = [wide];
+        assert!(difference_proves(&goal, &ProofFacts::new(&connected)));
+        assert!(!difference_proves(
+            &LinC {
+                const_: i128::MAX / 4,
+                ..goal
+            },
+            &ProofFacts::new(&connected)
+        ));
+    }
+
+    #[test]
+    fn only_exact_paths_can_establish_a_bound() {
+        for (limit, step) in [(i128::MAX, 1), (i128::MIN, -1)] {
+            let mut dist = vec![vec![None; 4]; 4];
+            dist[0][1] = Some(limit);
+            dist[1][2] = Some(step);
+            dist[1][3] = Some(-step);
+            close_distances(&mut dist);
+            assert_eq!(dist[0][2], None);
+            assert_eq!(dist[0][3], Some(limit - step));
+        }
+    }
+
+    #[test]
+    fn elimination_never_replaces_overflow_with_zero() {
+        // x = y = -1 satisfies both. Dropping the y coefficient would
+        // manufacture 0 <= -1 after eliminating x.
+        assert!(!fourier_motzkin_infeasible(
+            vec![(vec![2, 0], -1), (vec![-1, i128::MAX], 0)],
+            2
+        ));
+        assert!(!fourier_motzkin_infeasible(
+            vec![(vec![1], 0), (vec![i128::MIN], 0)],
+            1
+        ));
+        assert!(fourier_motzkin_infeasible(
+            vec![(vec![1], -1), (vec![-1], 0)],
+            1
+        ));
+    }
+
+    #[test]
+    fn minimum_coefficient_cannot_be_negated() {
+        let fact = LinC {
+            terms: vec![("x".into(), i128::MIN)],
+            const_: 1,
+            op: BinaryOpKind::Le,
+        };
+        assert!(negate_canonical(&fact).is_none());
+        let equality = LinC {
+            op: BinaryOpKind::Eq,
+            ..fact.clone()
+        };
+        assert_eq!(
+            lin_le_constraints(&equality),
+            vec![(equality.terms.clone(), 1)]
+        );
+        assert!(!fact_entails(
+            &equality,
+            &LinC {
+                terms: vec![("x".into(), 1)],
+                ..fact
+            }
+        ));
     }
 
     #[test]

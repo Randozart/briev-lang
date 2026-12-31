@@ -7,6 +7,14 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Member results and call-site arithmetic](plans/2026-12-31-095913-graph-edit-profile-hir.md).**
+Typed HIR specializes object method results from the receiver and checks
+them again during verification. Changes in receiver eligibility invalidate
+session results. Carry resolved declaration identity into HIR next for
+overloads and method-local generics. Unreachable paths and arithmetic
+overflow can no longer supply invented weights or coefficients to the
+linear call-site checker.
+
 **[Independent returns and contextual list types](plans/2026-12-31-092120-independent-return-obligations.md).**
 A feasible return can refute a definition even when another path reaches
 an unsupported call (#339). Partial checks cannot prove a body. Typed HIR
@@ -65,8 +73,9 @@ varied. The no-stdlib first compile regressed by 0.022 ms even though
 it made no call-site proof queries. On the follow-up control, changing link layout reversed the sign of
 the difference. Keep the control and avoid attributing that cost to proof
 search. Graph setup took 87% of measured setup and traversal in a synthetic
-probe. Next, measure repeated graph construction on real edits before
-choosing a reuse boundary.
+probe. On [four real edits](plans/2026-12-31-095913-graph-edit-profile-hir.md),
+repeated setup and closure took 0.53–0.60% of frontend time. Defer graph
+caching and profile the remaining checker phases on larger imports.
 
 **[Scoped contract policies and import profiling](plans/2026-12-30-124550-scoped-policies-and-frontend-profile.md).**
 Native check and build accept DBV-backed verification policies on top-level
