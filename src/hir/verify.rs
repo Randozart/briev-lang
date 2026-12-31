@@ -307,6 +307,7 @@ pub fn verify_typed(
     let mut facts = super::typing::build_type_facts(program, universe);
     for global in &program.globals {
         if let Some(expr) = &global.expr {
+            verify_list_context(expr, &global.names, global.ty.as_ref())?;
             verify_expr_types(expr, &base, universe, graph, &facts)?;
         }
     }
@@ -346,6 +347,21 @@ fn verify_stmt_types(
     Ok(())
 }
 
+fn verify_list_context(
+    expr: &HirExpr,
+    names: &[String],
+    declared: Option<&crate::ast::Type>,
+) -> Result<(), String> {
+    if names.len() <= 1 && matches!(expr.kind, HirExprKind::List(_)) && expr.ty.as_ref() != declared
+    {
+        return Err(format!(
+            "list initializer type {:?} disagrees with binding {:?}",
+            expr.ty, declared
+        ));
+    }
+    Ok(())
+}
+
 fn verify_one_stmt_types(
     stmt: &HirStmt,
     env: &mut super::typing::Env<'_>,
@@ -362,6 +378,7 @@ fn verify_one_stmt_types(
             ..
         } => {
             if let Some(expr) = expr {
+                verify_list_context(expr, names, ty.as_ref())?;
                 verify_expr_types(expr, env, universe, graph, facts)?;
             }
             super::typing::bind_let(env, name, names, ty.as_ref(), expr.as_ref());

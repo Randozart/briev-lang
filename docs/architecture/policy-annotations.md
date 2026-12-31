@@ -91,7 +91,11 @@ registry is read anew for each compilation. Unregistered annotations fail.
 Formatting preserves names and placement independently of the registry.
 
 The supported local targets are top-level defn, txn and node declarations,
-including exported callables. Only zero-argument requirements are accepted.
+including exported callables. A top-level cell with callable members also
+accepts a prefix. For example, `#reviewBuild cell Meter { ... };` checks
+each member definition and transaction under the requirement. Siblings
+retain the ambient policy. A cell with no callable members is rejected
+as a local target. Only zero-argument requirements are accepted.
 The checker applies a local requirement while checking that body. A root
 header or DBV default covers the whole typed boundary. An imported header
 covers callable bodies in its module and transitive source imports.

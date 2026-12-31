@@ -4061,6 +4061,9 @@ fn elaborate_foreach(
     };
     if let Some(range) = counted_range(list, &list_ty) {
         *list = range;
+    } else if let Err(error) = call_literals::preserve_inferred_list(list, &list_ty, ctx) {
+        errors.push(error);
+        return;
     }
     let element = foreach_item_type(ctx, &list_ty);
     let exit = enter_foreach(ctx, item, element, list, body);
@@ -10523,6 +10526,75 @@ fn resolve_reflect(
     }
 }
 
+fn declared_member<'a>(ctx: &'a TypecheckContext, owner: &str, name: &str) -> Option<&'a TopLevel> {
+    let lookup = name.trim_end_matches('#');
+    ctx.type_members
+        .get(owner)?
+        .iter()
+        .find(|m| member_name(m) == lookup)
+}
+
+fn member_signature(
+    ctx: &TypecheckContext,
+    (receiver, type_name): (&Type, &str),
+    name: &str,
+    member: &TopLevel,
+    supplied: usize,
+) -> Result<(Vec<Type>, usize, HashMap<String, Type>), TypeError> {
+    // Build the type-argument substitution: obj's declared type params → the
+    // receiver's concrete type args.
+    let subst = match receiver {
+        Type::Applied(_, args) => {
+            let obj_type_params = obj_type_params(ctx, type_name);
+            obj_type_params
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned())
+                .collect::<HashMap<_, _>>()
+        }
+        _ => HashMap::new(),
+    };
+    let params = member_params(member);
+    // 2026-10-16 (net stack L2): skip an explicit receiver parameter and
+    // check arity — the whole receiver-style disambiguation lives in the
+    // helper (see `member_receiver_offset`).
+    let param_offset = member_receiver_offset(&params, type_name, name, supplied)?;
+    Ok((params, param_offset, subst))
+}
+
+// The shared signature check guarantees exact arity after the receiver.
+fn check_member_arguments(
+    ctx: &mut TypecheckContext,
+    name: &str,
+    args: &[Expr],
+    params: &[Type],
+    subst: &HashMap<String, Type>,
+) -> Result<(), TypeError> {
+    for (i, arg) in args.iter().enumerate() {
+        let arg_ty = infer_type_only(arg, ctx)?;
+        let param_ty = substitute_type(&params[i], subst);
+        if call_literals::contextual_empty(arg, &arg_ty, &param_ty) {
+            call_literals::validate_context(arg, &arg_ty, &param_ty, ctx)?;
+            continue;
+        }
+        let pointer_arg_compatible = matches!(
+            (&param_ty, &arg_ty),
+            (
+                Type::Slice { .. } | Type::Ptr(_) | Type::PtrConst(_),
+                Type::Slice { .. } | Type::Ptr(_) | Type::PtrConst(_)
+            )
+        ) && types_compatible(&param_ty, &arg_ty, ctx);
+        if arg_ty != param_ty && !pointer_arg_compatible {
+            return Err(TypeError::TypeMismatch {
+                expected: format!("{}", param_ty),
+                found: format!("{}", arg_ty),
+                context: format!("argument {} of '.{}()'", i, name),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// 2026-07-31: Resolve `a.m(args)` — find the member on the receiver's obj
 /// type, substitute the receiver's type arguments for the obj's type
 /// parameters, validate each arg against the substituted parameter types, and
@@ -10622,13 +10694,7 @@ fn resolve_method_call(
             });
         }
     };
-    let lookup_name = name.trim_end_matches('#');
-    let members = ctx.type_members.get(type_name).cloned().unwrap_or_default();
-    let member = members
-        .iter()
-        .find(|m| member_name(m) == lookup_name)
-        .cloned();
-    let member = match member {
+    let member = match declared_member(ctx, type_name, name).cloned() {
         Some(m) => m,
         // 2026-08-14 (UOL §6b.2): UFCS fallback — `a.OpName#(b)` → `OpName#(a, b)`
         // (generative op or registered intrinsic), or `a.f(b)` → `f(a, b)` for a
@@ -10659,47 +10725,10 @@ fn resolve_method_call(
             });
         }
     };
-    // Build the type-argument substitution: obj's declared type params → the
-    // receiver's concrete type args.
-    let subst = match receiver {
-        Type::Applied(_, args) => {
-            let obj_type_params = obj_type_params(ctx, type_name);
-            obj_type_params
-                .iter()
-                .cloned()
-                .zip(args.iter().cloned())
-                .collect::<HashMap<_, _>>()
-        }
-        _ => HashMap::new(),
-    };
-    let params = member_params(&member);
+    let (params, param_offset, subst) =
+        member_signature(ctx, (receiver, type_name), name, &member, args.len())?;
     let out = member_output(&member);
-    // 2026-10-16 (net stack L2): skip an explicit receiver parameter and
-    // check arity — the whole receiver-style disambiguation lives in the
-    // helper (see `member_receiver_offset`).
-    let param_offset = member_receiver_offset(&params, type_name, name, args.len())?;
-    for (i, arg) in args.iter().enumerate() {
-        let arg_ty = infer_type_only(arg, ctx)?;
-        let param_ty = params
-            .get(param_offset + i)
-            .cloned()
-            .map(|t| substitute_type(&t, &subst))
-            .unwrap_or(Type::int());
-        let pointer_arg_compatible = matches!(
-            (&param_ty, &arg_ty),
-            (
-                Type::Slice { .. } | Type::Ptr(_) | Type::PtrConst(_),
-                Type::Slice { .. } | Type::Ptr(_) | Type::PtrConst(_)
-            )
-        ) && types_compatible(&param_ty, &arg_ty, ctx);
-        if arg_ty != param_ty && !pointer_arg_compatible {
-            return Err(TypeError::TypeMismatch {
-                expected: format!("{}", param_ty),
-                found: format!("{}", arg_ty),
-                context: format!("argument {} of '.{}()'", i, name),
-            });
-        }
-    }
+    check_member_arguments(ctx, name, args, &params[param_offset..], &subst)?;
     // 2026-08-17 (Error# usage-gate): invoking a member whose body reaches an
     // Error# fails the compile with the message.
     promote_member_error(ctx, &format!("{}.{}", type_name, member_name(&member)))?;

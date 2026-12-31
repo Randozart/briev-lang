@@ -114,17 +114,17 @@ impl Prefixes {
         if parser.is_at_end() {
             return Err(invalid(
                 parser,
-                "A local policy needs a following defn, txn or node.",
+                "A local policy needs a following defn, txn, node or cell.",
             ));
         }
         let mut item = parser.parse_top_level()?;
-        let target = modifiers(&mut item)
-            .ok_or_else(|| invalid(parser, "Apply the contract policy to a defn, txn or node."))?;
+        if !crate::policy::require_local(&mut item) {
+            return Err(invalid(
+                parser,
+                "Apply the contract policy to a defn, txn, node or cell with callable members.",
+            ));
+        }
         for name in pending {
-            target.push(Annotation {
-                name: CONTRACT_REQUIREMENT.into(),
-                value: None,
-            });
             self.locals.push((items.len(), name));
         }
         items.push(item);

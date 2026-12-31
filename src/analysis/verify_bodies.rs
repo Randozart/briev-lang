@@ -620,6 +620,43 @@ mod tests {
     }
 
     #[test]
+    fn later_call_cannot_hide_a_feasible_return_violation() {
+        let src = r#"
+            defn predicate(b: Int) [true][term == true || term == false] -> Bool {
+                term b == 32 || b == 9;
+            };
+            defn bounded(i: Int, n: Int) [i >= 0 && n >= 0][term >= 0] -> Int {
+                when i >= n { term -1; };
+                when predicate(i) { term n; };
+                term i;
+            };
+        "#;
+        for version in [
+            src.to_owned(),
+            src.replace("when predicate(i) { term n; };", ""),
+        ] {
+            let report = verify_bodies(&parse_raw_items(&version));
+            assert!(
+                report
+                    .violated
+                    .iter()
+                    .any(|e| e.starts_with("bounded:") && e.contains("term = -1")),
+                "{report:?}"
+            );
+        }
+        let incomplete = verify_bodies(&parse_raw_items(&src.replace("term -1", "term 0")));
+        assert!(
+            incomplete
+                .skipped
+                .iter()
+                .any(|e| e.starts_with("bounded:") && e.contains("no value summary")),
+            "{incomplete:?}"
+        );
+        assert!(!incomplete.proven.iter().any(|e| e == "bounded"));
+        assert!(incomplete.violated.is_empty());
+    }
+
+    #[test]
     fn lying_body_is_violated() {
         let d = parse_defn("defn f(a: Int) [a >= 0][term == 0] -> Int { term 5; };");
         let r = verify_bodies(&[d]);
@@ -791,8 +828,6 @@ mod point_bound_tests {
     #[test]
     fn missing_summary_preserves_independent_violations() {
         for body in [
-            "when i >= n { term -1; }; term i;",
-            "when i >= n { term -1; }; when predicate(i) { term n; }; term i;",
             "when i < n { when predicate(i) { term n; }; }; term -1;",
             "when i >= n { when i == 0 { term -1; }; when predicate(i) { term n; }; }; term i;",
             "when { i >= n => { term -1; }, predicate(i) => { term n; }, _ => { term i; }, }; term i;",
@@ -811,9 +846,7 @@ mod point_bound_tests {
     #[test]
     fn missing_summary_neither_proves_nor_invents_a_violation() {
         for body in [
-            "when i >= n { term 0; }; when predicate(i) { term n; }; term i;",
-            "when i < 0 { term -1; }; when predicate(i) { term n; }; term i;",
-            "when predicate(i) { term -1; }; term i;",
+            "when { i >= n => { term 0; }, predicate(i) => { term n; }, _ => { term -1; }, }; term i;",
             "when predicate(i) { term n; }; term -1;",
             "when i >= n { when predicate(i) { term i; }; term -1; }; term n;",
         ] {

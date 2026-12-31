@@ -42,6 +42,111 @@ pub fn format_program(items: &[TopLevel]) -> String {
     out
 }
 
+// 2026-12-31: policy formatting must preserve the declaration being
+// checked. Keep cells on the shared member printers until the syntax
+// tree retains declaration text directly.
+fn format_cell(out: &mut String, level: usize, cell: &CellDef) {
+    indent(out, level);
+    let keyword = if cell.extern_source.is_some() {
+        "extern"
+    } else {
+        "cell"
+    };
+    let _ = write!(out, "{keyword} {}", cell.name);
+    if !cell.type_params.is_empty() {
+        let params = cell
+            .type_params
+            .iter()
+            .map(|p| match &p.bound {
+                Some(bound) => format!("{}: {bound}", p.name),
+                None => p.name.clone(),
+            })
+            .collect::<Vec<_>>();
+        let _ = write!(out, "<{}>", params.join(", "));
+    }
+    if !cell.ports_in.is_empty() {
+        out.push('(');
+        format_named_types(out, &cell.ports_in);
+        out.push(')');
+    }
+    if !cell.ports_out.is_empty() {
+        out.push_str(" -> ");
+        format_named_types(out, &cell.ports_out);
+    }
+    if let Some(path) = &cell.extern_source {
+        let _ = write!(out, " from {path:?};");
+        return;
+    }
+    out.push_str(" {");
+    print_metadata_clauses(out, &cell.metadata);
+    out.push('\n');
+    format_cell_pins(out, level + 1, cell);
+    for (name, ty) in &cell.fields {
+        indent(out, level + 1);
+        let _ = writeln!(out, "{name}: {ty};");
+    }
+    let triggers = cell
+        .internal_triggers
+        .iter()
+        .cloned()
+        .map(TopLevel::Trigger);
+    let defs = cell.definitions.iter().cloned().map(TopLevel::Definition);
+    let txns = cell.transactions.iter().cloned().map(TopLevel::Transaction);
+    for item in triggers.chain(defs).chain(txns) {
+        format_item_into(&item, out, level + 1);
+        out.push('\n');
+    }
+    indent(out, level);
+    out.push_str("};");
+}
+
+fn format_named_types(out: &mut String, parameters: &[(String, Type)]) {
+    for (i, (name, ty)) in parameters.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "{name}: {ty}");
+    }
+}
+
+fn cell_pin_name(
+    name: &str,
+    pins: &mut std::iter::Peekable<std::slice::Iter<'_, crate::ast::top::PinDecl>>,
+) -> String {
+    let Some(base) = name.strip_suffix("[0]") else {
+        return name.to_owned();
+    };
+    let mut count = 1;
+    while pins
+        .next_if(|next| next.name == format!("{base}[{count}]"))
+        .is_some()
+    {
+        count += 1;
+    }
+    format!("{base}[{count}]")
+}
+
+fn format_cell_pins(out: &mut String, level: usize, cell: &CellDef) {
+    if let Some(reference) = &cell.reference {
+        indent(out, level);
+        let _ = writeln!(out, "reference {reference:?};");
+    }
+    // The parser expands a pin array into contiguous indexed names.
+    let mut pins = cell.pins.iter().peekable();
+    while let Some(pin) = pins.next() {
+        indent(out, level);
+        let name = cell_pin_name(&pin.name, &mut pins);
+        let _ = write!(out, "pin {name} = {}", pin.number);
+        if let Some(class) = &pin.class_ref {
+            let _ = write!(out, ": {class}");
+        }
+        if let Some(unit) = &pin.unit {
+            let _ = write!(out, " unit {unit}");
+        }
+        out.push_str(";\n");
+    }
+}
+
 fn format_constant(out: &mut String, c: &Constant) {
     let _ = write!(out, "const {}", c.name);
     if c.ty_explicit {
@@ -176,10 +281,7 @@ fn format_item_into(item: &TopLevel, out: &mut String, level: usize) {
             }
             let _ = write!(out, " {{ ... }};");
         }
-        TopLevel::Cell(cell) => {
-            indent(out, level);
-            let _ = write!(out, "cell {} {{ ... }};", cell.name);
-        }
+        TopLevel::Cell(cell) => format_cell(out, level, cell),
         TopLevel::Trigger(trg) => {
             indent(out, level);
             let _ = write!(out, "trg {} @ {};", trg.name, trg.instance);
@@ -597,12 +699,7 @@ fn format_callable(out: &mut String, level: usize, keyword: &str, c: &Callable) 
     let _ = write!(out, "{} {}", keyword, c.name);
     if !c.parameters.is_empty() {
         out.push('(');
-        for (i, (pname, pty)) in c.parameters.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: {}", pname, pty);
-        }
+        format_named_types(out, c.parameters);
         out.push(')');
     }
     if let Some(oty) = c.output_type {

@@ -123,3 +123,32 @@ reassigned anywhere keeps its static literal initializer so conditional/loop
 path ownership does not promise an unconditional release. This also removes
 the former accidental dependence on a stale `alloc_strategies` entry surviving
 across function boundaries.
+
+## Literal collections at evaluation boundaries
+
+The first element supplies an inferred list type. It cannot prove that
+every row fits. For a literal foreach source or method argument, the
+checker walks the entire tree against that inferred type. For generic
+calls it checks against the substituted list parameter. An empty row
+has no leaves to check. A compatible collection variable can supply a
+row directly. Collection construction alone cannot prove its contents.
+
+The checker identifies the list constructor from the inferred literal.
+Other collection constructors keep their own rules, including the meaning
+of each generic argument. The outer typed block keeps construction at
+the original evaluation site. Remove that bridge once typed HIR supplies
+the same information through lowering. See the [2026-12-31 regression
+plan](../plans/2026-12-31-083958-recursive-list-validation.md).
+
+### Empty method arguments and HIR
+
+A declared object method can supply the missing element type when the
+first-element chain ends at an empty list. Checking and elaboration use the
+same receiver offset and generic substitution. Subsequent rows are checked
+against the resulting element type. A nonempty inference seed retains
+the existing method compatibility check.
+
+For a single local or global binding the declared construction type belongs
+to the list initializer in typed HIR. Reannotation recomputes it and the
+typed verifier checks agreement. Destructuring does not assign one slot's
+type to an entire aggregate. This fact conveys no storage or layout promise.

@@ -267,3 +267,51 @@ fn cli_uses_the_same_registry_for_check_build_and_formatting() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("Unknown policy"));
     }
 }
+
+#[test]
+fn cell_contract_policy_scopes_member_checks() {
+    let dir = project();
+    let cell =
+        format!("cell Meter(period: Int) -> reading: Event<Int> {{ total: Int; {UNPROVEN} }};");
+    compile(&dir, &cell).unwrap();
+    let strict = format!("#strict {cell}");
+    let error = compile(&dir, &strict).unwrap_err();
+    assert!(error.contains("cannot be proven"), "{error}");
+    let good = strict.replace("check x > 0", "check 1 > 0");
+    compile(&dir, &format!("{good}\n{UNPROVEN}")).unwrap();
+    let formatted = briev_compiler::formatter::format_source(&good).unwrap();
+    assert!(formatted.contains("#strict\ncell Meter"), "{formatted}");
+    compile(&dir, &formatted).unwrap();
+    assert!(
+        compile(
+            &dir,
+            "#strict cell Empty(period: Int) -> reading: Event<Int> { total: Int; };"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn cell_format_preserves_ports_pins_and_requirements() {
+    use briev_compiler::formatter::format_source;
+    let src = r#"#strict cell Meter<T: Int>(period: T) -> reading: Event<Int> {
+        reference "U"; pin data[3] = 4: Io unit A;
+        total: Int; trg changed @ total;
+        defn add(x: Int) -> Int { check x > 0; term x; };
+        txn tick(x: Int) -> Int { term x; };
+    };
+    extern DevicePort(a: Int) -> b: Int from "device.sv";"#;
+    let text = format_source(src).unwrap();
+    for piece in [
+        "#strict\ncell Meter<T: Int>(period: T) -> reading: Event<Int>",
+        "reference \"U\";",
+        "pin data[3] = 4: Io unit A;",
+        "trg changed @ total;",
+        "check x > 0;",
+        "txn tick",
+        "from \"device.sv\";",
+    ] {
+        assert!(text.contains(piece), "{piece} missing in {text}");
+    }
+    assert_eq!(format_source(&text).unwrap(), text);
+}

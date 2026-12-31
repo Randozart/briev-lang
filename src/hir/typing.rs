@@ -208,6 +208,7 @@ impl<'a> TypingInputs<'a> {
         for g in &mut program.globals {
             if let Some(e) = &mut g.expr {
                 annotate_expr(e, &roots, returns, facts);
+                apply_list_context(e, &g.names, g.ty.as_ref());
             }
         }
         for (_, e) in &mut program.const_exprs {
@@ -311,6 +312,15 @@ fn annotate_scoped(stmts: &mut [HirStmt], env: &Env<'_>, returns: &Returns, fact
     annotate_stmts(stmts, &mut scoped, returns, facts);
 }
 
+// 2026-12-31: a checked single binding supplies the construction type,
+// including for an empty list. Never carry the previous revision's type
+// through reannotation. Retire when lowering carries typed initializers.
+fn apply_list_context(expr: &mut HirExpr, names: &[String], ty: Option<&Type>) {
+    if names.len() <= 1 && matches!(expr.kind, HirExprKind::List(_)) {
+        expr.ty = ty.cloned();
+    }
+}
+
 fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env<'_>, returns: &Returns, facts: &TypeFacts) {
     match &mut stmt.kind {
         HirStmtKind::Let {
@@ -322,6 +332,7 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env<'_>, returns: &Returns, facts
         } => {
             if let Some(expr) = expr {
                 annotate_expr(expr, env, returns, facts);
+                apply_list_context(expr, names, ty.as_ref());
             }
             bind_let(env, name, names, ty.as_ref(), expr.as_ref());
         }
@@ -959,6 +970,46 @@ mod tests {
             .iter()
             .find(|c| c.name == name)
             .expect("callable")
+    }
+
+    #[test]
+    fn list_initializer_recomputes_its_declared_context() {
+        let (mut program, _) = annotated(
+            "let entries: List<Int> = [2]; defn f() -> Int { let rows: List<Int> = []; term 0; };",
+        );
+        let global = &program.globals[0];
+        assert!(global.ty.is_some());
+        assert_eq!(global.expr.as_ref().unwrap().ty, global.ty);
+        crate::hir::verify::verify_typed(&program, &TypeUniverse::new(), &CastingGraph::new())
+            .unwrap();
+        let read = |program: &HirProgram| {
+            let HirStmtKind::Let {
+                expr: Some(expr),
+                ty,
+                ..
+            } = &body_of(program, "f").body.statements[0].kind
+            else {
+                panic!("expected a list initializer")
+            };
+            assert!(matches!(expr.kind, HirExprKind::List(_)));
+            assert_eq!(expr.ty, *ty);
+        };
+        read(&program);
+        let callable = program
+            .callables
+            .iter_mut()
+            .find(|c| c.name == "f")
+            .unwrap();
+        let HirStmtKind::Let { ty, .. } = &mut callable.body.statements[0].kind else {
+            panic!("expected a binding")
+        };
+        assert!(ty.take().is_some());
+        let stale =
+            crate::hir::verify::verify_typed(&program, &TypeUniverse::new(), &CastingGraph::new())
+                .unwrap_err();
+        assert!(stale.contains("list initializer"), "{stale}");
+        annotate_types(&mut program, &TypeUniverse::new(), &CastingGraph::new());
+        read(&program);
     }
 
     #[test]

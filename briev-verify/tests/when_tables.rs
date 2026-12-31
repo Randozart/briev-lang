@@ -232,3 +232,77 @@ fn value_position_match_remains_an_explicit_skip() {
     ));
     assert!(!proven(&report, "value_match"), "{report:?}");
 }
+
+fn partial(body: Vec<Statement>) -> BodyReport {
+    verify(&[defn(
+        "partial",
+        &["x"],
+        bin(Op::Ge, id("x"), number(0)),
+        bin(Op::Ge, id("term"), number(0)),
+        body,
+    )])
+}
+
+fn opaque() -> Expr {
+    Expr::Call("unknown".into(), vec![id("x")], None)
+}
+
+#[test]
+fn independent_returns_survive_blocked_calls() {
+    let bad = term(number(-1));
+    let blocked = Statement::Guarded(opaque(), vec![term(number(1))]);
+    let first = Statement::Guarded(bin(Op::Eq, id("x"), number(0)), vec![bad.clone()]);
+    let nested = Statement::Guarded(
+        bin(Op::Gt, id("x"), number(0)),
+        vec![bad.clone(), blocked.clone()],
+    );
+    for body in [
+        vec![first.clone(), term(number(0))],
+        vec![first, blocked, term(number(0))],
+        vec![nested, term(number(0))],
+        vec![
+            Statement::Guarded(bin(Op::Gt, id("x"), number(0)), vec![term(opaque())]),
+            bad.clone(),
+        ],
+        vec![table(vec![
+            arm(
+                Some(bin(Op::Gt, id("x"), number(0))),
+                block(vec![term(opaque())]),
+            ),
+            arm(None, block(vec![bad])),
+        ])],
+    ] {
+        let r = partial(body);
+        assert_eq!(r.violated.len(), 1, "{r:?}");
+        assert!(r.skipped.is_empty() && r.proven.is_empty(), "{r:?}");
+    }
+}
+
+#[test]
+fn blocked_paths_neither_prove_nor_create_counterexamples() {
+    let bad = term(number(-1));
+    let unknown = term(opaque());
+    for body in [
+        vec![
+            Statement::Guarded(bin(Op::Eq, id("x"), number(0)), vec![term(number(1))]),
+            unknown.clone(),
+        ],
+        vec![
+            Statement::Guarded(bin(Op::Lt, id("x"), number(0)), vec![bad.clone()]),
+            unknown.clone(),
+        ],
+        vec![
+            Statement::Guarded(opaque(), vec![bad.clone()]),
+            term(number(0)),
+        ],
+        vec![unknown.clone(), bad.clone()],
+        vec![table(vec![
+            arm(Some(opaque()), block(vec![unknown])),
+            arm(None, block(vec![bad])),
+        ])],
+    ] {
+        let r = partial(body);
+        assert!(skipped_for(&r, "partial", "no value summary"), "{r:?}");
+        assert!(r.violated.is_empty() && r.proven.is_empty(), "{r:?}");
+    }
+}

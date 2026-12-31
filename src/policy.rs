@@ -249,6 +249,26 @@ fn visit_requirements(item: &mut TopLevel, visit: fn(&mut Vec<crate::ast::Annota
     }
 }
 
+// 2026-12-31: a local requirement covers the same cell members as
+// inheritance. Reject an empty scope until a non-callable consumer exists.
+pub(crate) fn require_local(item: &mut TopLevel) -> bool {
+    match item {
+        TopLevel::Cell(c) if !c.definitions.is_empty() || !c.transactions.is_empty() => {
+            visit_requirements(item, require);
+            true
+        }
+        _ => modifiers_for_local(item),
+    }
+}
+
+fn modifiers_for_local(item: &mut TopLevel) -> bool {
+    let Some(target) = crate::parser::policies::modifiers(item) else {
+        return false;
+    };
+    require(target);
+    true
+}
+
 fn require(modifiers: &mut Vec<crate::ast::Annotation>) {
     modifiers.push(crate::ast::Annotation {
         name: crate::parser::policies::CONTRACT_REQUIREMENT.into(),
