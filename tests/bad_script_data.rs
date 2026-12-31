@@ -102,6 +102,7 @@ fn exercise(cpu: &str) {
     threshold_results(cpu);
     broadcast_results(cpu);
     pipeline_results(cpu);
+    counted_pipeline_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1968,4 +1969,80 @@ fn pipeline_contracts() {
     ] {
         assert!(bad::generate(source, "x86_64").is_err(), "{source}");
     }
+}
+
+const VECTOR_PIPELINE: &str = include_str!("../examples/bad/vector-pipeline.bad");
+
+#[test]
+fn counted_pipeline_contracts() {
+    let source =
+        "import std.simd\ndata {\na.32[5]\nb.32[4]\nconst c.32[5]\nd.64[2]\n}\nMOV p, a.addr\n";
+    for invalid in [
+        "[a] = [a] |> ADD [b]",
+        "[p] = [a] |> ADD 1",
+        "[d] = [d] |> ADD 1",
+        "[c] = [a] |> ADD 1",
+        "[a], 5 = [a] |> ADD 1 |> SUB [b]",
+        "[a], -1 = [a] |> ADD 1",
+        "[a] = [a] |> ADD 4294967296",
+        "[a] = [a] |> ADD.64 1",
+        "[a] = [a] |> ADD 1 |> MUL 2 |> XOR 3",
+        "[a] = [a] |> MASK.ADD 1",
+        "[a] = 4 |> ADD 1",
+        "MOV a, b.addr\n[a], 1 = [p] |> ADD 1",
+    ] {
+        assert!(
+            bad::generate(&format!("{source}{invalid}"), "x86_64").is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(bad::generate(&VECTOR_PIPELINE.replace("import std.simd", ""), "x86_64").is_err());
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let report = bad::call_selection::ledger(VECTOR_PIPELINE, cpu, "json").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let row = &data["packed"][VECTOR_PIPELINE.find("[position]").unwrap().to_string()];
+        assert_eq!(row["count"], "5");
+        assert_eq!(row["request"], "pipeline");
+        assert_eq!(row["operation"], "ADD [velocity.addr] → MUL 2");
+        assert_eq!(row["lanes"], if cpu == "riscv64" { 1 } else { 4 });
+    }
+}
+
+fn counted_pipeline_results(cpu: &str) {
+    run(cpu, VECTOR_PIPELINE, b"", b"", 42);
+    let source = r#"import std.simd
+import std.io
+data {
+    a.32[7] = [1,2,3,4,5,6,7]
+    b.32[7] = [7,6,5,4,3,2,1]
+}
+MOV p, a.addr
+ADD p, 4
+MOV n, 6
+[p], n = [b] |> SUB.nx32 1 |> ADD [a]
+CALL write(a.addr, a.size)
+[a] = [a] |> MUL [b] |> XOR [a] |> SUB [b]
+CALL write(a.addr, a.size)
+MOV value, 4294967298
+[b], 5 = [a] |> AND value |> OR 8 |> XOR value
+CALL write(b.addr, b.size)
+MOV empty, 0
+[empty], 0 = [empty] |> MUL [empty]
+endprogram 0"#;
+    let mut a = [1u32, 2, 3, 4, 5, 6, 7];
+    let mut b = [7u32, 6, 5, 4, 3, 2, 1];
+    for i in 0..6 {
+        a[i + 1] = b[i] - 1 + a[i];
+    }
+    let mut bytes = Vec::new();
+    bytes.extend(a.into_iter().flat_map(u32::to_le_bytes));
+    for i in 0..7 {
+        a[i] = ((a[i] * b[i]) ^ a[i]).wrapping_sub(b[i]);
+    }
+    bytes.extend(a.into_iter().flat_map(u32::to_le_bytes));
+    for i in 0..5 {
+        b[i] = ((a[i] & 2) | 8) ^ 2;
+    }
+    bytes.extend(b.into_iter().flat_map(u32::to_le_bytes));
+    run(cpu, source, b"", &bytes, 0);
 }

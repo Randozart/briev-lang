@@ -131,12 +131,7 @@ impl Batch<'_> {
         if s.status.is_some() {
             return Err("script already ended. Move instructions before endprogram".into());
         }
-        if !f.imports.simd() {
-            return Err("packed operations require import std.simd before data".into());
-        }
-        if *s.numbered.get_or_insert(false) {
-            return Err("packed operations use ABI calls. Use symbolic registers".into());
-        }
+        super::check_script(f, s)?;
         s.resolving = false;
         for name in &self.reads {
             if !s.defined.contains_key(&format!(".simd.{name}")) {
@@ -248,7 +243,7 @@ impl<'a> Bank<'a> {
             let h = self.input(b, rhs, 2)?;
             let d = self.obtain(b, &[l, h])?;
             for i in 0..self.halves {
-                self.compute(&mut b.code, r.op, [d + i, l + i, h + i]);
+                compute(self.x86, &mut b.code, r.op, [d + i, l + i, h + i]);
             }
             self.release(src, at);
             self.release(rhs, at);
@@ -419,32 +414,33 @@ impl<'a> Bank<'a> {
         }
         Some(())
     }
+}
 
-    fn compute(&self, out: &mut Vec<String>, op: &Op, [d, l, r]: [usize; 3]) {
-        if !self.x86 {
-            let view = op.view();
-            out.push(format!("{} v{d}{view}, v{l}{view}, v{r}{view}", op.neon));
-            return;
-        }
-        if l != d {
-            out.push(format!("movdqa %xmm{l}, %xmm{d}"));
-        }
-        if op.name != "mul" {
-            out.push(format!("{} %xmm{r}, %xmm{d}", op.sse));
-            return;
-        }
-        // Compute odd products separately without destroying either source.
-        out.extend([
-            format!("movdqa %xmm{l}, %xmm4"),
-            "psrldq $4, %xmm4".into(),
-            format!("pmuludq %xmm{r}, %xmm{d}"),
-            // The low half of the left memory operand has been consumed.
-            format!("movdqa %xmm{r}, %xmm0"),
-            "psrldq $4, %xmm0".into(),
-            "pmuludq %xmm0, %xmm4".into(),
-            format!("pshufd $0x88, %xmm{d}, %xmm{d}"),
-            "pshufd $0x88, %xmm4, %xmm4".into(),
-            format!("punpckldq %xmm4, %xmm{d}"),
-        ]);
+// SSE2 multiplication reserves xmm0 and xmm4 for the odd products.
+pub(super) fn compute(x86: bool, out: &mut Vec<String>, op: &Op, [d, l, r]: [usize; 3]) {
+    if !x86 {
+        let view = op.view();
+        out.push(format!("{} v{d}{view}, v{l}{view}, v{r}{view}", op.neon));
+        return;
     }
+    if l != d {
+        out.push(format!("movdqa %xmm{l}, %xmm{d}"));
+    }
+    if op.name != "mul" {
+        out.push(format!("{} %xmm{r}, %xmm{d}", op.sse));
+        return;
+    }
+    // Compute odd products separately without destroying either source.
+    out.extend([
+        format!("movdqa %xmm{l}, %xmm4"),
+        "psrldq $4, %xmm4".into(),
+        format!("pmuludq %xmm{r}, %xmm{d}"),
+        // The low half of the left memory operand has been consumed.
+        format!("movdqa %xmm{r}, %xmm0"),
+        "psrldq $4, %xmm0".into(),
+        "pmuludq %xmm0, %xmm4".into(),
+        format!("pshufd $0x88, %xmm{d}, %xmm{d}"),
+        "pshufd $0x88, %xmm4, %xmm4".into(),
+        format!("punpckldq %xmm4, %xmm{d}"),
+    ]);
 }

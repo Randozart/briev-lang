@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import std.simd
+data {
+    position.32[5] = [1, 2, 3, 4, 12]
+    const velocity.32[5] = [2, 3, 4, 5, 9]
+}
+[position] = [position]
+    |> ADD [velocity]
+    |> MUL 2
+LOAD.32 last, position[4]
+endprogram last

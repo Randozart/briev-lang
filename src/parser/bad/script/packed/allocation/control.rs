@@ -228,6 +228,6 @@ impl<'a> Bank<'a> {
             b.code.push(format!("movdqa %xmm{h}, %xmm{tmp}"));
             h = tmp;
         }
-        self.compute(&mut b.code, r.op, [d, l, h]);
+        super::compute(self.x86, &mut b.code, r.op, [d, l, h]);
     }
 }

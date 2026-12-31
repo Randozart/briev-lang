@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
-//! Scalar pipelines share the script operand, placement and instruction paths.
+//! Dispatch by destination shape. Scalar pipelines share the script operand, placement and instruction paths.
 use super::{BadOperand, Script, Span, operation};
 use std::borrow::Cow;
 
@@ -45,11 +45,20 @@ pub(super) fn join<'a>(lines: &[(usize, &'a str, usize)]) -> Vec<(usize, Cow<'a,
 }
 
 pub(super) fn lower(
-    s: &mut Script,
+    functions: &mut super::Functions<'_>,
+    script: &mut Script,
     piece: &str,
-    family: &str,
     span: Span,
-) -> Result<Decision, String> {
+) -> Result<(), String> {
+    if piece.starts_with('[') {
+        return super::packed::pipeline::lower(functions, script, piece, span);
+    }
+    let decision = scalar(script, piece, functions.family, span)?;
+    functions.calls.pipelines.insert(span.start, decision);
+    Ok(())
+}
+
+fn scalar(s: &mut Script, piece: &str, family: &str, span: Span) -> Result<Decision, String> {
     let (dst, expr) = piece
         .split_once('=')
         .ok_or("a pipeline needs a destination: result = a |> ADD b")?;

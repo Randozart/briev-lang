@@ -808,5 +808,33 @@ The destination changes only at the end. With `MOV x, 8` followed by
 
 Use ADD, SUB, MUL, AND, OR or XOR. For eight-bit wrapping, write
 `x = 255 |> ADD.8 2 |> MUL.8 3`. The first result wraps to 1, so
-the final value is 3. Keep the width the same throughout. Pipelines
-currently operate on scalars. Use separate instructions for arrays.
+the final value is 3. Keep the width the same throughout.
+
+### Move five carts in one pass
+
+Each cart has its own velocity. Double the new position of each cart.
+Which operand is shared by all five carts?
+
+```bad
+import std.simd
+data {
+    position.32[5] = [1, 2, 3, 4, 12]
+    const velocity.32[5] = [2, 3, 4, 5, 9]
+}
+[position] = [position]
+    |> ADD [velocity]
+    |> MUL 2
+LOAD.32 last, position[4]
+endprogram last
+```
+
+The last cart moves from 12 to 21, then doubles to 42. The brackets
+read a different velocity at each index. The unbracketed 2 applies to
+every cart. Both arrays have five 32-bit elements, so the compiler
+knows when to stop.
+
+Try changing the first line after the data block to
+`[position], 4 = [position]`. The last cart now stays at 12.
+Supply a count whenever you use a pointer register or unequal lengths.
+Each lane finishes before the next one observes its changes. Use at
+most two distinct right-hand inputs in a chain for now.

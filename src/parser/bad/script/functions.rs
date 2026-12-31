@@ -249,9 +249,7 @@ impl<'a> Functions<'a> {
         }
         if piece.contains("|>") {
             script.resolving = false;
-            let decision = super::pipeline::lower(script, piece, self.family, span)?;
-            self.calls.pipelines.insert(span.start, decision);
-            return Ok(());
+            return super::pipeline::lower(self, script, piece, span);
         }
         if matches!(word, "pin" | "unpin") {
             return script.place(piece, self.family, self.regs, span);

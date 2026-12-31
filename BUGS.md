@@ -1,3 +1,11 @@
+## 2026-12-31 — ARM64 counted pipeline tail advanced twice during development
+
+The first lowering reused a post-indexed right-hand load and then read
+the operand again in the stage. The [five-lane example](examples/bad/vector-pipeline.bad)
+returned 26 instead of 42 under QEMU. Advance each distinct right pointer
+once after all scalar stages. The [cross-target tests](tests/bad_script_data.rs)
+also cover repeated right inputs and overlap in the last stage.
+
 ## 2026-12-30 — Missing AArch64 narrow register names
 
 The [stream example](examples/bad/upper.bad) allocated R14 for a byte load.

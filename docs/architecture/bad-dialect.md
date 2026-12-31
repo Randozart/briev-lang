@@ -67,6 +67,26 @@ ordered operations and selected widths. These are source-level stages.
 Inspect emitted assembly for register allocation and actual instruction
 counts. The syntax grants no extra optimization or fusion guarantee.
 
+### Counted value pipelines
+
+[vector-pipeline.bad](../../examples/bad/vector-pipeline.bad) returns 42
+after updating five lanes. The [counted adapter](../../src/parser/bad/script/packed/pipeline.rs)
+resolves direct names before checking count and permissions. Explicit
+counts use the same extent check as `ADD.nx32`. The private ABI passes
+destination, seed, first right input, count, maximum and optional second
+right input. Repeated inputs reuse their argument slot. Both scalar
+broadcasts and addresses are captured before the loop.
+
+The call ledger records these expressions in `packed` with request
+`pipeline`, ordered operands, count origin and target path. SSE2 and NEON
+keep one four-lane accumulator. Each array input, including a late stage,
+participates in the forward overlap check. A destination 1–15 bytes
+above a source uses the scalar loop. RV64 uses that traversal throughout.
+For example, writing one lane ahead of a source used by the last ADD
+can feed the next iteration. Materializing each stage as a separate
+array pass would change that dependency. The scalar tail advances each
+distinct pointer only after its last read for the lane.
+
 ### Static storage and Linux streams
 
 [upper.bad](../../examples/bad/upper.bad) transforms stdin in a 4096-byte

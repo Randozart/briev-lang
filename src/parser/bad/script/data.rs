@@ -433,6 +433,28 @@ impl Script {
         Ok(())
     }
 
+    pub(super) fn pipeline_address(
+        &self,
+        operand: &str,
+    ) -> Result<(String, Option<usize>), String> {
+        let address = operand
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .ok_or("use a bracketed array for the destination and seed")?
+            .trim();
+        let name = address.strip_suffix(".addr").unwrap_or(address);
+        let Some(obj) = self.objects.values.get(name) else {
+            return Ok((operand.into(), None));
+        };
+        if address == name && self.defined.contains_key(name) {
+            return Err(format!(
+                "ambiguous [{name}]. Use [{name}.addr] or rename the pointer"
+            ));
+        }
+        let inferred = (obj.stride == 4 && obj.record.is_none()).then_some(obj.units);
+        Ok((format!("[{name}.addr]"), inferred))
+    }
+
     // Direct object capacities constrain runtime counts. Bare pointers
     // have no extent metadata, so their caller supplies that guarantee.
     pub(super) fn lane_capacity(&self, operand: &str) -> Option<usize> {

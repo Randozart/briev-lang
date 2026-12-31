@@ -7157,14 +7157,35 @@ missing operands and stages with control flow, calls, stores or observable
 intermediate effects. Keep dots for widths and properties. A dotted list
 of mnemonics is not a pipeline.
 
-**Future vector pipelines (proposal only).**
-Counted lanes require a separate extent and alias contract. For example,
-`[position] = [position] |> ADD [velocity] |> MUL 2` remains illustrative.
-Infer extents only when proven unambiguous. Never assume equal lengths
-from bare pointers. An optimizer may fuse either spelling of equivalent
-computations when dependencies, traps, access order, masks and explicit
-placement permit. A pipeline promises neither fusion nor a particular
-instruction count. Ordinary instructions remain equally eligible.
+**BAD-009 · counted value pipelines.** With the counted array prerequisites
+above, a bracketed destination and seed select 32-bit lanes.
+
+```bad
+[position] = [position] |> ADD [velocity] |> MUL 2
+[out], count = [source] |> SUB bias |> XOR [keys]
+```
+
+A bracketed data name abbreviates its direct address in this form only.
+Use `[name.addr]` when a register of the same name is in scope. Use a
+distinct register name for an indirect pointer. Without an explicit count,
+all bracketed operands must be direct numeric 32-bit objects with equal
+element counts. No implicit truncation or inference from a pointer.
+An explicit count after the destination follows the counted array rules
+above, including all direct bounds, zero length and pre-access traps.
+
+Each stage takes one array or captured scalar using the same six operations
+and broadcast rules as counted arithmetic. Use bare mnemonics or `.nx32`.
+Evaluate left to right modulo 2³² for one index, then write once before
+the next index. A repeated destination input reads the old lane. Shifted
+overlap applies even to the last stage. Separate whole-array passes can
+give different results. Either spelling permits optimization only when
+the same memory dependencies, access bounds and observable effects hold.
+No particular instruction count is guaranteed.
+
+The current portable leaf ABI accepts two distinct right-hand operands,
+each reusable in multiple stages. Masked operations remain separate.
+Moving an unconditional load ahead of a mask would violate the inactive
+lane fault guarantee.
 
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are

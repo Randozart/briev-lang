@@ -7,6 +7,7 @@
 pub(super) mod allocation;
 mod arrays;
 mod comparisons;
+pub(super) mod pipeline;
 mod reductions;
 use super::{BadOperand, Script, Span, functions::Functions, split_ws};
 
@@ -261,18 +262,23 @@ fn operands(
     }
 }
 
-pub(super) fn lower(
-    functions: &mut Functions<'_>,
-    script: &mut Script,
-    request: Request<'_>,
-    span: Span,
-) -> Result<(), String> {
+fn check_script(functions: &Functions<'_>, script: &mut Script) -> Result<(), String> {
     if !functions.imports.simd() {
         return Err("packed operations require import std.simd before data".into());
     }
     if *script.numbered.get_or_insert(false) {
         return Err("packed operations use ABI calls. Use symbolic registers".into());
     }
+    Ok(())
+}
+
+pub(super) fn lower(
+    functions: &mut Functions<'_>,
+    script: &mut Script,
+    request: Request<'_>,
+    span: Span,
+) -> Result<(), String> {
+    check_script(functions, script)?;
     if request.mode == "reduction" {
         return reductions::lower(functions, script, &request, span);
     }

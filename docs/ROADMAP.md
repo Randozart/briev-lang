@@ -75,7 +75,7 @@ extend this to all six counted binary operations, including masked forms.
 Native scalable-vector backends, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
-**BAD-009 · scalar pipelines implemented, vector pipelines proposed.** See [§20.1](../spec/SPEC.md#201-the-bad-assembly-dialect)
+**BAD-009 · scalar and counted value pipelines implemented.** See [§20.1](../spec/SPEC.md#201-the-bad-assembly-dialect)
 and the [implementation plan](plans/2026-12-31-211802-bad-pipelines-and-broadcasts.md).
 The [scalar implementation](plans/2026-12-31-213505-bad-scalar-pipelines.md) covers steps 1 and 2.
 
@@ -87,11 +87,12 @@ The [scalar implementation](plans/2026-12-31-213505-bad-scalar-pipelines.md) cov
    instructions. Compare explicit temporaries against pipelines for SUB
    order, wrapping, destination reuse, pins and target selections. Report
    stage order and width in the ledger. Fusion remains future work.
-3. Next. Specify counted extents, broadcasts, masked faults and overlap before
-   enabling array pipelines. Test equivalence against an explicit per-lane
-   reference on all supported targets. Separate whole-array passes can
-   observe different values under aliasing. Require proof before combining
-   passes, regardless of spelling.
+3. [Counted pipelines](plans/2026-12-31-225412-bad-counted-pipelines.md)
+   infer equal direct 32-bit extents or accept a checked count. The current
+   leaf accepts two distinct right-hand inputs and preserves forward
+   dependencies. Next lift the input limit and design masked pipelines
+   with guard-page tests for skipped lanes. Require dependency and fault
+   proofs before combining separate array passes.
 4. In AssemBLOCK, connect output to input for data flow and keep vertical
    placement for instruction order. Round-trip both through source and
    the ledger. Teach the difference with one computation written both ways.
