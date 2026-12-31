@@ -255,6 +255,22 @@ operand and `lanes` is the baseline group size (4 or 1). The actual
 number of iterations and the overlap path depend on runtime values.
 This implementation does not require SVE, RVV or AVX2.
 
+### Masked arrays
+
+[vector-mask.bad](../../examples/bad/vector-mask.bad) updates only carts
+whose signals are nonzero. The array selector passes the mask address
+as a sixth argument and includes it in both extent and forward overlap
+checks. A mask word is a predicate for a whole lane, never a bitwise
+filter on its value. The ledger reports `masked`, the mask operand in
+the recipe and the maximum baseline group size.
+
+SSE2 compares four words with zero and extracts their sign bits. NEON
+sums the four comparison results, so −4 means all disabled and 0 means
+all enabled. Empty groups skip the data. Full groups reuse the ordinary
+packed body. Mixed groups, tails and forward dependencies use guarded
+scalar accesses. RV64 checks each word separately. Loading inputs and
+blending the result would violate the disabled-lane access contract.
+
 ### Counted reductions
 
 [vector-reduce.bad](../../examples/bad/vector-reduce.bad) produces one

@@ -97,6 +97,7 @@ fn exercise(cpu: &str) {
     vector_flow_results(cpu);
     counted_arrays(cpu);
     reduction_results(cpu);
+    masked_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1481,6 +1482,101 @@ fn reduction_contracts() {
     ] {
         assert!(
             bad::generate(&REDUCE.replace(from, to), "x86_64").is_err(),
+            "{from} -> {to}"
+        );
+    }
+}
+
+const MASK: &str = include_str!("../examples/bad/vector-mask.bad");
+
+fn masked_results(cpu: &str) {
+    run(cpu, MASK, b"", b"", 42);
+    let mut src = String::from(
+        "import std.simd\nimport std.io\ndata {\na.32[15] = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]\nconst b.32[15] = [2,3,5,7,11,13,17,19,23,29,31,37,41,43,47]\nconst flags.32[15] = [0,0,0,0,2,0,2147483648,0,1,2,3,4,0,1,0]\n}\npin keep = R0\nMOV keep, 42\nMOV maskPtr, flags.addr\n",
+    );
+    let mut a = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    let b = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47];
+    let mut expected = Vec::new();
+    for op in ["ADD", "SUB", "MUL", "AND", "OR", "XOR"] {
+        src += &format!(
+            "MOV n, 15\nMASK.{op}.nx32 [a.addr], [a.addr], [b.addr], [maskPtr], n\nCALL write(a.addr, a.size)\n"
+        );
+        a.iter_mut().zip(b).enumerate().for_each(|(i, (x, y))| {
+            if matches!(i, 4 | 6 | 8..=11 | 13) {
+                *x = lane(op, *x, y);
+            }
+        });
+        expected.extend(a.into_iter().flat_map(u32::to_le_bytes));
+    }
+    src += "endprogram keep";
+    run(cpu, &src, b"", &expected, 42);
+
+    // A load-and-blend implementation faults on these inactive lanes.
+    let inactive = r#"import std.simd
+data {
+const off.32[7] = [0,0,0,0,0,0,0]
+}
+MOV p, 0
+MASK.ADD.nx32 [p], [p], [p], [off.addr], 7
+MASK.ADD.nx32 [p], [p], [p], [p], 0
+endprogram 42"#;
+    run(cpu, inactive, b"", b"", 42);
+
+    // Writing 1 enables the next lane. Snapshotting the mask would skip it.
+    let overlap = r#"import std.simd
+data {
+flags.32[9] = [1,0,0,0,0,0,0,0,0]
+const ones.32[8] = [1,1,1,1,1,1,1,1]
+}
+MOV p, flags.addr
+ADD q, p, 4
+MASK.OR.nx32 [q], [ones.addr], [ones.addr], [p], 8
+LOAD.32 last, flags[8]
+endprogram last"#;
+    run(cpu, overlap, b"", b"", 1);
+}
+
+#[test]
+fn masked_array_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let report = bad::call_selection::ledger(MASK, cpu, "json").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let row = data["packed"].as_object().unwrap().values().next().unwrap();
+        assert_eq!(row["count"], "positions.units");
+        assert_eq!(row["request"], "masked");
+        assert_eq!(row["operation"], "MASK.ADD");
+        assert!(row["recipe"].as_str().unwrap().contains("[green.addr]"));
+        assert!(
+            bad::call_selection::ledger(MASK, cpu, "markdown")
+                .unwrap()
+                .contains("MASK.ADD.nx32")
+        );
+    }
+    let short = MASK
+        .replace("green.32[7]", "green.32[6]")
+        .replace("0, 1, 1]", "0, 1]");
+    assert!(bad::generate(&short.replace("positions.units", "6"), "x86_64").is_ok());
+    assert!(
+        bad::generate(&short, "x86_64")
+            .unwrap_err()
+            .to_string()
+            .contains("0 through 6")
+    );
+    for (from, to) in [
+        ("[green.addr], ", ""),
+        ("[green.addr]", "green.addr"),
+        ("green.32", "green.8"),
+        ("MASK.ADD", "MASK.LOAD"),
+        ("MASK.ADD", "MASK.STORE"),
+        ("MASK.ADD", "DISPATCH MASK.ADD"),
+        ("nx32", "4x32"),
+        ("positions.units", "-1"),
+        ("positions.units", "green.addr"),
+        ("[positions.addr]", "[green.addr]"),
+        ("import std.simd", ""),
+    ] {
+        assert!(
+            bad::generate(&MASK.replace(from, to), "x86_64").is_err(),
             "{from} -> {to}"
         );
     }

@@ -7056,6 +7056,21 @@ A dynamic count outside the allowed range traps before the first array
 access. For pointer registers the caller guarantees aligned, nonwrapping
 ranges of at least count × 4 bytes with the appropriate permissions.
 
+**BAD-009 · masked arrays.** `MASK.OP.nx32 [dst], [left], [right], [mask], count`
+uses the six counted binary operations above. The mask is a fourth
+array of 32-bit words. At each index in increasing order, read the mask
+word first. Zero skips the index without reading either data input or
+accessing the destination through its data operand. Any nonzero value
+enables the ordinary counted operation at that index. A write that
+aliases a later mask word affects the later decision. Count zero reads
+nothing, including the mask.
+
+All four direct objects constrain the count even for disabled lanes.
+Alignment, nonwrapping ranges and pre-access count checks still apply.
+For pointer operands, the entire mask must be readable. Only enabled
+data lanes require readable inputs and a writable destination. This
+form takes no capability modifier or fixed-width suffix.
+
 **BAD-009 · counted reductions.** `REDUCE.OP.nx32 dst, [source], count`
 reads the first `count` 32-bit elements under the same import, alignment,
 count and extent rules as counted arrays. The symbolic scalar destination

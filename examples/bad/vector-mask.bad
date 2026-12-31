@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Move only the carts with a green signal.
+import std.simd
+data {
+    positions.32[7] = [1, 2, 3, 4, 5, 6, 12]
+    const speeds.32[7] = [2, 4, 6, 8, 10, 12, 30]
+    const green.32[7] = [1, 0, 1, 0, 0, 1, 1]
+}
+MASK.ADD.nx32 [positions.addr], [positions.addr], [speeds.addr], [green.addr], positions.units
+LOAD.32 last, positions[6]
+endprogram last

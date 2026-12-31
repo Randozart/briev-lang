@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
-//! Linux private ABI: destination, left, right, unsigned count, maximum.
+//! Linux private ABI: destination, left, right, unsigned count, maximum,
+//! then the optional mask pointer. The mask is also a forward dependency.
 //! A destination 1..15 bytes above an input can affect a later lane in
 //! the same group. Larger distances cross a completed store boundary.
 use super::{BadOperand, Decision, Functions, Op, Request, Script, Span};
@@ -17,26 +18,35 @@ pub(super) fn lower(
     span: Span,
 ) -> Result<(), String> {
     let args: Vec<_> = r.args.split(',').map(str::trim).collect();
-    let [dst, left, right, n] = args.as_slice() else {
-        return Err("use ADD.nx32 [destination], [left], [right], count in elements".into());
-    };
+    let (n, addresses) = args.split_last().ok_or("missing array count")?;
+    let masked = r.mode == "masked";
+    match (masked, addresses.len()) {
+        (true, 4) | (false, 3) => (),
+        (true, _) => {
+            return Err("use MASK.ADD.nx32 [destination], [left], [right], [mask], count".into());
+        }
+        _ => return Err("use ADD.nx32 [destination], [left], [right], count in elements".into()),
+    }
     if r.op.copy() {
         return Err(
             "counted operations require binary arithmetic or logic and an integer lane count"
                 .into(),
         );
     }
-    let (count, limit) = extent(s, n, &[dst, left, right])?;
-    let args = vec![
-        s.packed_pointer(dst, true, 0)?,
-        s.packed_pointer(left, false, 0)?,
-        s.packed_pointer(right, false, 0)?,
+    let (count, limit) = extent(s, n, addresses)?;
+    let mut args = vec![
+        s.packed_pointer(addresses[0], true, 0)?,
+        s.packed_pointer(addresses[1], false, 0)?,
+        s.packed_pointer(addresses[2], false, 0)?,
         count,
         BadOperand::Int(limit),
     ];
-    let name = format!("packed.array.{}", r.op.name);
+    if let Some(mask) = addresses.get(3) {
+        args.push(s.packed_pointer(mask, false, 0)?);
+    }
+    let name = format!("packed.{}.{}", r.mode, r.op.name);
     if !f.leaves.contains_key(&name) {
-        let leaf = build(f.family, r.op, &name, span)?;
+        let leaf = build(f.family, r.op, &name, span, masked)?;
         f.leaves.insert(name.clone(), leaf);
     }
     f.call(s, &name, args, span)?;
@@ -45,13 +55,25 @@ pub(super) fn lower(
     if lanes == 4 {
         recipe.push_str(", scalar tail and forward overlap fallback");
     }
+    if masked && lanes == 4 {
+        recipe.push_str(", SIMD only for fully enabled groups, scalar mixed lanes");
+    }
+    if let Some(mask) = addresses.get(3) {
+        recipe.push_str(&format!(
+            ", mask {mask} skips zero lanes without data access"
+        ));
+    }
     recipe.push_str(&format!(", maximum {limit} elements"));
     f.calls.packed.insert(
         span.start,
         Decision {
             line: span.line,
-            operation: r.op.name.to_ascii_uppercase(),
-            request: "array",
+            operation: if masked {
+                format!("MASK.{}", r.op.name.to_ascii_uppercase())
+            } else {
+                r.op.name.to_ascii_uppercase()
+            },
+            request: r.mode,
             count: Some(n.to_string()),
             lanes,
             recipe,
@@ -84,22 +106,41 @@ pub(super) fn extent(
     Ok((count, limit))
 }
 
-fn build(family: &str, op: &Op, name: &str, span: Span) -> Result<BadRawBlock, String> {
+fn build(
+    family: &str,
+    op: &Op,
+    name: &str,
+    span: Span,
+    masked: bool,
+) -> Result<BadRawBlock, String> {
     let mut lines = Vec::new();
-    if family != "riscv64" {
-        append(
-            &mut lines,
-            if family == "x86_64" {
-                X86_HEAD
-            } else {
-                ARM_HEAD
-            },
-        );
+    let (head, classify, tail) = match (family, masked) {
+        ("x86_64", false) => (X86_HEAD, "1:", X86_TAIL),
+        ("x86_64", true) => (X86_HEAD, X86_MASK, X86_MASK_TAIL),
+        ("aarch64", false) => (ARM_HEAD, "1:", ARM_TAIL),
+        ("aarch64", true) => (ARM_HEAD, ARM_MASK, ARM_MASK_TAIL),
+        ("riscv64", false) => ("", "", RV_LOOP),
+        ("riscv64", true) => ("", "", RV_MASK),
+        _ => return Err(format!("unsupported counted array target {family}")),
+    };
+    let scalar = match family {
+        "x86_64" if op.name == "mul" => "imul",
+        "x86_64" => op.name,
+        "aarch64" => op.neon,
+        _ => op.rv,
+    };
+    if !head.is_empty() {
+        if family == "aarch64" && masked {
+            // x5 is scratch in the ordinary overlap and scalar paths.
+            lines.push("mov x7, x5".into());
+        }
+        append(&mut lines, head);
+        append(&mut lines, classify);
         // Inline the checked four-lane library body. Its input registers
         // match the first three parameters and it leaves count untouched.
         let key = format!("packed.{}4", op.name);
         let BadTopLevel::RawBlock(mut chunk) = super::super::dispatch::helper(family, &key)? else {
-            unreachable!()
+            return Err("expected a raw four-lane library routine".into());
         };
         if chunk.lines.pop().as_deref() != Some("ret") {
             return Err(
@@ -108,11 +149,6 @@ fn build(family: &str, op: &Op, name: &str, span: Span) -> Result<BadRawBlock, S
         }
         lines.extend(chunk.lines);
     }
-    let (tail, scalar) = match family {
-        "x86_64" => (X86_TAIL, if op.name == "mul" { "imul" } else { op.name }),
-        "aarch64" => (ARM_TAIL, op.neon),
-        _ => (RV_LOOP, op.rv),
-    };
     append(&mut lines, &tail.replace("OP", scalar));
     Ok(BadRawBlock {
         target: family.into(),
@@ -140,8 +176,7 @@ movq %rdi, %rax
 subq %rdx, %rax
 decq %rax
 cmpq $15, %rax
-jb 2f
-1:";
+jb 2f";
 const X86_TAIL: &str = r"
 addq $16, %rdi
 addq $16, %rsi
@@ -178,8 +213,7 @@ b.lo 2f
 sub x5, x0, x2
 sub x5, x5, #1
 cmp x5, #15
-b.lo 2f
-1:";
+b.lo 2f";
 const ARM_TAIL: &str = r"
 add x0, x0, #16
 add x1, x1, #16
@@ -212,6 +246,137 @@ sw t0, 0(a0)
 addi a0, a0, 4
 addi a1, a1, 4
 addi a2, a2, 4
+addi a3, a3, -1
+bnez a3, 3b
+4:
+ret
+9:
+ebreak";
+
+// Classify only complete mask groups. Skip empty groups, run the library
+// body for full groups, and guard each data access in mixed groups. The
+// scalar path also handles all forward hazards and the final short group.
+const X86_MASK: &str = r"
+movq %rdi, %rax
+subq %r9, %rax
+decq %rax
+cmpq $15, %rax
+jb 2f
+1:
+movdqu (%r9), %xmm0
+pxor %xmm1, %xmm1
+pcmpeqd %xmm1, %xmm0
+movmskps %xmm0, %eax
+cmpl $15, %eax
+je 6f
+testl %eax, %eax
+jnz 7f";
+
+const X86_MASK_TAIL: &str = r"
+6:
+addq $16, %rdi
+addq $16, %rsi
+addq $16, %rdx
+addq $16, %r9
+subq $4, %rcx
+cmpq $4, %rcx
+jae 1b
+2:
+testq %rcx, %rcx
+jz 4f
+movq %rcx, %r10
+jmp 3f
+7:
+movl $4, %r10d
+3:
+cmpl $0, (%r9)
+je 5f
+movl (%rsi), %eax
+OPl (%rdx), %eax
+movl %eax, (%rdi)
+5:
+addq $4, %rdi
+addq $4, %rsi
+addq $4, %rdx
+addq $4, %r9
+decq %rcx
+decq %r10
+jnz 3b
+cmpq $4, %rcx
+jae 1b
+testq %rcx, %rcx
+jnz 2b
+4:
+ret
+9:
+ud2";
+
+const ARM_MASK: &str = r"
+sub x5, x0, x7
+sub x5, x5, #1
+cmp x5, #15
+b.lo 2f
+1:
+ldr q0, [x7]
+cmeq v0.4s, v0.4s, #0
+addv s0, v0.4s
+fmov w5, s0
+cmn w5, #4
+b.eq 6f
+cbnz w5, 7f";
+
+const ARM_MASK_TAIL: &str = r"
+6:
+add x0, x0, #16
+add x1, x1, #16
+add x2, x2, #16
+add x7, x7, #16
+sub x3, x3, #4
+cmp x3, #4
+b.hs 1b
+2:
+cbz x3, 4f
+mov x8, x3
+b 3f
+7:
+mov x8, #4
+3:
+ldr w5, [x7], #4
+cbz w5, 5f
+ldr w5, [x1]
+ldr w6, [x2]
+OP w5, w5, w6
+str w5, [x0]
+5:
+add x0, x0, #4
+add x1, x1, #4
+add x2, x2, #4
+sub x3, x3, #1
+subs x8, x8, #1
+b.ne 3b
+cmp x3, #4
+b.hs 1b
+cbnz x3, 2b
+4:
+ret
+9:
+brk #0";
+
+const RV_MASK: &str = r"
+bltu a4, a3, 9f
+beqz a3, 4f
+3:
+lw t0, 0(a5)
+beqz t0, 5f
+lw t0, 0(a1)
+lw t1, 0(a2)
+OP t0, t0, t1
+sw t0, 0(a0)
+5:
+addi a0, a0, 4
+addi a1, a1, 4
+addi a2, a2, 4
+addi a5, a5, 4
 addi a3, a3, -1
 bnez a3, 3b
 4:

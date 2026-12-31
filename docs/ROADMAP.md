@@ -64,7 +64,9 @@ combine adjacent operations and spill excess names across control edges.
 six `.nx32` operations with runtime extents and scalar tails.
 [Counted reductions](plans/2026-12-31-185717-bad-vector-reductions.md)
 combine a range into a scalar with ADD, MUL, AND, OR or XOR.
-Native scalable-vector backends, masking, hardware counters,
+[Masked arrays](plans/2026-12-31-194328-bad-vector-masks.md)
+skip disabled data accesses for all six counted binary operations.
+Native scalable-vector backends, hardware counters,
 cache maintenance and device-specific access remain separate work.
 
 **Unqualified calls and OPT-01.** The compiler now compares a bounded set

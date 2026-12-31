@@ -672,3 +672,28 @@ Try `REDUCE.MUL.nx32` with count 0, then 2. Starting at 1 lets the first
 factor keep its value, so the answers are 1 and 15. Both arithmetic
 operations keep the low 32 bits. You can also combine flags with AND,
 OR or XOR. An empty AND starts with every bit set, OR and XOR start at 0.
+
+### Move only the carts with a green signal
+
+Each cart has a position, a speed and a signal. A zero signal keeps
+the cart still. Predict which positions change before you run this.
+
+```bad
+import std.simd
+data {
+    positions.32[7] = [1, 2, 3, 4, 5, 6, 12]
+    const speeds.32[7] = [2, 4, 6, 8, 10, 12, 30]
+    const green.32[7] = [1, 0, 1, 0, 0, 1, 1]
+}
+MASK.ADD.nx32 [positions.addr], [positions.addr], [speeds.addr], [green.addr], positions.units
+LOAD.32 last, positions[6]
+endprogram last
+```
+
+The positions become `[3, 2, 9, 4, 5, 18, 42]`. Try changing the last
+signal to 0. The last cart stays at 12. Change it to 2 and the answer
+is 42 again. Any nonzero word enables the entire addition.
+
+The count still includes stopped carts. The processor needs their
+signals, but skips their input and output data. With a separate output
+array, a disabled lane keeps whatever was already in that output slot.

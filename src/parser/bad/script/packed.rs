@@ -52,14 +52,19 @@ pub(super) fn parse(piece: &str) -> Option<Request<'_>> {
     };
     if mode == "portable" {
         let lower = op.to_ascii_lowercase();
-        if let Some(name) = lower
-            .strip_prefix("reduce.")
-            .and_then(|s| s.strip_suffix(".nx32"))
+        if let Some((prefix, name)) = lower
+            .strip_suffix(".nx32")
+            .and_then(|op| op.split_once('.'))
         {
+            let mode = match prefix {
+                "reduce" => "reduction",
+                "mask" => "masked",
+                _ => return None,
+            };
             let op = OPS.iter().find(|o| o.name == name)?;
             return Some(Request {
                 op,
-                mode: "reduction",
+                mode,
                 lanes: 4,
                 args,
             });
@@ -269,7 +274,7 @@ pub(super) fn lower(
     if request.mode == "reduction" {
         return reductions::lower(functions, script, &request, span);
     }
-    if request.mode == "array" {
+    if matches!(request.mode, "array" | "masked") {
         return arrays::lower(functions, script, &request, span);
     }
     let recipe = select(functions, script, &request, span)?;
