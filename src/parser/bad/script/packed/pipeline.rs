@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! Counted expressions retain all intermediates in one lane accumulator.
+mod table;
 use super::{BadOperand, Decision, Functions, OPS, Op, Script, Span, allocation, arrays};
 use crate::ast::bad::BadRawBlock;
 
@@ -7,6 +8,8 @@ struct Chain {
     inputs: Vec<String>,
     stages: Vec<(&'static Op, usize)>,
     extent: Option<usize>,
+    mask: Option<String>,
+    indices: std::collections::BTreeMap<String, usize>,
 }
 
 impl Chain {
@@ -36,18 +39,10 @@ impl Chain {
         } else {
             rhs.to_owned()
         };
-        let idx = match self.inputs[2..].iter().position(|v| v == &value) {
-            Some(i) => i,
-            None if self.inputs.len() == 4 => {
-                return Err(
-                    "counted pipelines currently support two distinct right-hand operands".into(),
-                );
-            }
-            None => {
-                self.inputs.push(value);
-                self.inputs.len() - 3
-            }
-        };
+        let idx = *self.indices.entry(value.clone()).or_insert_with(|| {
+            self.inputs.push(value);
+            self.inputs.len() - 3
+        });
         self.stages.push((op, idx));
         Ok(())
     }
@@ -61,22 +56,48 @@ impl Chain {
         })
     }
 
-    fn arguments(&self, s: &mut Script, n: &str) -> Result<(Vec<BadOperand>, i64), String> {
-        let operands: Vec<_> = self.inputs.iter().map(String::as_str).collect();
+    fn arguments(
+        &self,
+        f: &mut Functions<'_>,
+        s: &mut Script,
+        n: &str,
+        span: Span,
+    ) -> Result<(Vec<BadOperand>, i64), String> {
+        let operands: Vec<_> = self
+            .inputs
+            .iter()
+            .chain(&self.mask)
+            .map(String::as_str)
+            .collect();
         let (count, limit) = arrays::extent(s, n, &operands)?;
-        let mut args = Vec::new();
-        for (i, operand) in operands.into_iter().enumerate() {
-            args.push(if operand.starts_with('[') {
-                s.packed_pointer(operand, i == 0, 0)?
-            } else {
-                s.read(operand, 32)?
-            });
+        let mut args = vec![
+            s.packed_pointer(&self.inputs[0], true, 0)?,
+            s.packed_pointer(&self.inputs[1], false, 0)?,
+        ];
+        if self.uses_table() {
+            args.push(self.stage_table(f, s, span)?);
+        } else {
+            args.push(input(s, &self.inputs[2])?);
         }
-        // Keep the counted ABI. The optional second stage source is argument six.
-        args.insert(3, count);
-        args.insert(4, BadOperand::Int(limit));
+        args.extend([count, BadOperand::Int(limit)]);
+        if let Some(mask) = &self.mask {
+            args.push(s.packed_pointer(mask, false, 0)?);
+        } else if !self.uses_table() && self.inputs.len() == 4 {
+            args.push(input(s, &self.inputs[3])?);
+        }
         Ok((args, limit))
     }
+
+    fn uses_table(&self) -> bool {
+        self.mask.is_some() || self.inputs.len() > 4
+    }
+}
+
+fn input(s: &mut Script, operand: &str) -> Result<BadOperand, String> {
+    if operand.starts_with('[') {
+        return s.packed_pointer(operand, false, 0);
+    }
+    s.read(operand, 32)
 }
 
 pub(in crate::parser::bad::script) fn lower(
@@ -89,14 +110,22 @@ pub(in crate::parser::bad::script) fn lower(
     let (dst, expr) = piece
         .split_once('=')
         .ok_or("expected [destination] = [seed] |> ADD 1")?;
-    let (dst, n) = dst
-        .split_once(',')
-        .map_or((dst, None), |(d, n)| (d, Some(n)));
+    let mut fields = dst.split(',').map(str::trim);
+    let dst = fields.next().unwrap_or_default();
+    let n = fields.next();
+    let mask = fields.next();
+    if fields.next().is_some() {
+        return Err("use [destination], count, [mask] = [seed] |> ADD 1".into());
+    }
     let (seed, rest) = expr.split_once("|>").ok_or("missing counted stage")?;
     let mut chain = Chain {
         inputs: Vec::new(),
         stages: Vec::new(),
         extent: None,
+        indices: Default::default(),
+        mask: mask
+            .map(|m| s.pipeline_address(m).map(|a| a.0))
+            .transpose()?,
     };
     for text in [dst, seed] {
         let addr = chain.address(s, text.trim())?;
@@ -110,7 +139,7 @@ pub(in crate::parser::bad::script) fn lower(
         line += stage.matches('\n').count();
     }
     let count = chain.count(n)?;
-    let (args, limit) = chain.arguments(s, &count)?;
+    let (args, limit) = chain.arguments(f, s, &count, span)?;
     let name = format!("packed.pipeline.{}", span.start);
     let lines = chain.emit(f.family)?;
     f.leaves.insert(
@@ -136,10 +165,16 @@ pub(in crate::parser::bad::script) fn lower(
         _ => "scalar RV64",
     };
     let origin = if n.is_some() { "explicit" } else { "inferred" };
-    let recipe = format!(
+    let mut recipe = format!(
         "{} from {}, {origin} count, maximum {limit} elements, {path}, unbracketed inputs broadcast",
         chain.inputs[0], chain.inputs[1]
     );
+    if chain.uses_table() {
+        recipe.push_str(&format!(", {} staged right inputs", chain.indices.len()));
+    }
+    if let Some(mask) = &chain.mask {
+        recipe.push_str(&format!(", mask {mask} guards all data accesses"));
+    }
     f.calls.packed.insert(
         span.start,
         Decision {
@@ -158,6 +193,9 @@ pub(in crate::parser::bad::script) fn lower(
 // clobbers x5, so preserve the second argument in x7 before the first check.
 impl Chain {
     fn emit(&self, family: &str) -> Result<Vec<String>, String> {
+        if self.uses_table() {
+            return self.table_loop(family);
+        }
         let (head, tail) = match family {
             "x86_64" => (arrays::X86_LEFT, arrays::X86_TAIL),
             "aarch64" => (arrays::ARM_LEFT, arrays::ARM_TAIL),

@@ -88,11 +88,12 @@ The [scalar implementation](plans/2026-12-31-213505-bad-scalar-pipelines.md) cov
    order, wrapping, destination reuse, pins and target selections. Report
    stage order and width in the ledger. Fusion remains future work.
 3. [Counted pipelines](plans/2026-12-31-225412-bad-counted-pipelines.md)
-   infer equal direct 32-bit extents or accept a checked count. The current
-   leaf accepts two distinct right-hand inputs and preserves forward
-   dependencies. Next lift the input limit and design masked pipelines
-   with guard-page tests for skipped lanes. Require dependency and fault
-   proofs before combining separate array passes.
+   infer equal direct 32-bit extents or accept a checked count.
+   [Longer and masked pipelines](plans/2026-12-31-231636-bad-wide-masked-pipelines.md)
+   lift the two-input restriction and guard the entire lane. Preserve
+   forward dependencies through every operand including the mask.
+   Future work includes keeping frequently reused inputs in registers
+   and proving dependency and fault equivalence before combining passes.
 4. In AssemBLOCK, connect output to input for data flow and keep vertical
    placement for instruction order. Round-trip both through source and
    the ledger. Teach the difference with one computation written both ways.

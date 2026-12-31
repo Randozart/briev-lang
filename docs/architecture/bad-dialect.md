@@ -72,10 +72,26 @@ counts. The syntax grants no extra optimization or fusion guarantee.
 [vector-pipeline.bad](../../examples/bad/vector-pipeline.bad) returns 42
 after updating five lanes. The [counted adapter](../../src/parser/bad/script/packed/pipeline.rs)
 resolves direct names before checking count and permissions. Explicit
-counts use the same extent check as `ADD.nx32`. The private ABI passes
-destination, seed, first right input, count, maximum and optional second
+counts use the same extent check as `ADD.nx32`. For unmasked chains with one or two distinct
+right inputs the private ABI passes destination, seed, first right input, count, maximum and optional second
 right input. Repeated inputs reuse their argument slot. Both scalar
 broadcasts and addresses are captured before the loop.
+
+For longer chains and [masked pipelines](../../examples/bad/masked-pipeline.bad),
+the [table lowering](../../src/parser/bad/script/packed/pipeline/table.rs)
+passes the address of a private operand table in argument three. Argument
+six carries the optional mask. Each distinct right input occupies one
+64-bit slot. Array slots hold base addresses. A shared byte offset
+advances over enabled and skipped lanes. This costs storage proportional
+to the number of sources and avoids intermediate arrays. The table uses
+the existing nonrecursive script vector storage, scoped to a definition
+and source site. No calls intervene between capture and consumption.
+A reentrant runtime would need storage per activation.
+
+The mask participates in the forward overlap check. Classify a complete
+group before accessing its data. Skip empty groups, evaluate fully
+enabled groups together and check mixed groups one word at a time.
+The scalar fallback reads each mask word before any data for that lane.
 
 The call ledger records these expressions in `packed` with request
 `pipeline`, ordered operands, count origin and target path. SSE2 and NEON

@@ -103,6 +103,7 @@ fn exercise(cpu: &str) {
     broadcast_results(cpu);
     pipeline_results(cpu);
     counted_pipeline_results(cpu);
+    many_inputs(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1986,7 +1987,10 @@ fn counted_pipeline_contracts() {
         "[a], -1 = [a] |> ADD 1",
         "[a] = [a] |> ADD 4294967296",
         "[a] = [a] |> ADD.64 1",
-        "[a] = [a] |> ADD 1 |> MUL 2 |> XOR 3",
+        "[a], 5, [b] = [a] |> ADD 1",
+        "[a], 4, 1 = [a] |> ADD 1",
+        "[a], 4, [b], [c] = [a] |> ADD 1",
+        "[a], 5 = [a] |> ADD 1 |> MUL 2 |> XOR [b]",
         "[a] = [a] |> MASK.ADD 1",
         "[a] = 4 |> ADD 1",
         "MOV a, b.addr\n[a], 1 = [p] |> ADD 1",
@@ -2045,4 +2049,51 @@ endprogram 0"#;
     }
     bytes.extend(b.into_iter().flat_map(u32::to_le_bytes));
     run(cpu, source, b"", &bytes, 0);
+}
+
+fn many_inputs(cpu: &str) {
+    let src = r#"import std.simd
+import std.io
+
+data {
+    out.32[7]
+    a.32[7] = [1,2,3,4,5,6,7]
+    b.32[7] = [3,5,7,2,4,6,7]
+    c.32[7] = [2,3,4,5,1,2,3]
+    d.32[7] = [1,0,2,1,3,0,2]
+    mask.32[6] = [1,0,2,2147483648,0,1]
+}
+
+[out] = [a] |> ADD [b] |> MUL [c] |> XOR [d] |> SUB 4 |> AND [b]
+CALL write(out.addr, out.size)
+[out], 6, [mask] = [a] |> ADD [b] |> MUL 3
+CALL write(out.addr, out.size)
+endprogram 0
+"#;
+
+    let mut values = [0u32; 7];
+    let b = [3u32, 5, 7, 2, 4, 6, 7];
+    let c = [2, 3, 4, 5, 1, 2, 3];
+    let d = [1, 0, 2, 1, 3, 0, 2];
+    for i in 0..7 {
+        values[i] = (((i as u32 + 1 + b[i]) * c[i]) ^ d[i]).wrapping_sub(4) & b[i];
+    }
+    let mut expected = values
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    for i in [0, 2, 3, 5] {
+        values[i] = (i as u32 + 1 + b[i]) * 3;
+    }
+    expected.extend(values.into_iter().flat_map(u32::to_le_bytes));
+    run(cpu, src, b"", &expected, 0);
+    run(
+        cpu,
+        include_str!("../examples/bad/masked-pipeline.bad"),
+        b"",
+        b"",
+        42,
+    );
+    let disabled = "import std.simd\ndata {\nzero.32[7]\n}\nMOV p, 0\n[p], 7, [zero] = [p] |> ADD 1 |> MUL 2 |> SUB [p]\n[p], 0, [p] = [p] |> ADD [p]\nendprogram 0";
+    run(cpu, disabled, b"", b"", 0);
 }

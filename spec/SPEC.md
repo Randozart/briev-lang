@@ -7182,10 +7182,15 @@ give different results. Either spelling permits optimization only when
 the same memory dependencies, access bounds and observable effects hold.
 No particular instruction count is guaranteed.
 
-The current portable leaf ABI accepts two distinct right-hand operands,
-each reusable in multiple stages. Masked operations remain separate.
-Moving an unconditional load ahead of a mask would violate the inactive
-lane fault guarantee.
+The number of distinct right-hand inputs is independent of the target
+argument register count. A mask after an explicit element count guards
+the entire expression, as in
+`[out], n, [active] = [a] |> ADD [b] |> MUL scale |> SUB bias`.
+Apply the masked array rules above to every stage. Read the mask first.
+A zero word skips the seed, every array read and the destination write.
+Any nonzero word enables the entire lane. Earlier writes can change
+later mask decisions. Include the mask in all extent checks, even when
+all words are zero. Count zero reads no mask or data lanes.
 
 **BAD-007 · natural records and indexed memory.** Declare a record before
 the data block. Put each integer field on its own line. Field names are

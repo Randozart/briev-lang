@@ -403,7 +403,7 @@ ebreak";
 // Classify only complete mask groups. Skip empty groups, run the library
 // body for full groups, and guard each data access in mixed groups. The
 // scalar path also handles all forward hazards and the final short group.
-const X86_MASK: &str = r"
+pub(super) const X86_MASK: &str = r"
 movq %rdi, %rax
 subq %r9, %rax
 decq %rax
@@ -419,7 +419,7 @@ je 6f
 testl %eax, %eax
 jnz 7f";
 
-const X86_MASK_TAIL: &str = r"
+pub(super) const X86_MASK_TAIL: &str = r"
 6:
 addq $16, %rdi
 addq $16, %rsi
@@ -458,7 +458,7 @@ ret
 9:
 ud2";
 
-const ARM_MASK: &str = r"
+pub(super) const ARM_MASK: &str = r"
 sub x5, x0, x7
 sub x5, x5, #1
 cmp x5, #15
@@ -472,7 +472,7 @@ cmn w5, #4
 b.eq 6f
 cbnz w5, 7f";
 
-const ARM_MASK_TAIL: &str = r"
+pub(super) const ARM_MASK_TAIL: &str = r"
 6:
 add x0, x0, #16
 add x1, x1, #16
@@ -509,7 +509,7 @@ ret
 9:
 brk #0";
 
-const RV_MASK: &str = r"
+pub(super) const RV_MASK: &str = r"
 bltu a4, a3, 9f
 beqz a3, 4f
 3:

@@ -836,5 +836,34 @@ knows when to stop.
 Try changing the first line after the data block to
 `[position], 4 = [position]`. The last cart now stays at 12.
 Supply a count whenever you use a pointer register or unequal lengths.
-Each lane finishes before the next one observes its changes. Use at
-most two distinct right-hand inputs in a chain for now.
+Each lane finishes before the next one observes its changes.
+
+### Keep stopped carts in place
+
+Add a mask after the count. Which carts will skip all three stages?
+
+```bad
+import std.simd
+data {
+    position.32[5] = [1, 2, 3, 4, 12]
+    const velocity.32[5] = [2, 3, 4, 5, 10]
+    const moving.32[5] = [1, 0, 1, 0, 1]
+}
+[position], position.units, [moving] = [position]
+    |> ADD [velocity]
+    |> MUL 2
+    |> SUB 4
+LOAD.32 stopped, position[1]
+LOAD.32 last, position[4]
+ADD last, stopped
+endprogram last
+```
+
+The second and fourth mask words are zero. Those carts keep their old
+positions. The last cart moves to (12 + 10) × 2 − 4 = 40. Adding the
+second cart’s unchanged position gives 42. Try changing its mask word
+to 2. Any nonzero word enables the whole calculation, so the second
+cart now moves to 6 and the result becomes 46.
+
+The mask guards every stage, including the first load. You can use
+more than two different inputs, here the velocity array, 2 and 4.
