@@ -99,6 +99,7 @@ fn exercise(cpu: &str) {
     reduction_results(cpu);
     masked_results(cpu);
     comparison_results(cpu);
+    threshold_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1675,12 +1676,103 @@ fn comparison_contracts() {
         ("[fast.addr]", "[limit.addr]"),
         ("[limit.addr], ", ""),
         ("speed.units", "8"),
-        ("[limit.addr]", "5"),
+        ("[limit.addr]", "limit.addr"),
+        ("[limit.addr]", "4294967296"),
+        ("[limit.addr]", "-2147483649"),
+        ("[limit.addr]", "missing"),
+        ("[speed.addr]", "5"),
         ("import std.simd", ""),
     ] {
         assert!(
             bad::generate(&COMPARE.replacen(from, to, 1), "x86_64").is_err(),
             "{from} -> {to}"
         );
+    }
+}
+
+const THRESHOLD: &str = include_str!("../examples/bad/vector-threshold.bad");
+
+fn threshold_results(cpu: &str) {
+    run(cpu, THRESHOLD, b"", b"", 42);
+    // Mix array and scalar calls to the same predicate. The register
+    // deliberately has high bits that do not belong to the lane.
+    let mut src = String::from(
+        "import std.simd\nimport std.io\ndata {\nconst a.32[10] = [0,1,2147483647,2147483648,4294967295,3,2147483648,9,2147483648,0]\nconst b.32[10] = [2147483648,2147483648,2147483648,2147483648,2147483648,2147483648,2147483648,2147483648,2147483648,2147483648]\nout.32[10]\n}\npin threshold = R0\nMOV threshold, 0x1234567880000000\nMOV n, a.units\n",
+    );
+    let mut expected = Vec::new();
+    for cc in ["EQ", "NE", "LT", "LE", "GT", "GE", "LO", "LS", "HI", "HS"] {
+        let masks = threshold_masks(cc);
+        let batch = ["[b.addr]", "threshold", "-2147483648", "0x80000000"].map(|rhs| {
+            format!(
+                "CMP.{cc}.nx32 [out.addr], [a.addr], {rhs}, n\nCALL write(out.addr, out.size)\n"
+            )
+        });
+        src += &batch.concat();
+        expected.extend(masks.repeat(batch.len()));
+    }
+    src += "endprogram 0";
+    run(cpu, &src, b"", &expected, 0);
+}
+
+fn threshold_masks(cc: &str) -> Vec<u8> {
+    let values = [
+        0u32,
+        1,
+        0x7fff_ffff,
+        1 << 31,
+        u32::MAX,
+        3,
+        1 << 31,
+        9,
+        1 << 31,
+        0,
+    ];
+    values
+        .into_iter()
+        .flat_map(|x| {
+            let yes = match cc {
+                "EQ" => x == 1 << 31,
+                "NE" => x != 1 << 31,
+                "LT" => false,
+                "LE" => x == 1 << 31,
+                "GT" => x != 1 << 31,
+                "GE" => true,
+                "LO" => x < 1 << 31,
+                "LS" => x <= 1 << 31,
+                "HI" => x > 1 << 31,
+                "HS" => x >= 1 << 31,
+                _ => panic!("missing condition {cc}"),
+            };
+            if yes { [255; 4] } else { [0; 4] }
+        })
+        .collect()
+}
+
+#[test]
+fn threshold_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let report = bad::call_selection::ledger(THRESHOLD, cpu, "json").unwrap();
+        assert!(report.contains("broadcast 42 (low 32 bits)"));
+        let src = THRESHOLD.replace("42,", "speed.units,");
+        assert!(
+            bad::call_selection::ledger(&src, cpu, "markdown")
+                .unwrap()
+                .contains("broadcast speed.units")
+        );
+        let asm = bad::generate(THRESHOLD, cpu).unwrap();
+        let body = asm
+            .split("__bad_fn_packed.broadcast.gt:")
+            .nth(1)
+            .unwrap()
+            .split("ret")
+            .next()
+            .unwrap();
+        let (prepare, load) = match cpu {
+            "x86_64" => ("pshufd", "(%rdx)"),
+            "aarch64" => ("dup v1.4s", "[x2]"),
+            _ => ("sext.w t1", "0(a2)"),
+        };
+        assert_eq!(body.matches(prepare).count(), 1);
+        assert!(!body.contains(load));
     }
 }

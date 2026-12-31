@@ -68,6 +68,8 @@ combine a range into a scalar with ADD, MUL, AND, OR or XOR.
 skip disabled data accesses for all six counted binary operations.
 [Comparison masks](plans/2026-12-31-195926-bad-vector-comparisons.md)
 support equality and signed or unsigned ordering across counted arrays.
+[Scalar thresholds](plans/2026-12-31-201855-bad-scalar-thresholds.md)
+let all ten counted comparisons share one right-hand value across lanes.
 Native scalable-vector backends, hardware counters,
 cache maintenance and device-specific access remain separate work.
 

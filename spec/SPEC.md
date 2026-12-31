@@ -7059,7 +7059,15 @@ ranges of at least count × 4 bytes with the appropriate permissions.
 **BAD-009 · comparison masks.** `CMP.cc.nx32 [dst], [left], [right], count`
 writes one 32-bit word per element, `0xffffffff` for true or zero for
 false. Operands, count checks, zero length and increasing-index overlap
-follow the counted array rules above. Both inputs are array addresses.
+follow the counted array rules above. The left input is an array.
+A bracketed right input reads a second array. An unbracketed right input
+broadcasts one scalar to every lane, as in
+`CMP.GT.nx32 [fast.addr], [speed.addr], 42, count`. A literal or numeric
+data property must fit the normal 32-bit operand range (−2³¹ to 2³²−1).
+A symbolic register supplies its low 32 bits. The scalar is captured
+once before writing any results. Only the destination and left array
+constrain the broadcast count. This shorthand applies to all ten
+counted comparisons and only to their right input.
 Each comparison uses the 32-bit lane values directly. No branch or
 implicit condition state is involved.
 

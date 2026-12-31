@@ -3,7 +3,8 @@
 //===----------------------------------------------------------------------===//
 
 //! Linux private ABI: destination, left, right, unsigned count, maximum,
-//! then the optional mask pointer. The mask is also a forward dependency.
+//! then the optional mask pointer. A broadcast leaf takes a scalar in
+//! place of the right pointer. The mask is also a forward dependency.
 //! A destination 1..15 bytes above an input can affect a later lane in
 //! the same group. Larger distances cross a completed store boundary.
 use super::{BadOperand, Decision, Functions, Op, Request, Script, Span, comparisons};
@@ -18,47 +19,32 @@ pub(super) fn lower(
     span: Span,
 ) -> Result<(), String> {
     let args: Vec<_> = r.args.split(',').map(str::trim).collect();
-    let (n, addresses) = args.split_last().ok_or("missing array count")?;
-    let masked = r.mode == "masked";
-    match (masked, addresses.len()) {
-        (true, 4) | (false, 3) => (),
-        (true, _) => {
-            return Err("use MASK.ADD.nx32 [destination], [left], [right], [mask], count".into());
-        }
-        (false, _) if r.mode == "comparison" => {
-            return Err("use CMP.GT.nx32 [mask], [left], [right], count".into());
-        }
-        _ => return Err("use ADD.nx32 [destination], [left], [right], count in elements".into()),
-    }
-    if r.op.copy() {
-        return Err(
-            "counted operations require binary arithmetic or logic and an integer lane count"
-                .into(),
-        );
-    }
-    let (count, limit) = extent(s, n, addresses)?;
+    let (n, operands) = args.split_last().ok_or("missing array count")?;
+    validate(r, operands.len())?;
+    let broadcast = r.mode == "comparison" && !operands[2].starts_with('[');
+    let inputs = if broadcast { &operands[..2] } else { operands };
+    let (count, limit) = extent(s, n, inputs)?;
     let mut args = vec![
-        s.packed_pointer(addresses[0], true, 0)?,
-        s.packed_pointer(addresses[1], false, 0)?,
-        s.packed_pointer(addresses[2], false, 0)?,
+        s.packed_pointer(operands[0], true, 0)?,
+        s.packed_pointer(operands[1], false, 0)?,
+        if broadcast {
+            s.read(operands[2], 32)?
+        } else {
+            s.packed_pointer(operands[2], false, 0)?
+        },
         count,
         BadOperand::Int(limit),
     ];
-    if let Some(mask) = addresses.get(3) {
+    if let Some(mask) = operands.get(3) {
         args.push(s.packed_pointer(mask, false, 0)?);
     }
-    let name = format!("packed.{}.{}", r.mode, r.op.name);
-    if !f.leaves.contains_key(&name) {
-        let leaf = if r.mode == "comparison" {
-            comparisons::build(f.family, r.op, &name, span)?
-        } else {
-            build(f.family, r.op, &name, span, masked)?
-        };
-        f.leaves.insert(name.clone(), leaf);
-    }
+    let name = ensure_leaf(f, r, span, broadcast)?;
     f.call(s, &name, args, span)?;
     let lanes = if f.family == "riscv64" { 1 } else { 4 };
-    let recipe = describe(r, f.family, lanes, limit, addresses.get(3).copied());
+    let mut recipe = describe(r, f.family, lanes, limit, operands.get(3).copied());
+    if broadcast {
+        recipe.push_str(&format!(", broadcast {} (low 32 bits)", operands[2]));
+    }
     let prefix = match r.mode {
         "masked" => "MASK.",
         "comparison" => "CMP.",
@@ -75,6 +61,47 @@ pub(super) fn lower(
             recipe,
         },
     );
+    Ok(())
+}
+
+// Keep pointer and scalar ABIs distinct even when both occur in one program.
+fn ensure_leaf(
+    f: &mut Functions<'_>,
+    r: &Request<'_>,
+    span: Span,
+    broadcast: bool,
+) -> Result<String, String> {
+    let kind = if broadcast { "broadcast" } else { r.mode };
+    let name = format!("packed.{kind}.{}", r.op.name);
+    if !f.leaves.contains_key(&name) {
+        let leaf = if r.mode == "comparison" {
+            comparisons::build(f.family, r.op, &name, span, broadcast)?
+        } else {
+            build(f.family, r.op, &name, span, r.mode == "masked")?
+        };
+        f.leaves.insert(name.clone(), leaf);
+    }
+    Ok(name)
+}
+
+fn validate(r: &Request<'_>, len: usize) -> Result<(), String> {
+    let masked = r.mode == "masked";
+    match (masked, len) {
+        (true, 4) | (false, 3) => (),
+        (true, _) => {
+            return Err("use MASK.ADD.nx32 [destination], [left], [right], [mask], count".into());
+        }
+        (false, _) if r.mode == "comparison" => {
+            return Err("use CMP.GT.nx32 [mask], [left], [right] or scalar, count".into());
+        }
+        _ => return Err("use ADD.nx32 [destination], [left], [right], count in elements".into()),
+    }
+    if r.op.copy() {
+        return Err(
+            "counted operations require binary arithmetic or logic and an integer lane count"
+                .into(),
+        );
+    }
     Ok(())
 }
 
@@ -108,13 +135,13 @@ fn describe(r: &Request<'_>, family: &str, lanes: usize, limit: i64, mask: Optio
 pub(super) fn extent(
     s: &mut Script,
     n: &str,
-    addresses: &[&str],
+    operands: &[&str],
 ) -> Result<(BadOperand, i64), String> {
     if n.ends_with(".addr") {
         return Err("use an integer element count, not an address".into());
     }
     let count = s.read(n, 64)?;
-    let limit = addresses
+    let limit = operands
         .iter()
         .filter_map(|a| s.lane_capacity(a))
         .min()
@@ -138,10 +165,10 @@ fn build(
 ) -> Result<BadRawBlock, String> {
     let mut lines = Vec::new();
     let (head, classify, tail) = match (family, masked) {
-        ("x86_64", false) => (X86_HEAD, "1:", X86_TAIL),
-        ("x86_64", true) => (X86_HEAD, X86_MASK, X86_MASK_TAIL),
-        ("aarch64", false) => (ARM_HEAD, "1:", ARM_TAIL),
-        ("aarch64", true) => (ARM_HEAD, ARM_MASK, ARM_MASK_TAIL),
+        ("x86_64", false) => (X86_LEFT, "1:", X86_TAIL),
+        ("x86_64", true) => (X86_LEFT, X86_MASK, X86_MASK_TAIL),
+        ("aarch64", false) => (ARM_LEFT, "1:", ARM_TAIL),
+        ("aarch64", true) => (ARM_LEFT, ARM_MASK, ARM_MASK_TAIL),
         ("riscv64", false) => ("", "", RV_LOOP),
         ("riscv64", true) => ("", "", RV_MASK),
         _ => return Err(format!("unsupported counted array target {family}")),
@@ -158,6 +185,14 @@ fn build(
             lines.push("mov x7, x5".into());
         }
         append(&mut lines, head);
+        append(
+            &mut lines,
+            if family == "x86_64" {
+                X86_RIGHT
+            } else {
+                ARM_RIGHT
+            },
+        );
         append(&mut lines, classify);
         // Inline the checked four-lane library body. Its input registers
         // match the first three parameters and it leaves count untouched.
@@ -177,7 +212,7 @@ fn build(
         "aarch64" => format!("{scalar} w5, w5, w6"),
         _ => format!("{scalar} t0, t0, t1"),
     };
-    append(&mut lines, &tail.replace("SCALAR", &body));
+    append(&mut lines, &finish(tail, &body, false));
     Ok(BadRawBlock {
         target: family.into(),
         name: Some(format!("__bad_fn_{name}")),
@@ -186,11 +221,26 @@ fn build(
     })
 }
 
+// RHS marks only the load and pointer increments for an array operand.
+// A scalar keeps its argument register intact across all iterations.
+pub(super) fn finish(template: &str, scalar: &str, broadcast: bool) -> String {
+    template
+        .lines()
+        .filter_map(|line| match line.strip_prefix("RHS ") {
+            Some(_) if broadcast => None,
+            Some(instruction) => Some(instruction),
+            None if line == "SCALAR" => Some(scalar),
+            None => Some(line),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn append(lines: &mut Vec<String>, text: &str) {
     lines.extend(text.trim().lines().map(str::to_owned));
 }
 
-pub(super) const X86_HEAD: &str = r"
+pub(super) const X86_LEFT: &str = r"
 cmpq %r8, %rcx
 ja 9f
 cmpq $4, %rcx
@@ -199,7 +249,8 @@ movq %rdi, %rax
 subq %rsi, %rax
 decq %rax
 cmpq $15, %rax
-jb 2f
+jb 2f";
+pub(super) const X86_RIGHT: &str = r"
 movq %rdi, %rax
 subq %rdx, %rax
 decq %rax
@@ -208,7 +259,7 @@ jb 2f";
 pub(super) const X86_TAIL: &str = r"
 addq $16, %rdi
 addq $16, %rsi
-addq $16, %rdx
+RHS addq $16, %rdx
 subq $4, %rcx
 cmpq $4, %rcx
 jae 1b
@@ -221,7 +272,7 @@ SCALAR
 movl %eax, (%rdi)
 addq $4, %rdi
 addq $4, %rsi
-addq $4, %rdx
+RHS addq $4, %rdx
 decq %rcx
 jnz 3b
 4:
@@ -229,7 +280,7 @@ ret
 9:
 ud2";
 
-pub(super) const ARM_HEAD: &str = r"
+pub(super) const ARM_LEFT: &str = r"
 cmp x3, x4
 b.hi 9f
 cmp x3, #4
@@ -237,7 +288,8 @@ b.lo 2f
 sub x5, x0, x1
 sub x5, x5, #1
 cmp x5, #15
-b.lo 2f
+b.lo 2f";
+pub(super) const ARM_RIGHT: &str = r"
 sub x5, x0, x2
 sub x5, x5, #1
 cmp x5, #15
@@ -245,7 +297,7 @@ b.lo 2f";
 pub(super) const ARM_TAIL: &str = r"
 add x0, x0, #16
 add x1, x1, #16
-add x2, x2, #16
+RHS add x2, x2, #16
 sub x3, x3, #4
 cmp x3, #4
 b.hs 1b
@@ -253,7 +305,7 @@ b.hs 1b
 cbz x3, 4f
 3:
 ldr w5, [x1], #4
-ldr w6, [x2], #4
+RHS ldr w6, [x2], #4
 SCALAR
 str w5, [x0], #4
 subs x3, x3, #1
@@ -268,12 +320,12 @@ bltu a4, a3, 9f
 beqz a3, 4f
 3:
 lw t0, 0(a1)
-lw t1, 0(a2)
+RHS lw t1, 0(a2)
 SCALAR
 sw t0, 0(a0)
 addi a0, a0, 4
 addi a1, a1, 4
-addi a2, a2, 4
+RHS addi a2, a2, 4
 addi a3, a3, -1
 bnez a3, 3b
 4:

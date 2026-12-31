@@ -47,11 +47,25 @@ pub(super) const OPS: &[Op] = &[
     ),
 ];
 
-pub(super) fn build(family: &str, op: &Op, name: &str, span: Span) -> Result<BadRawBlock, String> {
+pub(super) fn build(
+    family: &str,
+    op: &Op,
+    name: &str,
+    span: Span,
+    broadcast: bool,
+) -> Result<BadRawBlock, String> {
     let code = match family {
-        "x86_64" => x86(op.name),
-        "aarch64" => arm(op),
-        "riscv64" => arrays::RV_LOOP.replace("SCALAR", &rv(op.name)),
+        "x86_64" => x86(op.name, broadcast),
+        "aarch64" => arm(op, broadcast),
+        "riscv64" => {
+            let body = arrays::finish(arrays::RV_LOOP, &rv(op.name), broadcast);
+            // Match the sign extension performed by LW on the left input.
+            if broadcast {
+                format!("sext.w t1, a2\n{body}")
+            } else {
+                body
+            }
+        }
         _ => return Err(format!("unsupported comparison target {family}")),
     };
     Ok(BadRawBlock {
@@ -66,7 +80,7 @@ pub(super) fn build(family: &str, op: &Op, name: &str, span: Span) -> Result<Bad
     })
 }
 
-fn x86(cc: &str) -> String {
+fn x86(cc: &str, broadcast: bool) -> String {
     let condition = match cc {
         "eq" => "e",
         "lt" => "l",
@@ -77,23 +91,10 @@ fn x86(cc: &str) -> String {
         "hs" => "ae",
         _ => cc,
     };
-    let scalar = format!("cmpl (%rdx), %eax\nset{condition} %al\nmovzbl %al, %eax\nnegl %eax");
-    let tail = arrays::X86_TAIL.replace("SCALAR", &scalar);
-    // Flipping bit 31 maps unsigned order to signed order. Keep the bias
-    // outside the loop. SSE2 only supplies equality and signed greater-than.
-    let (setup, bias) = if matches!(cc, "lo" | "ls" | "hi" | "hs") {
-        (
-            "pcmpeqd %xmm2, %xmm2\npslld $31, %xmm2",
-            "pxor %xmm2, %xmm0\npxor %xmm2, %xmm1",
-        )
-    } else {
-        ("", "")
-    };
-    let (a, b) = if matches!(cc, "lt" | "ge" | "lo" | "hs") {
-        ("rdx", "rsi")
-    } else {
-        ("rsi", "rdx")
-    };
+    let rhs = if broadcast { "%edx" } else { "(%rdx)" };
+    let scalar = format!("cmpl {rhs}, %eax\nset{condition} %al\nmovzbl %al, %eax\nnegl %eax");
+    let tail = arrays::finish(arrays::X86_TAIL, &scalar, broadcast);
+    let (setup, loads, source) = x86_inputs(cc, broadcast);
     let cmp = if matches!(cc, "eq" | "ne") {
         "pcmpeqd"
     } else {
@@ -108,20 +109,57 @@ fn x86(cc: &str) -> String {
         r"{}
 {setup}
 1:
-movdqu (%{a}), %xmm0
-movdqu (%{b}), %xmm1
-{bias}
-{cmp} %xmm1, %xmm0
+{loads}
+{cmp} %xmm{source}, %xmm0
 {invert}
 movdqu %xmm0, (%rdi)
 {tail}",
-        arrays::X86_HEAD
+        arrays::X86_LEFT
     )
 }
 
-fn arm(op: &Op) -> String {
-    let scalar = format!("cmp w5, w6\ncsetm w5, {}", op.name);
-    let tail = arrays::ARM_TAIL.replace("SCALAR", &scalar);
+// SSE2 only supplies signed ordering. Flip bit 31 to map unsigned order
+// to signed order. Bias a broadcast once and keep it outside the scratch pair.
+fn x86_inputs(cc: &str, broadcast: bool) -> (String, String, u8) {
+    let unsigned = matches!(cc, "lo" | "ls" | "hi" | "hs");
+    let reversed = matches!(cc, "lt" | "ge" | "lo" | "hs");
+    let (left, right) = if reversed { (1, 0) } else { (0, 1) };
+    let mut setup = if broadcast {
+        "movd %edx, %xmm3\npshufd $0, %xmm3, %xmm3".to_owned()
+    } else {
+        arrays::X86_RIGHT.to_owned()
+    };
+    let mut loads = format!("movdqu (%rsi), %xmm{left}");
+    if unsigned {
+        setup.push_str("\npcmpeqd %xmm2, %xmm2\npslld $31, %xmm2");
+        loads.push_str(&format!("\npxor %xmm2, %xmm{left}"));
+    }
+    if !broadcast {
+        loads.push_str(&format!("\nmovdqu (%rdx), %xmm{right}"));
+        if unsigned {
+            loads.push_str(&format!("\npxor %xmm2, %xmm{right}"));
+        }
+        return (setup, loads, 1);
+    }
+    if unsigned {
+        setup.push_str("\npxor %xmm2, %xmm3");
+    }
+    // Only reversed comparisons overwrite the threshold operand.
+    if !reversed {
+        return (setup, loads, 3);
+    }
+    loads.push_str("\nmovdqa %xmm3, %xmm0");
+    (setup, loads, 1)
+}
+
+fn arm(op: &Op, broadcast: bool) -> String {
+    let (setup, load, rhs) = if broadcast {
+        ("dup v1.4s, w2", "", "w2")
+    } else {
+        (arrays::ARM_RIGHT, "ldr q1, [x2]", "w6")
+    };
+    let scalar = format!("cmp w5, {rhs}\ncsetm w5, {}", op.name);
+    let tail = arrays::finish(arrays::ARM_TAIL, &scalar, broadcast);
     let (a, b) = if matches!(op.name, "lt" | "le" | "lo" | "ls") {
         (1, 0)
     } else {
@@ -134,14 +172,15 @@ fn arm(op: &Op) -> String {
     };
     format!(
         r"{}
+{setup}
 1:
 ldr q0, [x1]
-ldr q1, [x2]
+{load}
 {} v0.4s, v{a}.4s, v{b}.4s
 {invert}
 str q0, [x0]
 {tail}",
-        arrays::ARM_HEAD,
+        arrays::ARM_LEFT,
         op.neon
     )
 }

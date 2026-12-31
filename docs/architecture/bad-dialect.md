@@ -272,6 +272,16 @@ and negation on x86-64 or CSETM on AArch64. RV64 uses XOR for equality
 tests and SLT or SLTU for ordering. Negation expands a positive predicate,
 while subtracting one expands its inverse to a full word.
 
+[vector-threshold.bad](../../examples/bad/vector-threshold.bad) replaces
+the second array with a scalar. The ledger keeps the comparison name
+and records the broadcast operand in its recipe. Distinct leaf names
+separate the pointer and scalar calling conventions. The scalar form
+omits the second pointer check, loads and increments. Before the loop
+SSE2 replicates the low word with MOVD and PSHUFD and applies the
+unsigned sign bias when needed. NEON uses DUP. RV64 sign-extends the
+word once to match LW, preserving signed and unsigned comparisons.
+Scalar tails reuse the original low word.
+
 ### Masked arrays
 
 [vector-mask.bad](../../examples/bad/vector-mask.bad) updates only carts

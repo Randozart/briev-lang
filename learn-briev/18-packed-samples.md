@@ -730,3 +730,29 @@ lowest bit.
 Use GT for signed values and HI for unsigned values, just like JGT and
 JHI. For example, `0xffffffff` is −1 under GT and 4,294,967,295 under
 HI. Only HI considers it greater than zero.
+
+### Give every cart the same speed limit
+
+When every cart has the same limit, write the number once. The compiler
+reuses it for each comparison. This is called broadcasting.
+
+```bad
+import std.simd
+data {
+    speed.32[7] = [8, 12, 19, 20, 7, 4, 45]
+    const brake.32[7] = [2, 2, 4, 3, 1, 1, 3]
+    fast.32[7]
+}
+CMP.GT.nx32 [fast.addr], [speed.addr], 42, speed.units
+MASK.SUB.nx32 [speed.addr], [speed.addr], [brake.addr], [fast.addr], speed.units
+LOAD.32 last, speed[6]
+endprogram last
+```
+
+Only the last cart exceeds 42. It slows from 45 to 42. Change the
+threshold to 45. The comparison is strict, so the last cart stays at 45.
+
+For a limit that changes while the program runs, put `MOV cap, 42`
+before the comparison and replace `42` in the comparison with `cap`.
+The brackets matter. `cap` supplies one number. `[cap]` treats that
+number as an address and reads a different word for each cart.
