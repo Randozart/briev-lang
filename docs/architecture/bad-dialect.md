@@ -255,6 +255,22 @@ operand and `lanes` is the baseline group size (4 or 1). The actual
 number of iterations and the overlap path depend on runtime values.
 This implementation does not require SVE, RVV or AVX2.
 
+### Arithmetic with a shared operand
+
+[vector-broadcast.bad](../../examples/bad/vector-broadcast.bad) combines
+a shared acceleration, speed threshold and braking amount. The right
+input alone can be a scalar. The ledger records the scalar in the recipe.
+Ordinary and masked scalar calls have distinct leaves from each other
+and from pointer calls. Extent checks include every direct array even
+when a scalar precedes the mask. Only array inputs need overlap checks.
+
+SSE2 broadcasts once with MOVD and PSHUFD. Multiplication forms odd
+and even low products with the same multiplier before interleaving.
+NEON duplicates the low word with DUP. Mask classification leaves the
+broadcast register intact. Scalar tails and mixed groups use the low
+argument word directly. RV64 sign-extends the argument once and uses
+the existing word operations. Only the low 32 bits are stored.
+
 ### Generating masks
 
 [vector-compare.bad](../../examples/bad/vector-compare.bad) compares

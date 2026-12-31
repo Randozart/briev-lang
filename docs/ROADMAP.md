@@ -70,6 +70,8 @@ skip disabled data accesses for all six counted binary operations.
 support equality and signed or unsigned ordering across counted arrays.
 [Scalar thresholds](plans/2026-12-31-201855-bad-scalar-thresholds.md)
 let all ten counted comparisons share one right-hand value across lanes.
+[Arithmetic broadcasts](plans/2026-12-31-211802-bad-pipelines-and-broadcasts.md)
+extend this to all six counted binary operations, including masked forms.
 Native scalable-vector backends, hardware counters,
 cache maintenance and device-specific access remain separate work.
 

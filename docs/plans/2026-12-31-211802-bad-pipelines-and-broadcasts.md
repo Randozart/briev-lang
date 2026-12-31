@@ -36,3 +36,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 ## Change history
 
 - 2026-12-31T21:18:02+01:00 — Plan created before implementation.
+
+- 2026-12-31T21:20:30+01:00 — Pipeline proposal committed first as e005296e1. Arithmetic and masked scalar lowering implemented. Initial 28 tests and 36 operation/target guard and randomized suites passed. Stage31 final logs cover scripts/gate.sh quick, nextest conformance, Cargo, IR determinism, Clang matrix, browser, examples and site.

@@ -756,3 +756,30 @@ For a limit that changes while the program runs, put `MOV cap, 42`
 before the comparison and replace `42` in the comparison with `cap`.
 The brackets matter. `cap` supplies one number. `[cap]` treats that
 number as an address and reads a different word for each cart.
+
+### Accelerate together and brake selectively
+
+Every cart gains two units of speed. Only carts over 42 after that
+increase lose three. Predict the final speed of the last cart.
+
+```bad
+import std.simd
+data {
+    speed.32[7] = [8, 12, 19, 20, 7, 4, 43]
+    fast.32[7]
+}
+ADD.nx32 [speed.addr], [speed.addr], 2, speed.units
+CMP.GT.nx32 [fast.addr], [speed.addr], 42, speed.units
+MASK.SUB.nx32 [speed.addr], [speed.addr], 3, [fast.addr], speed.units
+LOAD.32 last, speed[6]
+endprogram last
+```
+
+The last cart goes from 43 to 45 to 42. The first goes from 8 to 10
+and stays there. Change the starting speed of the last cart to 40.
+It reaches 42, so the strict comparison leaves the brake off.
+
+Try inserting `MOV brake, 3` before the subtraction and replacing
+`3` in that instruction with `brake`. The same amount applies to every
+enabled lane. For a different amount per cart, use a bracketed array
+address as in the previous exercise.

@@ -100,6 +100,7 @@ fn exercise(cpu: &str) {
     masked_results(cpu);
     comparison_results(cpu);
     threshold_results(cpu);
+    broadcast_results(cpu);
     run(cpu, &vector_pressure(9), b"", b"", 72);
     run(cpu, &vector_pressure(4), b"", b"", 32);
     let alias = r#"import std.simd
@@ -1774,5 +1775,95 @@ fn threshold_contracts() {
         };
         assert_eq!(body.matches(prepare).count(), 1);
         assert!(!body.contains(load));
+    }
+}
+
+const BROADCAST: &str = include_str!("../examples/bad/vector-broadcast.bad");
+
+fn broadcast_results(cpu: &str) {
+    run(cpu, BROADCAST, b"", b"", 42);
+    // Compare array and scalar forms in one program, with an all-active
+    // group, a mixed group, an empty group and a partial tail.
+    let mut src = String::from(
+        "import std.simd\nimport std.io\ndata {\nconst a.32[15] = [0,1,4294967295,2147483648,4,5,6,7,8,9,10,11,12,13,14]\nconst b.32[15] = [3,3,3,3,3,3,3,3,3,3,3,3,3,3,3]\nconst flags.32[15] = [1,2,3,4,0,1,0,1,0,0,0,0,1,0,1]\nout.32[15]\n}\npin k = R0\nMOV k, 0x1234567800000003\nMOV n, a.units\n",
+    );
+    let mut expected = Vec::new();
+    for op in ["ADD", "SUB", "MUL", "AND", "OR", "XOR"] {
+        src += &format!(
+            "{op}.nx32 [out.addr], [a.addr], [b.addr], n\nCALL write(out.addr, out.size)\n{op}.nx32 [out.addr], [a.addr], k, n\nCALL write(out.addr, out.size)\nMASK.{op}.nx32 [out.addr], [a.addr], -5, [flags.addr], n\nCALL write(out.addr, out.size)\n"
+        );
+        let a = [
+            0u32,
+            1,
+            u32::MAX,
+            1 << 31,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+        ];
+        let full = a.map(|x| lane(op, x, 3));
+        expected.extend(
+            full.into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+                .repeat(2),
+        );
+        expected.extend(a.into_iter().enumerate().flat_map(|(i, x)| {
+            if matches!(i, 0..=3 | 5 | 7 | 12 | 14) {
+                lane(op, x, (-5i32) as u32)
+            } else {
+                full[i]
+            }
+            .to_le_bytes()
+        }));
+    }
+    src += "endprogram k";
+    run(cpu, &src, b"", &expected, 3);
+}
+
+#[test]
+fn arithmetic_broadcast_contracts() {
+    for cpu in ["x86_64", "aarch64", "riscv64"] {
+        let report = bad::call_selection::ledger(BROADCAST, cpu, "json").unwrap();
+        assert!(report.contains("broadcast 2 (low 32 bits)"));
+        assert!(report.contains("broadcast 3 (low 32 bits)"));
+        let asm = bad::generate(BROADCAST, cpu).unwrap();
+        assert!(asm.contains("__bad_fn_packed.masked_scalar.sub:"));
+        assert!(asm.contains("__bad_fn_packed.array_scalar.add:"));
+    }
+    let short = BROADCAST
+        .replace("fast.32[7]", "fast.32[6]")
+        .replace("42, speed.units", "42, 6");
+    assert!(
+        bad::generate(&short, "x86_64")
+            .unwrap_err()
+            .contains("0 through 6")
+    );
+    assert!(
+        bad::generate(
+            &short.replace("[fast.addr], speed.units", "[fast.addr], 6"),
+            "x86_64"
+        )
+        .is_ok()
+    );
+    for (from, to) in [
+        (", 2,", ", 4294967296,"),
+        (", 3,", ", -2147483649,"),
+        (", 2,", ", speed.addr,"),
+        (", 3,", ", missing,"),
+        ("3, [fast.addr]", "3, 1"),
+    ] {
+        assert!(
+            bad::generate(&BROADCAST.replace(from, to), "x86_64").is_err(),
+            "{to}"
+        );
     }
 }

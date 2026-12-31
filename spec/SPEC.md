@@ -7042,8 +7042,14 @@ a pointer register or direct object address. The count is a nonnegative
 64-bit integer operand in elements, with a maximum of 2⁶¹−1.
 The form accepts no capability modifiers or named vector operands.
 
-For each index from zero to count−1 in increasing order, read both
-inputs at that index before writing the result there. Exact in-place
+For all six operations, the right input may instead be an unbracketed
+scalar, as in `MUL.nx32 [dst], [left], 8, count`. Brackets select memory.
+A scalar literal or numeric property must fit −2³¹ to 2³²−1. A symbolic
+register supplies its low 32 bits. Capture the scalar once before any
+write. It contributes no array extent. SUB computes left minus scalar.
+
+For each index from zero to count−1 in increasing order, read the
+array inputs at that index before writing the result there. Exact in-place
 updates are valid. With shifted overlap a later read observes any earlier
 write to that element. Fixed-width operations retain their snapshot
 contract. Count zero accesses no array memory. No operation accesses
@@ -7081,15 +7087,16 @@ combined with counted AND, OR or XOR before use. Only the counted
 comparison form is defined, without capability modifiers.
 
 **BAD-009 · masked arrays.** `MASK.OP.nx32 [dst], [left], [right], [mask], count`
-uses the six counted binary operations above. The mask is a fourth
-array of 32-bit words. At each index in increasing order, read the mask
+uses the six counted binary operations above. The same scalar right
+input is allowed, as in `MASK.SUB.nx32 [dst], [left], 3, [mask], count`.
+The mask remains an array of 32-bit words. At each index in increasing order, read the mask
 word first. Zero skips the index without reading either data input or
 accessing the destination through its data operand. Any nonzero value
 enables the ordinary counted operation at that index. A write that
 aliases a later mask word affects the later decision. Count zero reads
 nothing, including the mask.
 
-All four direct objects constrain the count even for disabled lanes.
+All direct array operands, including the mask, constrain the count even for disabled lanes.
 Alignment, nonwrapping ranges and pre-access count checks still apply.
 For pointer operands, the entire mask must be readable. Only enabled
 data lanes require readable inputs and a writable destination. This
