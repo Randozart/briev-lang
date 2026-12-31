@@ -149,7 +149,12 @@ fn memory_copy_tracks_late_aliases_and_field_writes() {
         let target = graph.root();
         let extra_target = graph.root();
         let old_value = graph.root();
-        graph.memory[source].store_field("existing", &graph.points[old_value]);
+        graph.memory.store_field(
+            (&graph.points[source], "existing"),
+            &graph.points[old_value],
+            0,
+            |_| {},
+        );
         let value = graph.root();
         let result = graph.root();
         graph.constraints = vec![
@@ -218,4 +223,38 @@ fn copy_edges_merge_late_facts_in_both_directions_without_consuming_the_source()
     assert!(graph.apply(&Constraint::Copy(b, a), None, 1));
     assert_eq!(graph.constants[a], BTreeSet::from([7, 11, 13]));
     assert!(!graph.apply(&Constraint::Copy(b, a), None, 1));
+}
+
+#[test]
+fn shared_wide_reads_match_elementwise_after_late_field_and_raw_stores() {
+    let mut graph = Graph::default();
+    let roots = graph.node();
+    let payload = graph.node();
+    let first = graph.root();
+    let second = graph.root();
+    let result = graph.node();
+    let copy = graph.root();
+    let late = graph.root();
+    while graph.points.len() < 256 {
+        graph.node();
+    }
+    let high = graph.root();
+    graph.points[roots].insert(first);
+    graph.points[roots].insert(second);
+    graph.points[payload].insert(first);
+    graph.points[payload].insert(high);
+    use Constraint::*;
+    graph.constraints = vec![
+        Store(roots, payload),
+        CopyMemory(roots, copy),
+        Load(copy, result),
+        FieldStore(second, "x".into(), late),
+        Store(first, copy),
+    ];
+    let mut reference = TreeFacts::capture(&graph);
+    reference.solve(&graph.constraints);
+    graph.solve();
+    assert_eq!(TreeFacts::capture(&graph), reference);
+    assert!(graph.points[result].contains(&late));
+    assert!(graph.points[result].contains(&high));
 }

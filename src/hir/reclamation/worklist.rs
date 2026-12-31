@@ -189,6 +189,33 @@ mod tests {
     use crate::ast::BinaryOpKind;
 
     #[test]
+    fn wide_field_reader_wakes_after_one_shared_slot_changes() {
+        let mut graph = Graph::default();
+        let base = graph.node();
+        let payload = graph.node();
+        let first = graph.root();
+        let second = graph.root();
+        let result = graph.node();
+        let late = graph.root();
+        while graph.points.len() < 256 {
+            graph.node();
+        }
+        let high = graph.root();
+        graph.points[base].insert(first);
+        graph.points[base].insert(second);
+        graph.points[payload].insert(first);
+        graph.points[payload].insert(high);
+        use Constraint::*;
+        graph.constraints = vec![
+            FieldStore(base, "x".into(), payload),
+            FieldLoad(base, "x".into(), result),
+            FieldStore(second, "x".into(), late),
+        ];
+        graph.solve();
+        assert!(graph.points[result].iter().eq([first, late, high]));
+    }
+
+    #[test]
     fn late_interior_alias_reaches_prior_readers_and_stores() {
         let mut graph = Graph::default();
         let root = graph.root();
@@ -213,7 +240,7 @@ mod tests {
         assert!(graph.points[read].contains(&payload));
         assert_eq!(graph.points, reference.points);
         assert_eq!(graph.inexact_constants, reference.inexact_constants);
-        assert_eq!(graph.memory, reference.memory);
+        assert_eq!(&*graph.memory, &*reference.memory);
     }
 
     #[test]
@@ -297,7 +324,7 @@ mod tests {
             assert_eq!(graph.points, reference.points);
             assert_eq!(graph.constants, reference.constants);
             assert_eq!(graph.inexact_constants, reference.inexact_constants);
-            for (a, b) in graph.memory.iter().zip(&reference.memory) {
+            for (a, b) in graph.memory.iter().zip(reference.memory.iter()) {
                 assert_eq!(a, b);
             }
         }

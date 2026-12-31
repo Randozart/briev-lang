@@ -6,6 +6,8 @@
 //! construction exhausted CBMC in unrelated HashMap seed initialization.
 //! Keep production and proof consumers on these same operations.
 use super::{Node, NodeSet};
+mod identities;
+pub(crate) use identities::Memory;
 use std::collections::BTreeMap;
 
 pub(crate) trait Facts: Clone {
@@ -83,6 +85,38 @@ pub(crate) fn contents<S: Facts>(points: &S, memory: &[RootMemory<S>], field: Op
     contents_since(points, memory, field, None)
 }
 
+#[derive(Clone, Copy)]
+enum Slot<'a> {
+    Raw,
+    All,
+    Field(&'a str),
+}
+
+// 2026-12-31: keep epoch filtering and slot selection identical for both
+// solvers, the uncached control and the sparse retry. A changed root
+// contributes both raw and matching field facts even if only one grew.
+fn selected<'a, S: Facts>(
+    points: &'a S,
+    memory: &'a [RootMemory<S>],
+    field: Option<&'a str>,
+    after: Option<u64>,
+) -> impl Iterator<Item = (Node, Slot<'a>, &'a S)> {
+    points
+        .iter()
+        .filter(move |&i| after.is_none_or(|epoch| memory[i].modified > epoch))
+        .flat_map(move |i| {
+            let root = &memory[i];
+            let (first, second) = match field {
+                Some(name) => (
+                    (i, Slot::Raw, &root.raw),
+                    root.fields.get(name).map(|v| (i, Slot::Field(name), v)),
+                ),
+                None => ((i, Slot::All, root.contents()), None),
+            };
+            std::iter::once(first).chain(second)
+        })
+}
+
 // Earlier facts already reached the destination. A read may skip an older
 // slot only while both its source and destination alias sets are unchanged.
 pub(crate) fn contents_since<S: Facts>(
@@ -91,18 +125,7 @@ pub(crate) fn contents_since<S: Facts>(
     field: Option<&str>,
     after: Option<u64>,
 ) -> S {
-    // 2026-12-31: both solvers and both union paths select exactly the
-    // same inputs. A sparse retry starts from the original immutable slots.
-    let inputs = || {
-        points
-            .iter()
-            .map(|root| &memory[root])
-            .filter(|slot| after.is_none_or(|epoch| slot.modified > epoch))
-            .flat_map(|slot| match field {
-                Some(name) => std::iter::once(&slot.raw).chain(slot.fields.get(name)),
-                None => std::iter::once(slot.contents()).chain(None),
-            })
-    };
+    let inputs = || selected(points, memory, field, after).map(|(_, _, value)| value);
     if let Some(result) = points.wide_read(memory.len(), inputs()) {
         return result;
     }
@@ -113,12 +136,8 @@ pub(crate) fn contents_since<S: Facts>(
     refs
 }
 
-pub(crate) fn store_at<S: Facts>(
-    points: &S,
-    memory: &mut [RootMemory<S>],
-    refs: &S,
-    epoch: u64,
-) -> bool {
+#[cfg(any(test, all(feature = "kani", feature = "kani_full")))]
+fn store_at<S: Facts>(points: &S, memory: &mut [RootMemory<S>], refs: &S, epoch: u64) -> bool {
     store_and_notify(points, memory, refs, epoch, |_| {})
 }
 

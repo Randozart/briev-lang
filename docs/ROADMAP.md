@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Ownership read reuse](plans/2026-12-31-213357-shared-ownership-identities.md).**
+Both solvers now share exact multi-page identities within a solve.
+Median Codebender check times fell 37% on client and 43% on the
+application over four pairs. Peak RSS increased by 4.4 and 10.1 MiB.
+The small control showed a 0.25 ms median paired increase over 100
+pairs. These results cover compilation checks on one machine.
+
 **[Proof reporting and checked reads](plans/2026-12-31-185910-verification-and-field-reads.md).**
 The report now groups obligations by declaration, records assumption
 replay and follows unresolved dependencies (#343). The verifier accepts
@@ -212,14 +219,11 @@ on either edge. No elapsed-time improvement has been established.
 before broadening field access, mutation or collection operations. Check
 for lost proofs separately from newly admitted declarations.
 
-**Compilation speed.** [Solve-local identities](plans/2026-12-31-211832-ownership-identities.md)
-won all four paired checks on both Codebender roots with 7–11 MiB more
-peak RSS. Production still uses dense union. Next integrate invalidation
-at the shared storage boundary, test mostly unique sets and small inputs,
-and qualify both HIR and AST solvers. Preserve sparse fallback, ordered
-diagnostics and reclamation decisions. [Page sharing](plans/2026-12-31-202237-ownership-page-reuse.md)
-and [repeated comparisons](plans/2026-12-31-205307-ownership-set-reuse.md)
-lost. Keep persistent graph caching deferred.
+**Compilation speed.** Profile the remaining work on the two
+[Codebender roots](plans/2026-12-31-213357-shared-ownership-identities.md).
+Separate slot lookup, equality and invalidation from other solver work.
+Measure small inputs on an idle host before expanding the cache.
+Keep persistent graph caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

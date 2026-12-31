@@ -1245,9 +1245,8 @@ reach a fixed point across recursive edges. Generic bodies use the same concrete
 specialization identity as codegen (`analysis/generic_specialization.rs`).
 
 The graph's points-to, raw-memory and named-field sets use exact sparse words
-(`analysis/reclamation/node_set.rs`, 2026-11-09). Each ordered map entry holds
-64 consecutive node memberships; union ORs words and reports whether any fact
-was added. Sparse high node IDs do not allocate empty intervening words. Iteration
+(`analysis/reclamation/node_set.rs`, 2026-11-09). Each ordered page holds four 64-bit words. Union ORs words and reports
+whether any fact was added. Sparse high node IDs do not allocate empty intervening words. Iteration
 remains ascending and deterministic. The finite fixed-point solver, scalar
 constant lattice and conservative escape classification are unchanged. This
 representation removes per-fact tree insertion from repeated dense unions; it
@@ -1255,6 +1254,28 @@ does not cap facts or stop solving early. Differential tests compare all memory
 facts with the original element-wise transfer rules, and Kani checks word union
 and sparse iteration. Replace only with an exact representation preserving those
 invariants.
+
+The AST sweep and HIR worklist share the same
+[ownership memory](../../src/analysis/reclamation/storage/identities.rs).
+Each root has raw, named and aggregate facts. Loads select the aggregate.
+Field reads select raw facts and the matching named slot. The epoch filter
+applies to the root before selection. Writes invalidate the changed slot
+and its aggregate before notifying readers. Seeding invalidates raw and
+aggregate identities. Cloning copies only facts, and solving starts and
+ends with no retained identities.
+
+On wide reads, a slot containing multiple pages may share an immutable
+representative with another slot after exact equality of the ordered pages
+and population. Cardinality only selects a bucket. Each representative
+contributes once per read because set union is idempotent. Serial rollover
+clears all visit marks. Releasing the last slot removes its representative
+and clears its pages. There are at most eight representatives per bucket
+and at most as many retained pages as graph nodes. The limits bound work
+and memory without limiting facts. On refusal, discard the partial result and
+retry the original union over all selected inputs.
+Sparse fallback replays every selected slot. The page counter includes
+work attempted before a dense retry. See the
+[qualification record](../plans/2026-12-31-213357-shared-ownership-identities.md).
 
 Proof-directed regions originally targeted hosted native Linux x86-64
 executables and now also cover wasm32 web builds. Library, shared-library,

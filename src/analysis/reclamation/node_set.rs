@@ -19,6 +19,14 @@ pub(crate) struct NodeSet {
 }
 
 impl NodeSet {
+    pub(super) fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub(super) fn wide_enough(&self, nodes: usize) -> bool {
+        self.len >= 2 && self.len >= nodes.div_ceil(PAGE_BITS)
+    }
+
     /// 2026-12-31: wide alias reads repeatedly union overlapping pages.
     /// Accumulate once per read and count the final bits once. Keep scratch
     /// bounded by both graph size and fan-in. Return to sparse union if a
@@ -29,7 +37,7 @@ impl NodeSet {
         inputs: impl Iterator<Item = &'a Self>,
     ) -> Option<Self> {
         let count = nodes.div_ceil(PAGE_BITS);
-        if self.len < count || self.len < 2 {
+        if !self.wide_enough(nodes) {
             return None;
         }
         let mut pages = vec![[0; PAGE_WORDS]; count];

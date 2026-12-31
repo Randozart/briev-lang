@@ -43,7 +43,7 @@ pub(super) struct Graph {
     pub(super) points: Vec<NodeSet>,
     pub(super) constants: Vec<BTreeSet<i64>>,
     pub(super) inexact_constants: BTreeSet<Node>,
-    pub(super) memory: Vec<storage::RootMemory<NodeSet>>,
+    pub(super) memory: storage::Memory,
     /// 2026-11-12: backing-storage proxies recorded by collection growth. They
     /// model the storage a container owns: a container escaping must keep them
     /// reachable, but reading an element must not inherit them. Undo by storing
@@ -148,7 +148,7 @@ impl Default for Graph {
             points: Vec::new(),
             constants: Vec::new(),
             inexact_constants: BTreeSet::new(),
-            memory: Vec::new(),
+            memory: Default::default(),
             container_storage: NodeSet::new(),
             interior_bases: NodeSet::new(),
             constraints: Vec::new(),
@@ -276,7 +276,7 @@ impl Graph {
         let node = self.points.len();
         self.points.push(NodeSet::new());
         self.constants.push(BTreeSet::new());
-        self.memory.push(Default::default());
+        self.memory.add_root();
         node
     }
 
@@ -297,7 +297,7 @@ impl Graph {
     /// storage; its self-edge preserves provenance through any number of
     /// field/raw loads before publication. Only boundary roots get it.
     pub(super) fn external_storage(&mut self, root: Node) {
-        storage::seed_external(&mut self.memory, root);
+        self.memory.seed(root);
     }
 
     pub(super) fn seed_incoming_storage(&mut self, owner: &str) {
@@ -422,6 +422,7 @@ impl Graph {
     }
 
     pub(super) fn solve(&mut self) {
+        self.memory.clear_identities();
         self.publication
             .resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
         let constraints = std::mem::take(&mut self.constraints);
@@ -464,6 +465,7 @@ impl Graph {
                 _ => {}
             }
         }
+        self.memory.clear_identities();
         self.constraints = constraints;
     }
 
@@ -472,7 +474,7 @@ impl Graph {
         constraint: &Constraint,
         after: Option<u64>,
         next_epoch: u64,
-        mut notify: impl FnMut(Node),
+        notify: impl FnMut(Node),
     ) -> bool {
         match *constraint {
             Constraint::Bitwise(operator, left, right, result) => {
@@ -491,50 +493,34 @@ impl Graph {
                 target,
             ),
             Constraint::Load(base, result) => {
-                let mut refs =
-                    storage::contents_since(&self.points[base], &self.memory, None, after);
+                let mut refs = self.memory.read(&self.points[base], None, after);
                 // A raw element load sees stored values. The container's
                 // backing storage stays reachable through the container.
                 refs.subtract(&self.container_storage);
                 self.points[result].union_with(&refs) | self.inexact_constants.insert(result)
             }
-            Constraint::Store(base, value) => storage::store_and_notify(
-                &self.points[base],
-                &mut self.memory,
-                &self.points[value],
-                next_epoch,
-                notify,
-            ),
+            Constraint::Store(base, value) => {
+                self.memory
+                    .store(&self.points[base], &self.points[value], next_epoch, notify)
+            }
             Constraint::CopyMemory(source, target) => {
-                let refs = storage::contents_since(&self.points[source], &self.memory, None, after);
-                storage::store_and_notify(
-                    &self.points[target],
-                    &mut self.memory,
-                    &refs,
-                    next_epoch,
-                    notify,
-                )
+                let refs = self.memory.read(&self.points[source], None, after);
+                self.memory
+                    .store(&self.points[target], &refs, next_epoch, notify)
             }
             Constraint::Syscall(..) => false,
             Constraint::BorrowingSyscall { .. } => false,
             Constraint::EscapeContents(_) => false,
             Constraint::FieldLoad(base, ref field, target) => {
-                let refs =
-                    storage::contents_since(&self.points[base], &self.memory, Some(field), after);
+                let refs = self.memory.read(&self.points[base], Some(field), after);
                 self.points[target].union_with(&refs) | self.inexact_constants.insert(target)
             }
-            Constraint::FieldStore(base, ref field, value) => {
-                let mut changed = false;
-                for root in self.points[base].iter() {
-                    let slot = &mut self.memory[root];
-                    if slot.store_field(field, &self.points[value]) {
-                        slot.modified = next_epoch;
-                        notify(root);
-                        changed = true;
-                    }
-                }
-                changed
-            }
+            Constraint::FieldStore(base, ref field, value) => self.memory.store_field(
+                (&self.points[base], field),
+                &self.points[value],
+                next_epoch,
+                notify,
+            ),
         }
     }
 
