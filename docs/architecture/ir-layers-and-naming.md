@@ -80,6 +80,10 @@ gates until the expression families land). The convert-then-substitute seam
 
 ## 4. BIRD naming decision
 
+**1 January 2027 follow-up.** The [BIRD proposal](bird.md) considers
+using the reserved name for a verified low-level dialect after HIR.
+The original decision and adoption criteria follow for historical context.
+
 **BIRD = Briev Intermediate Representation Dialect is reserved for a
 round-trippable serialized HIR.** It is not adopted now.
 
