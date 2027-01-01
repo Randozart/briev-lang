@@ -147,19 +147,39 @@ fn length_atoms_are_declared_in_vc_and_contract_queries() {
         );
     }
 
-    // `CharCount#` is the call-shaped spelling of the same atom, so it must
-    // declare the same symbol and pass the contract-parameter gate.
+    // 2027-01-01 #348: the old shared symbol proved byte count equal
+    // to scalar count even for UTF-8 é. Both require a declared base.
+    let chars = encode_identifier_for_proof("chars#s");
     let char_count = Expr::Call("CharCount#".into(), vec![id("s")], None);
-    let char_goal = Expr::BinaryOp(Op::Ge, Box::new(char_count), Box::new(Expr::Decimal(0)));
+    let char_goal = Expr::BinaryOp(
+        Op::Ge,
+        Box::new(char_count.clone()),
+        Box::new(Expr::Decimal(0)),
+    );
     let char_vc = build_vc_query(&[], &char_goal);
     assert!(
         !char_vc.contains("briev: unsupported"),
         "CharCount# must be encodable: {char_vc}"
     );
     assert!(
-        char_vc.contains(&format!("(declare-const {len_s_sym} ")),
-        "CharCount# must declare the shared length symbol: {char_vc}"
+        char_vc.contains(&format!("(declare-const {chars} ")),
+        "CharCount# must declare the character count: {char_vc}"
     );
+    assert!(!char_vc.contains(&len_s_sym));
+    let mixed = Expr::BinaryOp(Op::Eq, Box::new(char_count), Box::new(len_s));
+    for query in [
+        build_vc_query(&[], &mixed),
+        build_contract_query(&mixed, &[("s".into(), Type::string())]),
+    ] {
+        for symbol in [&chars, &len_s_sym] {
+            assert_eq!(
+                query.matches(&format!("(declare-const {symbol} ")).count(),
+                1,
+                "{query}"
+            );
+        }
+    }
+    assert!(build_contract_query(&char_goal, &[]).contains("briev: unsupported"));
 
     // A length atom whose handle is not a declared parameter is still rejected
     // by the contract-query gate rather than emitted with an undeclared symbol.

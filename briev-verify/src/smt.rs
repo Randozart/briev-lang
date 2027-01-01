@@ -13,6 +13,7 @@ mod symbols;
 
 use crate::ast::{Expr, Type};
 use crate::solver_response::parse_solver_output;
+use crate::symbolic::Measure;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -503,21 +504,21 @@ fn collect_free_idents(expr: &Expr, out: &mut std::collections::BTreeSet<String>
 /// Collect the synthetic SMT symbols that `encoding` emits for handle lengths.
 ///
 /// `collect_free_idents` walks user identifiers only. Length reflection is
-/// encoded as `len#<shape>` instead of by declaring the handle itself, so the
+/// encoded as `len#<shape>` or `chars#<shape>` instead of by declaring the handle itself, so the
 /// query header must add those symbols separately or Z3 rejects the script with
 /// an undeclared constant. The recursion covers expression containers that can
 /// carry a length atom even when the surrounding node is not itself encodable.
 fn collect_length_symbols(expr: &Expr, out: &mut std::collections::BTreeSet<String>) {
     match expr {
         Expr::Reflect(base, target, _) if target == "Length" => {
-            if let Some(name) = encoding::length_symbol_name(base) {
+            if let Some(name) = encoding::length_symbol_name(base, Measure::Bytes) {
                 out.insert(name);
             }
             collect_length_symbols(base, out);
         }
         Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
             if let Some(inner) = args.first() {
-                if let Some(symbol) = encoding::length_symbol_name(inner) {
+                if let Some(symbol) = encoding::length_symbol_name(inner, Measure::Characters) {
                     out.insert(symbol);
                 }
             }
@@ -566,7 +567,7 @@ fn length_symbol_is_for_declared(
     symbol: &str,
     declared: &std::collections::BTreeSet<String>,
 ) -> bool {
-    let Some(key) = symbol.strip_prefix("len#") else {
+    let Some(key) = Measure::base(symbol) else {
         return false;
     };
     let root = key.split(['.', '[']).next().unwrap_or(key);

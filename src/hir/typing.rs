@@ -393,6 +393,9 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env<'_>, returns: &Returns, facts
         HirStmtKind::Match { expr, arms } => {
             annotate_expr(expr, env, returns, facts);
             for arm in arms {
+                arm.patterns
+                    .iter_mut()
+                    .for_each(|pattern| annotate_pattern(pattern, env, returns, facts));
                 let mut arm_env = arm_env(env, &arm.patterns, expr.ty.as_ref(), facts);
                 annotate_stmts(&mut arm.body, &mut arm_env, returns, facts);
             }
@@ -409,6 +412,26 @@ pub(super) fn foreach_env<'g>(env: &'g Env<'_>, item: &str, list: &HirExpr) -> E
     let ty = matches!(list.kind, HirExprKind::Range { .. }).then(Type::int);
     scoped.bind(item, ty.as_ref());
     scoped
+}
+
+fn annotate_pattern(pattern: &mut HirPattern, env: &Env<'_>, returns: &Returns, facts: &TypeFacts) {
+    use HirPatternKind::*;
+    // Range endpoints are evaluated before any arm bindings exist.
+    match &mut pattern.kind {
+        Literal(v) => {
+            annotate_expr(v, env, returns, facts);
+        }
+        Range(a, b) | RangeInclusive(a, b) => {
+            annotate_expr(a, env, returns, facts);
+            annotate_expr(b, env, returns, facts);
+        }
+        Tuple(children) | Multi(children) | EnumVariant(_, children) => {
+            for child in children {
+                annotate_pattern(child, env, returns, facts);
+            }
+        }
+        Binding(_) | TypedBinding(_, _) | Wildcard => {}
+    }
 }
 
 fn annotate_expr(expr: &mut HirExpr, env: &Env<'_>, returns: &Returns, facts: &TypeFacts) {
@@ -538,6 +561,7 @@ fn annotate_match(
 ) {
     annotate_expr(scrutinee, env, returns, facts);
     for arm in arms {
+        annotate_pattern(&mut arm.pattern, env, returns, facts);
         let arm_env = arm_env(
             env,
             std::slice::from_ref(&arm.pattern),

@@ -4,6 +4,7 @@
 //! 2026-12-31 (#346) Project one immutable read into an independent scalar
 //! proof. Never publish a scalarized signature to ordinary callers. Retire
 //! this bridge when the verifier accepts typed HIR projection terms.
+mod measures;
 mod scopes;
 
 use super::{BodyTypeModel, WordPredicate};
@@ -24,6 +25,8 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct Projections<'a> {
     declarations: Vec<Option<&'a HirCallable>>,
     targets: BodyTargets,
+    model: &'a BodyTypeModel<'a>,
+    helpers: HashMap<DefId, &'a HirCallable>,
     fields: HashMap<&'a str, (ItemId, &'a str, &'a Type)>,
     collections: HashSet<&'a str>,
     getters: HashMap<DefId, (ItemId, Vec<WordPredicate>)>,
@@ -34,11 +37,13 @@ impl<'a> Projections<'a> {
         items: &'a [TopLevel],
         program: &'a HirProgram,
         origins: &[std::ops::Range<usize>],
-        model: &BodyTypeModel<'_>,
+        model: &'a BodyTypeModel<'a>,
     ) -> Self {
         let shapes = HirShapes::from_program(program);
         let mut result = Self {
             targets: BodyTargets::new(program),
+            model,
+            helpers: HashMap::new(),
             declarations: origins
                 .iter()
                 .map(|range| match program.callables.get(range.clone()) {
@@ -80,6 +85,12 @@ impl<'a> Projections<'a> {
                 result.fields.insert(&def.name, (def.item, name, ty));
             }
         }
+        result.helpers = result
+            .declarations
+            .iter()
+            .flatten()
+            .map(|&c| (c.id, c))
+            .collect();
         result.index_getters(items);
         result
     }
@@ -92,6 +103,9 @@ impl<'a> Projections<'a> {
             let Some(c) = self.declarations[index] else {
                 continue;
             };
+            if c.params.len() != 1 {
+                continue;
+            }
             let Some((owner, _, scalar)) = self.field(c) else {
                 continue;
             };
@@ -113,7 +127,7 @@ impl<'a> Projections<'a> {
     }
 
     fn field(&self, c: &HirCallable) -> Option<(ItemId, &'a str, &'a Type)> {
-        let [param] = c.params.as_slice() else {
+        let [param, ..] = c.params.as_slice() else {
             return None;
         };
         let Type::Custom(key) = &param.ty else {
@@ -122,7 +136,11 @@ impl<'a> Projections<'a> {
         if c.variadic || !c.type_params.is_empty() {
             return None;
         }
-        self.fields.get(key.as_str()).copied()
+        let entry = self.fields.get(key.as_str()).copied()?;
+        c.params[1..]
+            .iter()
+            .all(|p| p.ty == *entry.2)
+            .then_some(entry)
     }
 
     fn direct_field(&self, c: &HirCallable, value: &HirExpr) -> bool {
@@ -203,7 +221,7 @@ impl<'a> Projections<'a> {
         if !d.type_params.is_empty() || d.variadic_param.is_some() || !d.contract.explicit {
             return None;
         }
-        if let Some(count) = self.literal_count(c) {
+        if let Some(count) = self.literal_measure(c) {
             let mut projected = d.clone();
             projected.body = vec![Statement::Term(Some(Expr::Decimal(count)))];
             return Some(TopLevel::Definition(projected));
@@ -217,7 +235,7 @@ impl<'a> Projections<'a> {
         let mut projected = d.clone();
         let atom = format!("projection#{param}");
         self.rewrite_contract(c, &mut projected.contract, &atom)?;
-        projected.parameters = vec![(atom.clone(), scalar.clone())];
+        projected.parameters[0] = (atom.clone(), scalar.clone());
         projected.body = vec![Statement::Term(Some(Expr::Identifier(atom)))];
         Some(TopLevel::Definition(projected))
     }
@@ -258,61 +276,6 @@ impl<'a> Projections<'a> {
             _ => None,
         }
     }
-
-    fn literal_count(&self, c: &HirCallable) -> Option<i64> {
-        let [binding, ret] = c.body.statements.as_slice() else {
-            return None;
-        };
-        let S::Let {
-            name,
-            names,
-            ty: Some(ty @ Type::Applied(base, args)),
-            expr: Some(expr),
-            modifiers,
-        } = &binding.kind
-        else {
-            return None;
-        };
-        let E::List(elements) = &expr.kind else {
-            return None;
-        };
-        if !self.collections.contains(base.as_str())
-            || !modifiers.is_empty()
-            || names.len() > 1
-            || args.len() != 1
-            || c.params.iter().any(|p| &p.name == name)
-            || !elements
-                .iter()
-                .all(|e| matches!(e.kind, E::Literal(HirLiteral::Int(_))))
-        {
-            return None;
-        }
-        returns_count(c, binding, ret, ty).then_some(())?;
-        i64::try_from(elements.len()).ok()
-    }
-}
-
-fn returns_count(c: &HirCallable, binding: &HirStmt, ret: &HirStmt, ty: &Type) -> bool {
-    let (S::Term(Some(value)) | S::Tail(value)) = &ret.kind else {
-        return false;
-    };
-    let E::MethodCall {
-        receiver,
-        name: op,
-        args,
-        ..
-    } = &value.kind
-    else {
-        return false;
-    };
-    let key = HirValueKey::Let {
-        statement: binding.id,
-        binding: 0,
-    };
-    op == "Count#"
-        && args.is_empty()
-        && receiver.ty.as_ref() == Some(ty)
-        && body_bindings(c).uses.get(&receiver.id) == Some(&key)
 }
 
 fn returned(c: &HirCallable) -> Option<&HirExpr> {

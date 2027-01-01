@@ -7,12 +7,20 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Checked measures and call effects](plans/2027-01-01-173610-checked-call-effects-and-proof-frontier.md).**
+Scalar field range proofs now accept stable same-type parameter bounds.
+String byte length and character count have distinct proof symbols.
+A checked chain of discarded read-only helpers can preserve a literal
+collection count. Reports identify reverse proof dependencies and cycles.
+These are partial steps for #347–#352. Recursive induction, general
+alias-aware invalidation and nested variant projections remain open.
+
 **[Dynamic range execution](plans/2027-01-01-143218-dynamic-range-execution.md).**
 Scalar [range patterns](../spec/SPEC.md#1131-dynamic-range-patterns)
 accept expressions on both sides. Interpreter and native tests cover
 evaluation order, exits, guards, alternatives and integer contract coverage.
 [Scalar field proofs](plans/2027-01-01-120814-range-proofs-and-read-costs.md)
-remain limited to literal endpoints.
+initially covered literal endpoints.
 
 **[Integer patterns and ordered page experiment](plans/2027-01-01-110305-literal-patterns-and-page-cursors.md).**
 The private scalar verifier checks literal equality and optional guards
@@ -379,14 +387,16 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Extend scalar field proofs to stable dynamic endpoints
-using checked binding identities. Never replay a bound to prove it.
+**Verification.** Extend checked preservation to loop bodies and disjoint
+writes. Require a decreasing measure before accepting recursive proofs.
+Never replay a bound to prove it.
 Prove additional unguarded coverage across alternatives and guards only
 when effects cannot invalidate the facts. Support nested ranges after
 tuple and variant tests can dispatch on the extracted payloads.
 
-**Compilation speed.** Separate raw and named field contributions
-within wide reads. Lookup, admission and duplicate suppression together
+**Compilation speed.** Measure raw and named contributions on application reads.
+In a controlled 256-root probe the named read held 512 references
+against 256 for the aggregate, both with one representative and two pages. Lookup, admission and duplicate suppression together
 cost more than selection or union in all six instrumented runs. Measure
 each before changing the identity cache. Keep persistent graph caching
 deferred.

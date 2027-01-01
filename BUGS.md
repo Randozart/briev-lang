@@ -1,3 +1,12 @@
+## 2027-01-01 — Character count inherited the byte-length proof
+
+At 223484619 the verifier independently proved `term == s::Length`
+for a function returning `CharCount#(s)`. UTF-8 `é` disproves the claim.
+The symbolic and SMT paths now distinguish both observations. The general
+claim stays unproven and the literal byte-count error is a violation.
+[Regression fixture](tests/fixtures/verification_measures.bv) and
+[verification plan](docs/plans/2027-01-01-173610-checked-call-effects-and-proof-frontier.md).
+
 ## 2027-01-01 — Dynamic range endpoints disagreed across execution paths
 
 For `match x { 1..high => 7, _ => 0 }` with `x = 2` and `high = 3`,

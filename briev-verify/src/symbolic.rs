@@ -327,16 +327,14 @@ pub fn eval_symbolic(expr: &Expr, state: &SymbolicState) -> SymbolicValue {
             SymbolicValue::Binary("++".to_string(), Box::new(left_sym), Box::new(right_sym))
         }
 
-        // A handle's stored length (`s^^Length`, `CharCount#(s)`) is an integer
-        // atom, distinct per handle and always non-negative. Modelled as
-        // `atom & i64::MAX` so the existing mask range supplies `>= 0` — the same
-        // machinery that bounds `x & MASK`, reused rather than duplicated.
         // 2026-11-21 (wave-9, one caret): every reflection site carries the
         // CompileTime tag now (the unified `^^` spelling), so the guard is by
         // property NAME, not by tag.
-        Expr::Reflect(base, target, _) if target == "Length" => length_atom(base, state),
+        Expr::Reflect(base, target, _) if target == "Length" => {
+            length_atom(base, state, Measure::Bytes)
+        }
         Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
-            length_atom(&args[0], state)
+            length_atom(&args[0], state, Measure::Characters)
         }
 
         // A whole-word load of `w` bytes is `zext i{8w}` at the backend (see
@@ -469,7 +467,36 @@ fn relational_atom(
     SymbolicValue::Binary(kind.to_string(), Box::new(l), Box::new(r))
 }
 
-/// The stored-length atom of a handle, as a non-negative integer.
+// 2027-01-01 #348: a symbolic handle has separate byte and character
+// observations. Keep both proof paths on these namespaces until the
+// solver carries typed sequence terms.
+#[derive(Clone, Copy)]
+pub(crate) enum Measure {
+    Bytes,
+    Characters,
+}
+
+impl Measure {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Bytes => "len#",
+            Self::Characters => "chars#",
+        }
+    }
+    pub(crate) fn symbol(self, base: &str) -> String {
+        format!("{}{base}", self.prefix())
+    }
+    pub(crate) fn base(symbol: &str) -> Option<&str> {
+        [Self::Bytes, Self::Characters]
+            .into_iter()
+            .find_map(|m| symbol.strip_prefix(m.prefix()))
+    }
+}
+
+/// 2027-01-01 #348: each measure (stored bytes or characters) is an integer
+/// atom, distinct per handle and always non-negative. Modelled as
+/// `atom & i64::MAX` so the existing mask range supplies `>= 0` — the same
+/// machinery that bounds `x & MASK`, reused rather than duplicated.
 ///
 /// Keyed on the base's **symbolic value**, not its text: `s^^Length` in two
 /// places denotes one quantity, while `a^^Length` and `b^^Length` stay distinct —
@@ -480,14 +507,16 @@ fn relational_atom(
 ///
 /// An unknown base has no length to speak of, so the caller gets `Unknown` rather
 /// than an atom that would compare equal to itself for the wrong reason.
-fn length_atom(base: &Expr, state: &SymbolicState) -> SymbolicValue {
+fn length_atom(base: &Expr, state: &SymbolicState, measure: Measure) -> SymbolicValue {
     let value = eval_symbolic(base, state);
     if value == SymbolicValue::Unknown {
         return SymbolicValue::Unknown;
     }
     SymbolicValue::Binary(
         "&".to_string(),
-        Box::new(SymbolicValue::Identifier(format!("len#{value:?}"))),
+        Box::new(SymbolicValue::Identifier(
+            measure.symbol(&format!("{value:?}")),
+        )),
         Box::new(SymbolicValue::Literal(i64::MAX, "int".to_string())),
     )
 }

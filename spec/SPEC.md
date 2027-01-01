@@ -3416,11 +3416,13 @@ a **conversion** is never modelled. The pair decides, not the direction (§15.6)
 | `String ↔ Data`, `Data ↔ Int` | representation | identity on the word |
 | `String → Int`, `Int → String` | conversion (parses / formats) | never |
 
-**Length atoms.** `s::Length` and `CharCount#(s)` evaluate to one integer atom per
-handle, known non-negative. The atom is keyed on the base's *symbolic value*, not
+**Length atoms.** For a String, `s::Length` counts stored bytes and
+`CharCount#(s)` counts Unicode scalar values. For example, `"é"` encoded
+as UTF-8 has two bytes and one scalar value. The body verifier assigns
+a distinct non-negative integer atom to each measure of each handle. The atom is keyed on the base's *symbolic value*, not
 its text, so `s::Length` in two places is one quantity, `a::Length` and
 `b::Length` stay distinct, and a rebinding yields a new atom instead of carrying
-the old length across. Only **lower bounds at or below zero** are decidable from
+the old length across. For an otherwise unknown measure, only **lower bounds at or below zero** are decidable from
 it: `term::Length >= 0` proves; `== 1`, an upper bound, or a comparison against
 another handle's length is content/length-algebra reasoning and stays out.
 
@@ -3885,8 +3887,9 @@ alternatives. A range inside a tuple or enum payload currently requires
 a separate match on the extracted value. The checker can prove coverage
 for a leading sequence of unguarded integer ranges over literals and
 stable `defn` parameters. Other cases may require an explicit fallback.
-The separate verifier for scalar field postconditions still requires
-literal endpoints.
+The separate verifier for scalar field postconditions accepts literals
+and stable same-type scalar parameters with checked binding identities.
+Calls and computed endpoints remain outside this projection.
 
 #### `term` in callables and reactor bodies
 

@@ -102,11 +102,12 @@ impl Evidence {
             modules,
             targets,
         };
+        let reverse = graph.reverse_edges();
         Value::Array(
             self.0
                 .iter()
                 .enumerate()
-                .map(|(i, p)| graph.entry(i, p))
+                .map(|(i, p)| graph.entry(i, p, &reverse[i]))
                 .collect(),
         )
     }
@@ -173,10 +174,34 @@ impl Graph<'_> {
         unknown
     }
 
-    fn entry(&self, i: usize, p: &Proof) -> Value {
+    // 2027-01-01 #352: an unused assumption is not a dependency.
+    // Unknown replay remains explicitly qualified. Retire this index
+    // when the proof producer publishes direct dependency identities.
+    fn reverse_edges(&self) -> Vec<Vec<Value>> {
+        let mut edges = vec![Vec::new(); self.proofs.len()];
+        for caller in self.proofs {
+            self.index_facts(caller, &mut edges);
+        }
+        edges
+    }
+
+    fn index_facts(&self, caller: &Proof, edges: &mut [Vec<Value>]) {
+        for (index, (callee, _, status)) in caller.facts.iter().enumerate() {
+            let Some(Some(target)) = self.targets.get(callee) else {
+                continue;
+            };
+            if *status == "unused" {
+                continue;
+            }
+            edges[*target].push(json!({"from":self.id(caller),"fact_index":index,"replay":status}));
+        }
+    }
+
+    fn entry(&self, i: usize, p: &Proof, reverse: &[Value]) -> Value {
         let id = self.id(p);
         let mut unresolved = BTreeSet::new();
         let mut unknown = false;
+        let mut cycles = BTreeSet::new();
         let mut active = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut stack = vec![(i, false)];
@@ -187,7 +212,10 @@ impl Graph<'_> {
             }
             let node = &self.proofs[at];
             if active.contains(&at) || !node.complete {
-                unknown |= active.contains(&at);
+                if active.contains(&at) {
+                    cycles.insert(self.id(node));
+                    unknown = true;
+                }
                 unresolved.insert(self.id(node));
                 continue;
             }
@@ -219,7 +247,16 @@ impl Graph<'_> {
         let obligations: Vec<_> = p.obligations.iter().enumerate().map(|(j,(name,status))| {
             json!({"id":format!("{id}/{j}/{name}"),"name":name,"verdict":status})
         }).collect();
-        json!({"id":id,"name":p.name,"module":self.modules.get(&p.name),"complete":p.complete,
+        let diagnostics: Vec<_> = cycles
+            .into_iter()
+            .map(|target| {
+                json!({
+                    "code":"proof.dependency_cycle","declaration_id":id,"target":target,
+                    "status":"unknown"
+                })
+            })
+            .collect();
+        json!({"reverse_edges":reverse,"diagnostics":diagnostics,"id":id,"name":p.name,"module":self.modules.get(&p.name),"complete":p.complete,
             "obligations":obligations,"facts":facts,"proof":class,"unresolved":unresolved})
     }
 }

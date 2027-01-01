@@ -24,6 +24,7 @@
 use crate::ast::{
     Annotation, BinaryOpKind, Contract, Expr, OutputType, Statement, TopLevel, Type, UnaryOpKind,
 };
+use crate::symbolic::Measure;
 use crate::symbolic::{SymbolicState, SymbolicValue, eval_symbolic, simplify_binary};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -2273,10 +2274,10 @@ fn encodable(expr: &Expr) -> bool {
         // reject a formula the solver is able to decide. The encoder returns
         // `None` for an unrenderable base, so this remains fail-closed.
         Expr::Reflect(base, target, _) if target == "Length" => {
-            crate::smt::encoding::length_symbol_name(base).is_some()
+            crate::smt::encoding::length_symbol_name(base, Measure::Bytes).is_some()
         }
         Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
-            crate::smt::encoding::length_symbol_name(&args[0]).is_some()
+            crate::smt::encoding::length_symbol_name(&args[0], Measure::Characters).is_some()
         }
         _ => false,
     }

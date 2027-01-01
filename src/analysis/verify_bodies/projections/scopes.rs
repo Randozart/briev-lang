@@ -80,6 +80,9 @@ impl ContractRead<'_, '_> {
     }
 
     pub(super) fn resolve_alias(&self, name: &mut String, checked: &HirExpr) -> Option<()> {
+        if self.callable.params.iter().skip(1).any(|p| p.name == *name) {
+            return self.parameter(name, checked).then_some(());
+        }
         if let Some((_, key)) = self.aliases.iter().find(|(n, _)| n == name) {
             (self.bindings.uses.get(&checked.id) == Some(key)).then_some(())?;
             *name = self.atom.into();
@@ -89,7 +92,7 @@ impl ContractRead<'_, '_> {
 
     fn bind(&mut self, name: &str, key: HirValueKey) -> Option<()> {
         if name == self.atom
-            || name == self.callable.params[0].name
+            || self.callable.params.iter().any(|p| p.name == name)
             || name == "term"
             || self.aliases.iter().any(|(n, _)| n == name)
         {
@@ -184,20 +187,34 @@ impl ContractRead<'_, '_> {
     }
 
     fn comparison(&self, op: Op, source: &Expr, literal: &HirExpr) -> Option<Expr> {
-        let Expr::Decimal(value) = source else {
-            return None;
-        };
         let (_, _, scalar) = self.projections.field(self.callable)?;
-        if literal.ty.as_ref() != Some(scalar)
-            || !matches!(&literal.kind, E::Literal(super::HirLiteral::Int(n)) if n == value)
-        {
-            return None;
+        (literal.ty.as_ref() == Some(scalar)).then_some(())?;
+        match (source, &literal.kind) {
+            (Expr::Decimal(v), E::Literal(super::HirLiteral::Int(n))) if n == v => {}
+            (Expr::Identifier(n), E::Identifier(m)) if n == m && self.parameter(n, literal) => {}
+            _ => return None,
         }
         Some(Expr::BinaryOp(
             op,
             Box::new(Expr::Identifier(self.atom.into())),
-            Box::new(Expr::Decimal(*value)),
+            Box::new(source.clone()),
         ))
+    }
+
+    // 2027-01-01: an additional scalar argument is immutable throughout
+    // this single-return projection. Never substitute by spelling alone.
+    fn parameter(&self, name: &str, expr: &HirExpr) -> bool {
+        self.callable
+            .params
+            .iter()
+            .enumerate()
+            .skip(1)
+            .any(|(i, p)| {
+                p.name == name
+                    && expr.ty.as_ref() == Some(&p.ty)
+                    && self.bindings.uses.get(&expr.id)
+                        == Some(&super::body_parameter(self.callable, i))
+            })
     }
 
     fn arm(&mut self, arm: &mut MatchArm, branch: &HirMatchArm) -> Option<()> {
@@ -238,8 +255,17 @@ impl ContractRead<'_, '_> {
             return false;
         }
         *remaining -= 1;
-        let scalar =
-            |v: &Expr| matches!(v, Expr::Decimal(_)) || ident(v, self.atom) || ident(v, "term");
+        let scalar = |v: &Expr| {
+            matches!(v, Expr::Decimal(_))
+                || ident(v, self.atom)
+                || ident(v, "term")
+                || self
+                    .callable
+                    .params
+                    .iter()
+                    .skip(1)
+                    .any(|p| ident(v, &p.name))
+        };
         match expr {
             Expr::Bool(_) => true,
             Expr::UnaryOp(UnaryOpKind::Not, inner) => self.boolean(inner, depth - 1, remaining),

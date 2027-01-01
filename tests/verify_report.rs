@@ -693,3 +693,60 @@ fn field_ranges_preserve_endpoints_guards_and_empty_intervals() {
         }
     }
 }
+
+#[test]
+fn checked_measures_and_bound_parameters_respect_effects_and_units() {
+    let (code, json) = run(include_str!("fixtures/verification_measures.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in ["size", "names", "bytes", "chars", "keep"] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    for name in ["false_bytes", "false_count"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "violated",
+            "{name}"
+        );
+    }
+    for name in ["discarded", "cyclic", "unmet", "consumed"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
+    }
+    for name in ["same", "bad_bound"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "unproven",
+            "{name}"
+        );
+    }
+    if briev_verify::smt::is_z3_available() {
+        assert_eq!(entry("dyn")["proof"], "independent");
+    }
+}
+
+#[test]
+fn dependency_evidence_excludes_unused_facts_and_identifies_cycles() {
+    let (_, json) = run(include_str!("fixtures/verification_evidence.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let entry = |name: &str| declaration(&report, name);
+    let edges = entry("source")["reverse_edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["from"], entry("relay")["id"]);
+    assert_eq!(edges[0]["fact_index"], 0);
+    assert_eq!(edges[0]["replay"], "retained");
+    assert_eq!(entry("sink")["diagnostics"], serde_json::json!([]));
+    for name in ["even_left", "even_right"] {
+        let p = entry(name);
+        assert_eq!(p["proof"], "unknown");
+        let d = &p["diagnostics"][0];
+        assert_eq!(d["code"], "proof.dependency_cycle");
+        assert_eq!(d["target"], p["id"]);
+        assert_eq!(d["declaration_id"], p["id"]);
+        assert_eq!(d["status"], "unknown");
+    }
+}

@@ -409,6 +409,9 @@ fn verify_one_stmt_types(
         HirStmtKind::Match { expr, arms } => {
             verify_expr_types(expr, env, universe, graph, facts)?;
             for arm in arms {
+                arm.patterns.iter().try_for_each(|pattern| {
+                    verify_pattern_types(pattern, env, universe, graph, facts)
+                })?;
                 let mut scoped =
                     super::typing::arm_env(env, &arm.patterns, expr.ty.as_ref(), facts);
                 verify_stmt_types(&arm.body, &mut scoped, universe, graph, facts)?;
@@ -440,6 +443,33 @@ fn verify_one_stmt_types(
         | HirStmtKind::Wait(e) => verify_expr_types(e, env, universe, graph, facts),
         _ => Ok(()),
     }
+}
+
+fn verify_pattern_types(
+    pattern: &HirPattern,
+    env: &super::typing::Env<'_>,
+    universe: &crate::type_universe::TypeUniverse,
+    graph: &crate::casting::graph::CastingGraph,
+    facts: &super::typing::TypeFacts,
+) -> Result<(), String> {
+    use HirPatternKind::*;
+    // Range endpoints are evaluated before any arm bindings exist.
+    match &pattern.kind {
+        Literal(v) => {
+            verify_expr_types(v, env, universe, graph, facts)?;
+        }
+        Range(a, b) | RangeInclusive(a, b) => {
+            verify_expr_types(a, env, universe, graph, facts)?;
+            verify_expr_types(b, env, universe, graph, facts)?;
+        }
+        Tuple(children) | Multi(children) | EnumVariant(_, children) => {
+            for child in children {
+                verify_pattern_types(child, env, universe, graph, facts)?;
+            }
+        }
+        Binding(_) | TypedBinding(_, _) | Wildcard => {}
+    }
+    Ok(())
 }
 
 fn verify_expr_types(
@@ -556,13 +586,7 @@ fn verify_expr_types_in(
     Ok(())
 }
 
-fn verify_container_types(
-    expr: &HirExpr,
-    env: &super::typing::Env<'_>,
-    universe: &crate::type_universe::TypeUniverse,
-    graph: &crate::casting::graph::CastingGraph,
-    facts: &super::typing::TypeFacts,
-) -> Result<(), String> {
+fn verify_branch_result(expr: &HirExpr) -> Result<(), String> {
     if matches!(
         expr.kind,
         HirExprKind::If { .. } | HirExprKind::Match { .. }
@@ -574,6 +598,17 @@ fn verify_container_types(
             expr.ty
         ));
     }
+    Ok(())
+}
+
+fn verify_container_types(
+    expr: &HirExpr,
+    env: &super::typing::Env<'_>,
+    universe: &crate::type_universe::TypeUniverse,
+    graph: &crate::casting::graph::CastingGraph,
+    facts: &super::typing::TypeFacts,
+) -> Result<(), String> {
+    verify_branch_result(expr)?;
     match &expr.kind {
         HirExprKind::Index(a, b) => {
             verify_expr_types(a, env, universe, graph, facts)?;
@@ -637,6 +672,7 @@ fn verify_container_types(
         HirExprKind::Match { scrutinee, arms } => {
             verify_expr_types(scrutinee, env, universe, graph, facts)?;
             for arm in arms {
+                verify_pattern_types(&arm.pattern, env, universe, graph, facts)?;
                 let scoped = super::typing::arm_env(
                     env,
                     std::slice::from_ref(&arm.pattern),

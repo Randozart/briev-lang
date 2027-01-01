@@ -285,10 +285,9 @@ still holds on retries, and runs the existing `_init`/`_preserve` obligations.
 This mirrors the `foreach` Houdini filter and does not claim termination without
 a variant.
 
-`::Length` and `CharCount#` expressions already have a word encoding in the SMT
-backend; the VC gate now admits them and declares the encoder's synthetic
-`len#<shape>` symbols in the query header, so an invariant over `i` and
-`s::Length` can actually reach Z3. A length atom whose handle is not a declared
+The symbolic evaluator and SMT encoder use separate namespaces for
+stored length (`len#`) and character count (`chars#`). The query header
+declares the corresponding symbols independently, even on one handle. A length atom whose handle is not a declared
 contract parameter/`#Self` still fails closed in contract queries.
 
 For an unannotated convergent `txn` where no invariant can be inferred (or
@@ -400,6 +399,12 @@ identical facts from each being dismissed in reliance on the other.
 - `unknown` covers incomplete original proofs, skipped replays and mismatched
   fact sequences. No inference of mathematical necessity follows from a failed replay.
 
+Each declaration lists incoming `reverse_edges` by caller ID, zero-based
+fact index and replay status. Exclude unused facts and ambiguous targets.
+The additive `diagnostics` array identifies reachable dependency cycles
+with `proof.dependency_cycle`, the reporting declaration ID and the target
+of the back edge. A cycle supplies no evidence of induction or termination.
+
 Following retained edges produces `unresolved` IDs. A complete proof is
 `independent` if this traversal discharges all dependencies, `conditional`
 if it reaches incomplete bodies, and `unknown` on cycles, ambiguous targets
@@ -413,7 +418,18 @@ to change verification outcomes.
 | Boolean helper | Parameter-only summary retaining literals, comparisons, negation, conjunction and disjunction in snapshots. Arguments are substituted before path checking. | Unresolved helpers, unsupported operands even on lazy paths, unmodelled effects and recursion do not supply summaries. |
 | Range endpoint | Direct stored length of a unique opaque handle parameter in the checked signature. The existing range machinery freezes bounds for entry, iteration, exit and early returns. | Rebinding, shadowing, possible alias writes, methods, calls and complex bases veto the new proof. Compound bounds retain wrapping arithmetic. |
 | Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter with a discharged entry and no watchdog. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
-| Collection count | An unmodified local growable compiler-managed collection initialized from an empty or decimal literal list, immediately returned through `Count#()`. | Fixed storage, user operators, intervening statements, rebinding, escaping references and mutations invalidate this model. No persistent count cache. |
+| Collection count | A growable compiler-managed local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, rebinding, escaping references and mutations invalidate this model. |
+| String measures | An explicitly typed standard handle initialized with valid UTF-8 literal bytes. Count bytes for `::Length` and Unicode scalars for `CharCount#`. | No decoding assumption for arbitrary bytes, slices or concatenations. |
+
+Both literal projections allow intervening discarded calls on that exact
+binding. Resolve a unique definition at every step. Require one ordinary
+parameter, trivial contracts, no watchdog and an acyclic chain of direct
+forwarders ending in an inert literal or the same checked class of measure
+on that parameter. Check local effects separately from each forwarded edge.
+A checked terminal measure supplies its own read witness because general
+method dispatch has unknown effects. This proves no call result, allocation
+success or equality of sequence contents. Other intervening code prevents
+this projection. [Controls](../../tests/fixtures/verification_measures.bv).
 
 For a single direct return, the unchanged argument carries the caller's
 entry facts to the call. A literal true getter entry needs no facts.
@@ -447,21 +463,21 @@ an unguarded wildcard. An integer literal pattern requires the same decimal valu
 literal must have the field's checked type. The effective condition
 is equality with that field, conjoined with the guard when present.
 A failed guard leaves later occurrences of the same literal eligible.
-A range needs two such literal witnesses and matching source and HIR
+A range needs two checked endpoint witnesses and matching source and HIR
 range kinds. For a field value `v`, use `v >= lo && v < hi` for `lo..hi`
 and `v >= lo && v <= hi` for `lo..=hi`. Compare the upper bound directly
 even at the largest signed word. Equal half-open bounds and descending
 bounds never select an arm. The guard further restricts membership.
-Alternatives and [dynamic endpoints](../../spec/SPEC.md#1131-dynamic-range-patterns)
-remain outside this projection. Before admitting dynamic expressions,
-preserve which evaluation produced each endpoint value and prove
-that later reads still denote it.
+[Dynamic endpoints](../../spec/SPEC.md#1131-dynamic-range-patterns) may
+also read additional parameters of the same scalar type in a single-return
+getter. Require matching declaration identities at every occurrence.
+Alternatives and computed bounds remain outside this projection.
 See the [range controls](../../tests/verify_report.rs) and
 [interpreter and native checks](../../tests/interpreter_corpus_parity.rs).
 
 Each projected guard and arm result can combine Boolean literals and
 scalar comparisons with `!`, `&&` and `||`. Comparisons take the checked
-field, integer literals or the return value as operands. Inspect both
+field, checked scalar parameters, integer literals or the return value as operands. Inspect both
 sides even when one side determines the answer. Arithmetic, calls and
 other unsupported operands still prevent this reduction.
 

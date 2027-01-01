@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! Supported terms carry an explicit sort; unsupported syntax has no encoding.
 use crate::ast::{BinaryOpKind as Op, Expr, UnaryOpKind};
+use crate::symbolic::Measure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sort {
@@ -77,9 +78,9 @@ pub(super) fn encode_with_sorts(expr: &Expr, sorts: BodySorts<'_>) -> Option<Ter
         // evaluator's atom (phase 2b). Without it the encoder refuses
         // `term == CharCount#(s)` as ill-sorted, so a body that *is* its own
         // postcondition could never be checked.
-        Expr::Reflect(base, target, _) if target == "Length" => length_term(base),
+        Expr::Reflect(base, target, _) if target == "Length" => length_term(base, Measure::Bytes),
         Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
-            length_term(&args[0])
+            length_term(&args[0], Measure::Characters)
         }
         Expr::BinaryOp(op, left, right) => binary(
             *op,
@@ -109,8 +110,8 @@ pub(super) fn encode_with_sorts(expr: &Expr, sorts: BodySorts<'_>) -> Option<Ter
 /// Keyed on the structural shape of the base, so two spellings of one handle
 /// denote one symbol while different handles stay distinct. An unrenderable base
 /// yields `None`, leaving the contract unencodable rather than guessing.
-fn length_term(base: &Expr) -> Option<Term> {
-    let name = length_symbol_name(base)?;
+fn length_term(base: &Expr, measure: Measure) -> Option<Term> {
+    let name = length_symbol_name(base, measure)?;
     Some(Term {
         text: super::symbols::encode(&name),
         sort: Sort::Word,
@@ -123,8 +124,8 @@ fn length_term(base: &Expr) -> Option<Term> {
 /// declare *exactly* the symbols `encode` emits. A separate naming rule here
 /// would produce an undeclared SMT constant and turn every length proof into
 /// `unknown` rather than a result.
-pub(crate) fn length_symbol_name(base: &Expr) -> Option<String> {
-    Some(format!("len#{}", shape_key(base)?))
+pub(crate) fn length_symbol_name(base: &Expr, measure: Measure) -> Option<String> {
+    Some(measure.symbol(&shape_key(base)?))
 }
 
 /// A stable structural key for an expression, or `None` when it has no

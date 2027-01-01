@@ -699,7 +699,12 @@ cannot establish aliases. [Integer patterns](../plans/2027-01-01-110305-literal-
 establish equality only on the matching arm. The compiler checks
 the pattern literal's HIR type and value separately from the receiver
 witness on the scrutinee. [Range projection](../plans/2027-01-01-120814-range-proofs-and-read-costs.md)
-requires separate witnesses for both endpoints. A change to either
+requires separate witnesses for both endpoints. Statement and expression
+matches annotate and check pattern expressions in the enclosing environment
+before introducing arm bindings. A scalar parameter used as a bound must
+resolve to the same checked parameter ID at every use. The private projection
+keeps those parameters in their original positions and replaces only the
+first, single-field receiver. A change to either
 value, either type or the inclusion of the upper bound prevents the
 rewrite. This limited proof does not authorize
 substitution across mutable generations. See [scope evidence](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).

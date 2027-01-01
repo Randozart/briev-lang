@@ -3404,6 +3404,8 @@ impl BodyBindings {
 /// selected checked body without constructing whole-program effects.
 /// DefIds are meaningful only in the program that supplied this index.
 pub(crate) struct BodyTargets {
+    atomic_fields: BTreeSet<(String, String)>,
+    tier2_types: BTreeSet<String>,
     globals: BTreeMap<String, NodeId>,
     names: BTreeMap<String, Vec<DefId>>,
     opaque: BTreeSet<String>,
@@ -3414,10 +3416,45 @@ impl BodyTargets {
         let mut opaque = opaque_call_names(program);
         opaque.extend(program.constants.iter().cloned());
         Self {
+            atomic_fields: atomic_field_pairs(program),
+            tier2_types: user_tier2_type_names(program),
             globals: global_nodes(program),
             names: top_callables_by_name(program),
             opaque,
         }
+    }
+
+    // 2027-01-01 #351: query one direct body without constructing whole
+    // program facts. The caller must separately discharge every call edge.
+    // Retire when a shared checked effect graph is available to verification.
+    pub(crate) fn local_effects_allow_read(
+        &self,
+        c: &HirCallable,
+        universe: &crate::type_universe::TypeUniverse,
+    ) -> bool {
+        let semantics = EffectSemantics {
+            globals: &self.globals,
+            callables_by_name: &self.names,
+            atomic_fields: &self.atomic_fields,
+            opaque_call_names: &self.opaque,
+            user_tier2_types: &self.tier2_types,
+            universe: Some(universe),
+        };
+        let mut scratch = HirFactLayer::default();
+        let mut analyzer = Analyzer::new(&semantics, &mut scratch, Some(c.id), None);
+        analyzer.state.push_scope();
+        analyzer.bind_params(c);
+        analyzer.visit_callable_contract(c.contract.as_ref());
+        analyzer.visit_stmts(&c.body.statements);
+        analyzer.state.pop_scope();
+        let summary = local_summary(&analyzer.finish()).published();
+        summary.is_pure()
+            && !summary.may_escape
+            && summary.writes.is_empty()
+            && summary
+                .reads
+                .iter()
+                .all(|r| matches!(r, MemoryAccess::Param { .. }))
     }
 
     pub(crate) fn resolve(

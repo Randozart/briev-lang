@@ -387,3 +387,36 @@ fn ranges_require_both_endpoint_witnesses_and_matching_inclusivity() {
         assert!(project(&changed).is_none(), "change {change}");
     }
 }
+
+#[test]
+fn dynamic_ranges_require_the_original_typed_parameter_at_each_bound() {
+    use crate::hir::pattern::HirPatternKind as H;
+    let items = parse_raw_items(
+        "obj Sample { value: Int; };
+         defn get(a: Sample, low: Int, high: Int) [true][match a.value { low..high => term >= low, _ => true }] -> Int { term a.value; };",
+    );
+    let universe = TypeUniverse::new();
+    let model = BodyTypeModel::new(&items, &universe, 64);
+    let (program, origins) =
+        crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
+    let project =
+        |p: &HirProgram| Projections::new(&items, p, &origins, &model).project(1, &items[1]);
+    assert!(project(&program).is_some());
+    for change in 0..4 {
+        let mut changed = program.clone();
+        let c = &mut changed.callables[origins[1].start];
+        let E::Match { arms, .. } = &mut c.contract.as_mut().unwrap().post.kind else {
+            panic!()
+        };
+        let H::Range(lo, hi) = &mut arms[0].pattern.kind else {
+            panic!()
+        };
+        match change {
+            0 => lo.kind = E::Identifier("high".into()),
+            1 => hi.ty = None,
+            2 => lo.ty = Some(Type::bool_()),
+            _ => c.params[2].name = "other".into(),
+        }
+        assert!(project(&changed).is_none(), "change {change}");
+    }
+}
