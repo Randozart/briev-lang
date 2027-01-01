@@ -1280,8 +1280,14 @@ index with the facts. Clearing identities leaves it intact. An absent
 bit skips only the named slot. Raw writes still contribute separately,
 and the reference retry reads the underlying maps directly.
 
-Raw and aggregate identities
-stay directly indexed by root. A cached identity can skip loading the
+The [sparse profile](../plans/2027-01-01-101534-compound-guards-and-sparse-fields.md) shows
+why the number of populated pairs alone cannot predict cost. With
+4,096 pairs, the same index used 16 pages for one shared name and
+4,096 for distinct names. A membership test buys nothing when every
+selected root contributes. Measure the distribution before changing
+representation.
+
+Raw and aggregate identities stay directly indexed by root. A cached identity can skip loading the
 source value only if its exact representative already contributed during
 this read. Debug builds recheck equality. Never use hash iteration order
 to select facts. An uncached probe consults the original storage.

@@ -1,3 +1,11 @@
+## 2027-01-01 — Compound guards hid contradictory field contracts
+
+A getter returning its field skipped the obligation when
+`!false && true` selected `term != x` for the bound field `x`.
+The [compound guard controls](docs/plans/2027-01-01-101534-compound-guards-and-sparse-fields.md)
+now require a violation and separately exercise an input-dependent
+counterexample at ten.
+
 ## 2027-01-01 — Guarded getter contracts skipped every arm
 
 A getter returning its field skipped even `match a.value { x when true =>

@@ -214,6 +214,18 @@ fn scoped_reads_refuse_unchecked_bindings_and_control_effects() {
             "match a.value { x when x + 1 > 0 => true, _ => false }",
             false,
         ),
+        (
+            "match a.value { x when true || x + 1 > 0 => true, _ => false }",
+            false,
+        ),
+        (
+            "match a.value { x when x != 0 && 100 / x > 2 => true, _ => false }",
+            false,
+        ),
+        (
+            "match a.value { x when !(x > 0 || x == 0) => term < 0, _ => term >= 0 }",
+            true,
+        ),
         ("match a.value { x when true => x, _ => 1 }", false),
         ("match a.value { x when true => true, y => false }", false),
         ("match a.value { x when true => true, _ => false }", true),
@@ -221,6 +233,36 @@ fn scoped_reads_refuse_unchecked_bindings_and_control_effects() {
     ] {
         let items = parse_raw_items(&source.replace("term == a.value", post));
         assert_eq!(project(&items).is_some(), accepted, "{post}");
+    }
+    let mut guard = "true".to_owned();
+    for level in 1..=8 {
+        guard = format!("({guard} && {guard})");
+        let post = format!("match a.value {{ _ when {guard} => true, _ => false }}");
+        let items = parse_raw_items(&source.replace("term == a.value", &post));
+        assert_eq!(project(&items).is_some(), level <= 7, "level {level}");
+    }
+    for depth in [63, 64] {
+        let mut items = parse_raw_items(&source.replace(
+            "term == a.value",
+            "match a.value { _ when true => true, _ => false }",
+        ));
+        let TopLevel::Definition(d) = &mut items[1] else {
+            panic!()
+        };
+        let Expr::Match(_, arms) = &mut d.contract.post_condition else {
+            panic!()
+        };
+        arms[0].guard = Some((0..depth).fold(Expr::Bool(true), |inner, _| {
+            Expr::UnaryOp(crate::ast::UnaryOpKind::Not, Box::new(inner))
+        }));
+        assert_eq!(project(&items).is_some(), depth < 64, "depth {depth}");
+    }
+    // A linear source can otherwise double the previous guard at every level.
+    let mut nested = "true".to_owned();
+    for level in 1..=8 {
+        nested = format!("match a.value {{ _ when ({nested}) => true, _ => false }}");
+        let items = parse_raw_items(&source.replace("term == a.value", &nested));
+        assert_eq!(project(&items).is_some(), level <= 6, "nested {level}");
     }
     let mut items = parse_raw_items(source);
     let TopLevel::Definition(d) = &mut items[1] else {
@@ -235,6 +277,7 @@ fn erased_alias_requires_an_occurrence_witness() {
     for predicate in [
         "match a.value { x => term == x }",
         "match a.value { x when x > 0 => true, _ => false }",
+        "match a.value { x when false || !(x <= 0) => true, _ => false }",
     ] {
         let items = parse_raw_items(&format!(
             "obj Sample {{ value: Int; }};

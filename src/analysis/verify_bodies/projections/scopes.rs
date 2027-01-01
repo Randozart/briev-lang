@@ -169,10 +169,26 @@ impl ContractRead<'_, '_> {
     }
 
     fn predicate(&self, expr: &Expr) -> bool {
+        // 2027-01-01: an inner match may already have expanded into a
+        // Boolean tree. Bound each projected predicate before select
+        // copies it. Retire these limits with the private AST bridge.
+        let mut remaining = 256;
+        self.boolean(expr, 64, &mut remaining)
+    }
+
+    fn boolean(&self, expr: &Expr, depth: usize, remaining: &mut usize) -> bool {
+        if depth == 0 || *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
         let scalar =
             |v: &Expr| matches!(v, Expr::Decimal(_)) || ident(v, self.atom) || ident(v, "term");
         match expr {
             Expr::Bool(_) => true,
+            Expr::UnaryOp(UnaryOpKind::Not, inner) => self.boolean(inner, depth - 1, remaining),
+            Expr::BinaryOp(Op::And | Op::Or, a, b) => {
+                self.boolean(a, depth - 1, remaining) && self.boolean(b, depth - 1, remaining)
+            }
             Expr::BinaryOp(op, a, b) => op.is_comparison() && scalar(a) && scalar(b),
             _ => false,
         }

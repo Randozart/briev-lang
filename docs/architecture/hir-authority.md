@@ -682,4 +682,7 @@ For [ordered guarded reads](../plans/2027-01-01-090616-guarded-arms-and-presence
 the guard and result share one checked pattern identity. A sibling can
 reuse the spelling but cannot supply that witness. The private Boolean
 term preserves the first matching arm and requires a total fallback.
+[Compound guard checks](../plans/2027-01-01-101534-compound-guards-and-sparse-fields.md) follow
+the original HIR child edges under negation, conjunction and disjunction.
+Every use needs a witness even in a branch that short-circuits.
 See the [admission matrix](verifier-arithmetic.md#body-proof-evidence-and-checked-projections).

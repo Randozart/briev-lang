@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Compound guards and sparse fields](plans/2027-01-01-101534-compound-guards-and-sparse-fields.md).**
+Checked scalar field matches admit bounded combinations of `!`, `&&`
+and `||`. The two Codebender profiles matched all 16,149 reference
+unions. About one fifth of named probes belonged to scans with no
+misses. Keep the existing index pending a measured alternative.
+
 **[Ordered field contracts and sparse presence](plans/2027-01-01-090616-guarded-arms-and-presence.md).**
 Checked scalar predicates now respect the first true arm of a total
 guarded field match. The ownership solver indexes populated slots.
@@ -361,14 +367,15 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Extend checked arm predicates to compound Boolean
-conditions without duplicating effects or losing binding identity.
-Keep refutable patterns, writes and shadowed values conservative.
+**Verification.** Investigate checked literal patterns over scalar
+fields. Require evidence for equality, order, overlap and fallback
+before extending the private projection. Keep writes and shadowing
+conservative.
 
-**Compilation speed.** Reprofile wide reads after filtering absent
-fields. Measure positive-index overhead on sparse graphs with many
-distinct names before changing storage again. Keep persistent graph
-caching deferred.
+**Compilation speed.** Compare an ordered page cursor with binary
+search for wide ownership reads on mixed, dense and sparse graphs.
+Check every union against the reference and measure both application
+roots. Keep persistent graph caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

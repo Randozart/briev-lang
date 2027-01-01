@@ -574,3 +574,42 @@ fn guarded_field_contracts_select_the_first_true_arm() {
         );
     }
 }
+
+#[test]
+fn compound_guards_preserve_order_and_predicate_structure() {
+    let (code, json) = run("obj Sample { value: Int; };
+         defn nested_ok(a: Sample) [true][match a.value {
+             x when x > 0 && (x < 10 || x == 20) => term > 0 && !(term >= 10 && term != 20),
+             _ => term <= 0 || (term >= 10 && term != 20)
+         }] -> Int { term a.value; };
+         defn first_hit(a: Sample) [true][match a.value {
+             x when !(x <= 0) => term > 0,
+             x when x > 0 && (x < 10 || x == 20) => term != x,
+             _ => term <= 0
+         }] -> Int { term a.value; };
+         defn negative(a: Sample) [true][match a.value {
+             x when x > 0 && (x < 10 || x == 20) => term == x,
+             x when x > 0 => term != x,
+             _ => term <= 0
+         }] -> Int { term a.value; };
+         defn always_bad(a: Sample) [true][match a.value {
+             x when !false && true => term != x,
+             _ => true
+         }] -> Int { term a.value; };");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    // At ten the second guard selects a false claim. The verdict is advisory.
+    assert_eq!(
+        declaration(&report, "negative")["obligations"][0]["verdict"],
+        "unproven"
+    );
+    assert_eq!(
+        declaration(&report, "always_bad")["obligations"][0]["verdict"],
+        "violated"
+    );
+    assert_ne!(code, 0);
+    if briev_verify::smt::is_z3_available() {
+        for name in ["nested_ok", "first_hit"] {
+            assert_eq!(declaration(&report, name)["proof"], "independent", "{name}");
+        }
+    }
+}

@@ -442,11 +442,20 @@ patterns decline this reduction.
 
 For an ordered match with at most 64 arms, each non-final arm must be
 a guarded wildcard or plain binding. The last must be an unguarded
-wildcard. Each projected guard and result must be a Boolean literal or
-a comparison of the field, integer literals or the result. Fold backwards
+wildcard. Each projected guard and arm result can combine Boolean literals and
+scalar comparisons with `!`, `&&` and `||`. Comparisons take the checked
+field, integer literals or the return value as operands. Inspect both
+sides even when one side determines the answer. Arithmetic, calls and
+other unsupported operands still prevent this reduction.
+
+Each projected predicate admits up to 256 Boolean nodes on at most
+64 levels, counting a comparison as one leaf. This private proof budget
+is checked after alias rewriting and before guard copying. It also
+bounds the cost of copying a nested match that already expanded into a
+Boolean expression. Exhaustion declines projection without changing
+language validity. Fold backwards
 from the fallback using `(guard && body) || (!guard && remainder)`.
-Duplicating a pure comparison preserves order and keeps the formula
-linear. The arm limit bounds the added expression depth. A guard never
+Each selection copies its pure guard once and uses the remainder once. The arm limit bounds the added expression depth. A guard never
 becomes a global premise. Input-dependent SMT counterexamples remain
 advisory. A definite contradiction still fails verification.
 
