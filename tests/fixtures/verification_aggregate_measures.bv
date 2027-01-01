@@ -1,0 +1,97 @@
+import "std/collections.bv";
+defn observe(a: List<Int>) -> Int { term a.Count#(); };
+defn independent_list() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = [4];
+    b = [5,6,7];
+    term a.Count#();
+};
+defn disjoint_element() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = [4];
+    b[0] = 9;
+    term a.Count#();
+};
+defn alias_chain() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    let c: List<Int> = b;
+    foreach i in 0..c.Count#() { observe(b); };
+    term c.Count#();
+};
+defn separate_alias() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = [4];
+    let c: List<Int> = b;
+    foreach i in 0..2 { c[0] = 8; };
+    term a.Count#();
+};
+defn stale_alias() [true][term == 3] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    a = [7,8,9];
+    term b.Count#();
+};
+defn replace_alias() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    b = [7];
+    term a.Count#();
+};
+defn bad_index() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = [4];
+    b[1] = 9;
+    term a.Count#();
+};
+defn wrong_list() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = [4];
+    b = [5,6,7];
+    term b.Count#();
+};
+defn same_alias() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    b[0] = 9;
+    term a.Count#();
+};
+defn wrong_alias() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    term b.Count#();
+};
+defn dynamic_slot(i: Int) [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    a[i] = 9;
+    term a.Count#();
+};
+defn effectful_slot() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    a[0] = Argc#();
+    term a.Count#();
+};
+defn alias_after_replace() [true][term == 3] -> Int {
+    let a: List<Int> = [2,3];
+    a = [7,8,9];
+    let b: List<Int> = a;
+    b[2] = 4;
+    term b.Count#();
+};
+defn loop_replace() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    foreach i in 0..2 { b = [4]; };
+    term a.Count#();
+};
+defn text_copy() [true][term == 1] -> Int {
+    let a: String = "é";
+    let b: String = a;
+    term CharCount#(b);
+};
+defn wrong_target() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = [4];
+    b[0] = 8;
+    term a.Count#();
+};

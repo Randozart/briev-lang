@@ -436,13 +436,29 @@ The assignment target supplies the collection type when the list
 expression has no annotation. A conflicting annotation blocks the proof.
 Separate signed-word and Boolean locals may be initialized and assigned
 same-type literals. Each write must resolve to the recorded local
-declaration. No assignment through an alias qualifies.
+declaration.
+
+Track each same-type sequence local by its HIR declaration key. A
+fresh literal gets its own measure. A direct copy inherits the source
+measure and marks both bindings as potentially shared, including copies
+of copies. Decline replacement of either shared binding. Select the
+final measure from the actual return receiver, even when another local
+was declared first. This rule assumes no physical layout or aliasing
+strategy.
+
+An indexed assignment through a tracked collection preserves its count
+when the compiler supplies the growable collection writer, the checked
+target has the element type, the index is a nonnegative signed-word
+literal below the current count and the value is a matching signed-word
+or Boolean literal. The proof covers only the count. Custom writers,
+unknown indices and computed values stay outside the projection.
+See [aggregate controls](../../tests/fixtures/verification_aggregate_measures.bv).
 
 A half-open range over nonnegative integer literals may also use a
-checked measure of the observed local as its upper bound. Prove each
+checked measure of any tracked sequence as its upper bound. Prove each
 loop body preserves the observed version by checking every statement,
-recursively including nested loops. Only the discarded helper calls
-above and writes to those separate scalars qualify inside loops.
+recursively including nested loops. Discarded helper calls, separate scalar writes and the checked
+indexed assignments above qualify inside loops.
 Reject early exits, unknown calls, other bounds and replacements on
 a back edge. No trip count or helper result is needed.
 

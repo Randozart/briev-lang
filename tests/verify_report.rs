@@ -770,6 +770,7 @@ fn measure_versions_require_preservation_on_every_loop_path() {
         "replaced",
         "text_replace",
         "bool_write",
+        "unrelated_bound",
         "discarded_unknown",
         "discarded_clock",
     ] {
@@ -794,7 +795,46 @@ fn measure_versions_require_preservation_on_every_loop_path() {
         "nondeterministic",
         "volatile_pair",
         "syscall_pair",
-        "unrelated_bound",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn aggregate_measures_follow_bindings_and_reject_ambiguous_writes() {
+    let (code, json) = run(include_str!("fixtures/verification_aggregate_measures.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "independent_list",
+        "disjoint_element",
+        "alias_chain",
+        "separate_alias",
+        "same_alias",
+        "alias_after_replace",
+        "text_copy",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    for name in ["wrong_list", "wrong_alias", "wrong_target"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "violated",
+            "{name}"
+        );
+    }
+    for name in [
+        "stale_alias",
+        "replace_alias",
+        "bad_index",
+        "dynamic_slot",
+        "effectful_slot",
+        "loop_replace",
     ] {
         assert_eq!(
             entry(name)["obligations"][0]["verdict"],
