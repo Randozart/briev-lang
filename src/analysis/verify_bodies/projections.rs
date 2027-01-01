@@ -221,6 +221,11 @@ impl<'a> Projections<'a> {
         if !d.type_params.is_empty() || d.variadic_param.is_some() || !d.contract.explicit {
             return None;
         }
+        if let Some(name) = self.preserved_parameter(c) {
+            let mut projected = d.clone();
+            projected.body = vec![Statement::Term(Some(Expr::Identifier(name.to_owned())))];
+            return Some(TopLevel::Definition(projected));
+        }
         if let Some(count) = self.literal_measure(c) {
             let mut projected = d.clone();
             projected.body = vec![Statement::Term(Some(Expr::Decimal(count)))];

@@ -418,7 +418,7 @@ to change verification outcomes.
 | Boolean helper | Parameter-only summary retaining literals, comparisons, negation, conjunction and disjunction in snapshots. Arguments are substituted before path checking. | Unresolved helpers, unsupported operands even on lazy paths, unmodelled effects and recursion do not supply summaries. |
 | Range endpoint | Direct stored length of a unique opaque handle parameter in the checked signature. The existing range machinery freezes bounds for entry, iteration, exit and early returns. | Rebinding, shadowing, possible alias writes, methods, calls and complex bases veto the new proof. Compound bounds retain wrapping arithmetic. |
 | Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter with a discharged entry and no watchdog. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
-| Collection count | A growable compiler-managed local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, rebinding, escaping references and mutations invalidate this model. |
+| Collection count | A growable compiler-managed local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, escapes and in-place mutation invalidate this model. |
 | String measures | An explicitly typed standard handle initialized with valid UTF-8 literal bytes. Count bytes for `::Length` and Unicode scalars for `CharCount#`. | No decoding assumption for arbitrary bytes, slices or concatenations. |
 
 Both literal projections allow intervening discarded calls on that exact
@@ -428,8 +428,32 @@ forwarders ending in an inert literal or the same checked class of measure
 on that parameter. Check local effects separately from each forwarded edge.
 A checked terminal measure supplies its own read witness because general
 method dispatch has unknown effects. This proves no call result, allocation
-success or equality of sequence contents. Other intervening code prevents
-this projection. [Controls](../../tests/fixtures/verification_measures.bv).
+success or equality of sequence contents. [Call controls](../../tests/fixtures/verification_measures.bv).
+
+For a straight-line assignment of another supported literal to the
+same checked local, recompute its measure and discard the old fact.
+The assignment target supplies the collection type when the list
+expression has no annotation. A conflicting annotation blocks the proof.
+Separate signed-word and Boolean locals may be initialized and assigned
+same-type literals. Each write must resolve to the recorded local
+declaration. No assignment through an alias qualifies.
+
+A half-open range over nonnegative integer literals may also use a
+checked measure of the observed local as its upper bound. Prove each
+loop body preserves the observed version by checking every statement,
+recursively including nested loops. Only the discarded helper calls
+above and writes to those separate scalars qualify inside loops.
+Reject early exits, unknown calls, other bounds and replacements on
+a back edge. No trip count or helper result is needed.
+
+Separately, when a definition returns a signed-word or Boolean parameter
+directly, discarded nullary inputs can leave that parameter unchanged.
+Require the HIR parameter identity and an unshadowed registered intrinsic
+with no arguments, a native return, no variadic parameters and no
+observable effects in its signature. The proof concerns the returned
+parameter on normal completion. It assigns no value to an input and
+does not establish that two clock reads agree. No code is removed from
+execution. [Loop and write controls](../../tests/fixtures/verification_loop_measures.bv).
 
 For a single direct return, the unchanged argument carries the caller's
 entry facts to the call. A literal true getter entry needs no facts.

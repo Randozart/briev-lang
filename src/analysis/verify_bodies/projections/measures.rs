@@ -7,6 +7,32 @@
 use super::*;
 
 impl Projections<'_> {
+    // 2027-01-01 #351: on normal return a discarded nullary input
+    // has no path to a by-value parameter. Do not copy this projection
+    // into call summaries or infer anything about repeated observations.
+    pub(super) fn preserved_parameter<'a>(&self, c: &'a HirCallable) -> Option<&'a str> {
+        let (last, prefix) = c.body.statements.split_last()?;
+        let (S::Term(Some(value)) | S::Tail(value)) = &last.kind else {
+            return None;
+        };
+        let E::Identifier(name) = &value.kind else {
+            return None;
+        };
+        if prefix.is_empty() || !prefix.iter().all(discarded_input) {
+            return None;
+        }
+        let bindings = body_bindings(c);
+        let (i, p) = c.params.iter().enumerate().find(|(_, p)| p.name == *name)?;
+        (bindings.shadowed.is_empty()
+            && bindings.uses.get(&value.id) == Some(&body_parameter(c, i))
+            && value.ty.as_ref() == Some(&p.ty)
+            && matches!(
+                self.model.resolve(&p.ty),
+                ScalarModel::SignedWord { bits: 64 } | ScalarModel::Bool
+            ))
+        .then_some(name)
+    }
+
     pub(super) fn literal_measure(&self, c: &HirCallable) -> Option<i64> {
         let [binding, middle @ .., ret] = c.body.statements.as_slice() else {
             return None;
@@ -27,32 +53,29 @@ impl Projections<'_> {
         let (S::Term(Some(value)) | S::Tail(value)) = &ret.kind else {
             return None;
         };
-        let (receiver, n) = self.measure(ty, expr, value)?;
+        if expr.ty.as_ref() != Some(ty) {
+            return None;
+        }
+        let (receiver, count) = self.measure(ty, expr, value)?;
         let (bindings, calls) = self.targets.resolve(c);
-        let key = HirValueKey::Let {
-            statement: binding.id,
-            binding: 0,
+        let mut flow = MeasureFlow {
+            projections: self,
+            bindings,
+            calls,
+            key: local_key(binding),
+            ty,
+            literal: expr,
+            result: value,
+            count,
+            scalars: Default::default(),
         };
-        let local =
-            |v: &HirExpr| v.ty.as_ref() == Some(ty) && bindings.uses.get(&v.id) == Some(&key);
-        if !local(receiver) {
+        if !flow.observed(receiver) {
             return None;
         }
         for stmt in middle {
-            let S::Expression(call) = &stmt.kind else {
-                return None;
-            };
-            let E::Call { args, .. } = &call.kind else {
-                return None;
-            };
-            let CallTarget::Callable(id) = calls.get(&call.id)? else {
-                return None;
-            };
-            if !matches!(args.as_slice(), [arg] if local(arg)) || !self.preserves(*id, ty, expr) {
-                return None;
-            }
+            flow.step(stmt)?;
         }
-        i64::try_from(n).ok()
+        i64::try_from(flow.count).ok()
     }
 
     fn measure<'a>(
@@ -71,7 +94,8 @@ impl Projections<'_> {
             else {
                 return None;
             };
-            if !self.collections.contains(base.as_str())
+            if expr.ty.as_ref().is_some_and(|t| t != ty)
+                || !self.collections.contains(base.as_str())
                 || params.len() != 1
                 || name != "Count#"
                 || !args.is_empty()
@@ -189,4 +213,135 @@ fn simple_helper(c: &HirCallable, ty: &Type) -> bool {
         && [&contract.pre, &contract.post]
             .iter()
             .all(|e| matches!(e.kind, E::Literal(HirLiteral::Bool(true))))
+}
+
+// 2027-01-01 #351. A straight-line replacement starts a new literal
+// version. A loop must preserve the observed version on every back edge,
+// including the first trip. Retire this bridge with general loop effects.
+struct MeasureFlow<'a, 'p> {
+    projections: &'a Projections<'p>,
+    bindings: BodyBindings,
+    calls: std::collections::BTreeMap<crate::hir::ids::NodeId, CallTarget>,
+    key: HirValueKey,
+    ty: &'a Type,
+    literal: &'a HirExpr,
+    result: &'a HirExpr,
+    count: usize,
+    scalars: std::collections::BTreeMap<HirValueKey, &'a Type>,
+}
+
+fn local_key(stmt: &HirStmt) -> HirValueKey {
+    HirValueKey::Let {
+        statement: stmt.id,
+        binding: 0,
+    }
+}
+
+impl<'a> MeasureFlow<'a, '_> {
+    fn observed(&self, v: &HirExpr) -> bool {
+        matches!(v.kind, E::Identifier(_))
+            && v.ty.as_ref() == Some(self.ty)
+            && self.bindings.uses.get(&v.id) == Some(&self.key)
+    }
+
+    fn step(&mut self, stmt: &'a HirStmt) -> Option<()> {
+        match &stmt.kind {
+            S::Let {
+                names,
+                ty: Some(ty),
+                expr: Some(expr),
+                modifiers,
+                ..
+            } if names.len() == 1 && modifiers.is_empty() && self.scalar(ty, expr) => {
+                self.scalars.insert(local_key(stmt), ty);
+                Some(())
+            }
+            S::Assign(target, rhs) if self.observed(target) => {
+                self.count = self.projections.measure(self.ty, rhs, self.result)?.1;
+                self.literal = rhs;
+                Some(())
+            }
+            _ => self.preserving(stmt).then_some(()),
+        }
+    }
+
+    fn scalar(&self, ty: &Type, value: &HirExpr) -> bool {
+        value.ty.as_ref() == Some(ty)
+            && matches!(
+                (self.projections.model.resolve(ty), &value.kind),
+                (
+                    ScalarModel::SignedWord { bits: 64 },
+                    E::Literal(HirLiteral::Int(_))
+                ) | (ScalarModel::Bool, E::Literal(HirLiteral::Bool(_)))
+            )
+    }
+
+    fn preserving(&self, stmt: &HirStmt) -> bool {
+        match &stmt.kind {
+            S::Expression(call) => self.discarded(call),
+            S::Assign(lhs, rhs) if matches!(lhs.kind, E::Identifier(_)) => self
+                .bindings
+                .uses
+                .get(&lhs.id)
+                .and_then(|key| self.scalars.get(key))
+                .is_some_and(|ty| lhs.ty.as_ref() == Some(*ty) && self.scalar(ty, rhs)),
+            S::Foreach {
+                list,
+                body,
+                modifiers,
+                ..
+            } => {
+                modifiers.is_empty() && self.finite(list) && body.iter().all(|s| self.preserving(s))
+            }
+            _ => false,
+        }
+    }
+
+    fn discarded(&self, call: &HirExpr) -> bool {
+        let E::Call { args, .. } = &call.kind else {
+            return false;
+        };
+        let Some(CallTarget::Callable(id)) = self.calls.get(&call.id) else {
+            return false;
+        };
+        matches!(args.as_slice(),[arg] if self.observed(arg))
+            && self.projections.preserves(*id, self.ty, self.literal)
+    }
+
+    fn finite(&self, list: &HirExpr) -> bool {
+        // Only half-open nonnegative ranges. No inclusive successor
+        // overflow, custom iterator dispatch or re-evaluation of a call.
+        let E::Range {
+            start,
+            end,
+            inclusive: false,
+        } = &list.kind
+        else {
+            return false;
+        };
+        let bound = |e: &HirExpr| matches!(e.kind,E::Literal(HirLiteral::Int(n)) if n>=0);
+        bound(start)
+            && (bound(end)
+                || self
+                    .projections
+                    .measure(self.ty, self.literal, end)
+                    .is_some_and(|(receiver, _)| self.observed(receiver)))
+    }
+}
+
+fn discarded_input(stmt: &HirStmt) -> bool {
+    use crate::intrinsic_signatures::{ReturnKind, get_intrinsic_signature};
+    let S::Expression(call) = &stmt.kind else {
+        return false;
+    };
+    let E::Call { callee, args, .. } = &call.kind else {
+        return false;
+    };
+    args.is_empty()
+        && get_intrinsic_signature(callee).is_some_and(|sig| {
+            sig.parameters.is_empty()
+                && !sig.variadic
+                && !sig.observable
+                && matches!(sig.return_kind, ReturnKind::Native(_))
+        })
 }

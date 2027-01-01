@@ -7,6 +7,14 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Loop measures and ownership costs](plans/2027-01-01-183939-loop-measures-and-slot-costs.md).**
+#351 now covers finite read-only loops, disjoint literal scalar writes,
+straight-line literal replacements and unchanged scalar parameters
+after discarded nullary inputs. The verifier still declines uncertain
+alias writes and loop-carried replacements. Both application profiles
+matched all 16,149 reference reads. Over 98% of raw visits reached
+an already visited cached identity on each root.
+
 **[Checked measures and call effects](plans/2027-01-01-173610-checked-call-effects-and-proof-frontier.md).**
 Scalar field range proofs now accept stable same-type parameter bounds.
 String byte length and character count have distinct proof symbols.
@@ -387,14 +395,14 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Extend checked preservation to loop bodies and disjoint
-writes. Require a decreasing measure before accepting recursive proofs.
+**Verification.** Extend checked preservation to disjoint aggregate writes and
+versioned aliases. Require a decreasing measure before accepting recursive proofs.
 Never replay a bound to prove it.
 Prove additional unguarded coverage across alternatives and guards only
 when effects cannot invalidate the facts. Support nested ranges after
 tuple and variant tests can dispatch on the extracted payloads.
 
-**Compilation speed.** Measure raw and named contributions on application reads.
+**Compilation speed.** Test grouped raw identity lookups with exact invalidation.
 In a controlled 256-root probe the named read held 512 references
 against 256 for the aggregate, both with one representative and two pages. Lookup, admission and duplicate suppression together
 cost more than selection or union in all six instrumented runs. Measure

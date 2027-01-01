@@ -1,0 +1,124 @@
+import "std/collections.bv";
+defn observe(a: List<Int>) -> Int { term a.Count#(); };
+defn relay(a: List<Int>) -> Int { term observe(a); };
+defn writer(a: List<Int>) -> Int { a = [1]; term 0; };
+defn transitive(a: List<Int>) -> Int { term writer(a); };
+defn counted() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..a.Count#() { relay(a); };
+    term a.Count#();
+};
+defn zero() [true][term == 0] -> Int {
+    let a: List<Int> = [];
+    foreach i in 0..0 { observe(a); };
+    term a.Count#();
+};
+defn disjoint() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: Int = 0;
+    foreach i in 0..3 { b = 5; observe(a); };
+    term a.Count#();
+};
+defn replaced() [true][term == 3] -> Int {
+    let a: List<Int> = [2,3];
+    a = [1,2,3];
+    relay(a);
+    term a.Count#();
+};
+defn stale() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    a = [1,2,3];
+    term a.Count#();
+};
+defn alias_write() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    writer(b);
+    term a.Count#();
+};
+defn loop_write() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..2 { a = [9]; };
+    term a.Count#();
+};
+defn indirect_write() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..2 { transitive(a); };
+    term a.Count#();
+};
+defn exits() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..2 { term 0; };
+    term a.Count#();
+};
+defn unknown_bound() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..Argc#() { relay(a); };
+    term a.Count#();
+};
+defn nested() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..2 { foreach j in 0..a.Count#() { observe(a); }; };
+    term a.Count#();
+};
+defn shadow() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: Int = 0;
+    foreach b in 0..2 { b = 5; };
+    term a.Count#();
+};
+defn unknown_call() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..2 { Argc#(); };
+    term a.Count#();
+};
+defn text_replace() [true][term == 2] -> Int {
+    let s: String = "a";
+    s = "é";
+    term s::Length;
+};
+defn bad_loop() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..2 { observe(a); };
+    term a.Count#();
+};
+defn mutate_then_count(a: List<Int>) -> Int { a = [5]; term a.Count#(); };
+defn hidden_write() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    foreach i in 0..2 { mutate_then_count(a); };
+    term a.Count#();
+};
+defn nondeterministic() [true][term == true] -> Bool {
+    term TimeNow#() == TimeNow#();
+};
+defn discarded_unknown(x: Int) [true][term == x] -> Int {
+    Argc#();
+    term x;
+};
+defn bool_write() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let flag: Bool = false;
+    flag = true;
+    term a.Count#();
+};
+defn discarded_clock(x: Int) [true][term == x] -> Int {
+    TimeNow#();
+    TimeNow#();
+    term x;
+};
+defn wrong_parameter(x: Int) [x == 3][term == 2] -> Int {
+    Argc#();
+    term x;
+};
+defn volatile_pair(p: Int) [true][term == true] -> Bool {
+    term VolatileLoad#(p as Ptr<Int>) == VolatileLoad#(p as Ptr<Int>);
+};
+defn syscall_pair() [true][term == true] -> Bool {
+    term SysCall#(39) == SysCall#(39);
+};
+defn unrelated_bound() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = [1];
+    foreach i in 0..b.Count#() { observe(a); };
+    term a.Count#();
+};

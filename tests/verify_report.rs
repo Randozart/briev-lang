@@ -367,7 +367,6 @@ fn modular_evidence_and_checked_projection_controls() {
         "alias",
         "mutates",
         "other",
-        "changed",
         "uses_bad",
         "uses_effect",
     ] {
@@ -377,7 +376,13 @@ fn modular_evidence_and_checked_projection_controls() {
             "{name}"
         );
     }
-    for name in ["wrong_field", "wrong_count", "wrong_loop", "discarded"] {
+    for name in [
+        "wrong_field",
+        "wrong_count",
+        "wrong_loop",
+        "discarded",
+        "changed",
+    ] {
         assert_eq!(entry(name)["complete"], false);
         assert_eq!(
             entry(name)["obligations"][0]["verdict"],
@@ -748,5 +753,53 @@ fn dependency_evidence_excludes_unused_facts_and_identifies_cycles() {
         assert_eq!(d["target"], p["id"]);
         assert_eq!(d["declaration_id"], p["id"]);
         assert_eq!(d["status"], "unknown");
+    }
+}
+
+#[test]
+fn measure_versions_require_preservation_on_every_loop_path() {
+    let (code, json) = run(include_str!("fixtures/verification_loop_measures.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "counted",
+        "zero",
+        "nested",
+        "disjoint",
+        "replaced",
+        "text_replace",
+        "bool_write",
+        "discarded_unknown",
+        "discarded_clock",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    for name in ["stale", "bad_loop", "wrong_parameter"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "violated",
+            "{name}"
+        );
+    }
+    for name in [
+        "loop_write",
+        "indirect_write",
+        "alias_write",
+        "shadow",
+        "exits",
+        "unknown_bound",
+        "unknown_call",
+        "hidden_write",
+        "nondeterministic",
+        "volatile_pair",
+        "syscall_pair",
+        "unrelated_bound",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
     }
 }
