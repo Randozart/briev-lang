@@ -127,6 +127,19 @@ The **Anchor** (`@`) is a universal modifier for spatial/temporal location acros
 unbinding <name>(<pattern>) = <expr>
 ```
 
+A [range pattern](SPEC.md#1131-dynamic-range-patterns) can use runtime
+bounds. The first arm excludes the upper endpoint. The second includes it.
+
+```briev
+defn classify(value: Int, low: Int, high: Int) -> Int {
+    match value {
+        low..high => 1,
+        high..=high => 2,
+        _ => 0
+    }
+}
+```
+
 ### Result Type Methods
 
 ```briev
@@ -195,9 +208,9 @@ defn get_pair() -> (Int, String) [true] {
 ## See Also
 
 * [Full Specification](SPEC.md)
-* [Language Tutorial](LANGUAGE-TUTORIAL.md)
-* [FFI Guide](FFI-GUIDE.md)
-* [Examples](examples/)
+* [Archived language tutorial](archived/LANGUAGE-TUTORIAL.md)
+* [Foreign declarations](SPEC.md#191-foreign-declaration)
+* [Examples](../examples/)
 
 *Quick reference - last updated v0.10.0 (2026-04-20)*
 ## Machine entry (rv64/embedded, 2026-09-14)

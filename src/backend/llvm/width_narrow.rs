@@ -347,10 +347,11 @@ impl BodyScan {
                     self.pattern_bindings(pattern);
                 }
             }
-            HirPatternKind::Wildcard
-            | HirPatternKind::Literal(_)
-            | HirPatternKind::Range(_, _)
-            | HirPatternKind::RangeInclusive(_, _) => {}
+            HirPatternKind::Range(a, b) | HirPatternKind::RangeInclusive(a, b) => {
+                self.decls_expr(a);
+                self.decls_expr(b);
+            }
+            HirPatternKind::Wildcard | HirPatternKind::Literal(_) => {}
         }
     }
 

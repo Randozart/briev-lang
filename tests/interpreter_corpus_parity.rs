@@ -269,3 +269,191 @@ node entry [beginprogram][true] {
     assert_eq!(run_interpreter(&path, src).unwrap(), 39);
     assert_eq!(run_native(dir.path(), &path, "ranges").unwrap(), 39);
 }
+
+fn check_range_program(src: &str, expected: i32) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dynamic.bv");
+    std::fs::write(&path, src).unwrap();
+    assert_eq!(run_interpreter(&path, src).unwrap(), i64::from(expected));
+    assert_eq!(run_native(dir.path(), &path, "dynamic").unwrap(), expected);
+}
+
+#[test]
+fn dynamic_upper_is_read() {
+    check_range_program(
+        r#"
+defn classify(x: Int, high: Int) -> Int { term match x { 1..high => 7, _ => 0 }; };
+node entry [beginprogram][true] { endprogram classify(2, 3); };
+"#,
+        7,
+    );
+}
+
+#[test]
+fn dynamic_range_expressions_and_fallthrough() {
+    check_range_program(
+        r#"
+defn classify(x: Int, low: Int, high: Int) -> Int {
+    term match x {
+        -5..low => 1,
+        (low + 1)..=high - 1 when x == 3 => 2,
+        0 | low..high => 4,
+        high..=high => 8,
+        _ => 16
+    };
+};
+node entry [beginprogram][true] {
+    endprogram classify(1,2,5) + classify(2,2,5) + classify(3,2,5)
+      + classify(4,2,5) + classify(5,2,5) + classify(6,2,5)
+      + classify(6,5,2) + classify(2,2,2);
+};
+"#,
+        59,
+    );
+}
+
+#[test]
+fn dynamic_coverage_uses_entry_facts() {
+    check_range_program(
+        r#"
+defn classify(x: Int, low: Int, high: Int) [low <= x && x <= high][true] -> Int {
+    term match x { low..high => 1, high..=high => 2 };
+};
+node entry [beginprogram][true] { endprogram classify(3,2,5) + classify(5,2,5); };
+"#,
+        3,
+    );
+}
+
+#[test]
+fn dynamic_range_refusals() {
+    for (arms, expected) in [
+        (
+            "low..high => 1, high..=high when true => 2",
+            "non-exhaustive",
+        ),
+        ("low..high => 1", "non-exhaustive"),
+        (
+            "_ => match 42 { x => match x { low..=high => 1 } }",
+            "non-exhaustive",
+        ),
+        ("low..=high when true => 1", "non-exhaustive"),
+        ("low..false => 1, _ => 0", "mismatch"),
+        (
+            "_ => match (x, x) { (low..high, _) => 1, _ => 0 }",
+            "nested range",
+        ),
+        (
+            "_ => match true { false..=true => 1, _ => 0 }",
+            "ordered numeric",
+        ),
+        ("low..=high - 1 => 1", "non-exhaustive"),
+        ("missing..high => 1, _ => 0", "missing"),
+    ] {
+        let src = format!(
+            "defn classify(x: Int, low: Int, high: Int) [low <= x && x <= high][true] -> Int {{ term match x {{ {arms} }}; }};"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refusal.bv");
+        std::fs::write(&path, &src).unwrap();
+        let error = run_interpreter(&path, &src).unwrap_err();
+        assert!(error.to_lowercase().contains(expected), "{arms}: {error}");
+    }
+}
+
+#[test]
+fn dynamic_range_effect_order() {
+    check_range_program(
+        r#"
+node entry [beginprogram][true] {
+    let trace: Int = 0;
+    let result: Int = match { trace = trace * 10 + 1; 1 } {
+        { trace = trace * 10 + 2; 2 }..{ trace = trace * 10 + 3; 3 } => 0,
+        1 | { trace = trace * 10 + 4; 4 }..{ trace = trace * 10 + 5; 5 } => 1,
+        { trace = trace * 10 + 6; 6 }..{ trace = trace * 10 + 7; 7 } => 0,
+        _ => 0
+    };
+    endprogram (trace * 10 + result) % 256;
+};
+"#,
+        207,
+    );
+}
+
+#[test]
+fn dynamic_range_exits() {
+    check_range_program(
+        r#"
+node entry [beginprogram][true] {
+    endprogram match 2 {
+        5..{ endprogram 37; 9 } => 10,
+        _ => 0
+    };
+};
+"#,
+        37,
+    );
+}
+
+#[test]
+fn dynamic_range_after_guard() {
+    check_range_program(
+        r#"
+node entry [beginprogram][true] {
+    let high: Int = 5;
+    endprogram match 3 {
+        0..high when { high = 2; false } => 10,
+        0..high => 20,
+        _ => 30
+    };
+};
+"#,
+        30,
+    );
+}
+
+#[test]
+fn dynamic_float_range() {
+    check_range_program(
+        r#"
+defn classify(x: Float, low: Float, high: Float) -> Int {
+    term match x { low..high => 1, high..=high => 2, _ => 0 };
+};
+node entry [beginprogram][true] {
+    endprogram classify(1.25,1.0,1.5) + classify(1.5,1.0,1.5);
+};
+"#,
+        3,
+    );
+}
+
+#[test]
+fn dynamic_range_lower_exit_and_skipped_upper() {
+    check_range_program(
+        r#"
+node entry [beginprogram][true] {
+    endprogram match 2 {
+        1 | { endprogram 41; 1 }..{ endprogram 42; 4 } => 10,
+        _ => 0
+    };
+};
+"#,
+        41,
+    );
+}
+
+#[test]
+fn dynamic_range_call_bounds() {
+    check_range_program(
+        r#"
+defn shift(n: Int) -> Int { n + 1 }
+defn classify(x: Int, lo: Int, hi: Int) -> Int {
+    match x { shift(lo)..shift(hi) => 1, _ => 0 }
+}
+node entry [beginprogram][true] {
+    endprogram classify(2,1,3) + classify(4,1,3);
+};
+"#,
+        1,
+    );
+}

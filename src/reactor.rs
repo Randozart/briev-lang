@@ -240,6 +240,12 @@ impl Reactor {
                                     local_failed = true;
                                     break;
                                 }
+                                // 2027-01-01: an exit inside an expression reaches the
+                                // same process boundary as a standalone statement.
+                                // Merge when expressions share StmtResult.
+                                Err(exit @ crate::interpreter::RuntimeError::ProgramExit(_)) => {
+                                    return Err(exit);
+                                }
                                 Err(err) => {
                                     // 2026-10-20 (diagnostic): a rollback is
                                     // deliberate (contract failure), but a

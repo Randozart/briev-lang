@@ -1771,7 +1771,26 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         self.join_versions(base, changed, false);
     }
 
+    fn visit_bounds(&mut self, pattern: &HirPattern) {
+        use HirPatternKind as K;
+        match &pattern.kind {
+            K::Range(lo, hi) | K::RangeInclusive(lo, hi) => {
+                self.visit_expr(lo);
+                self.visit_expr(hi);
+            }
+            K::EnumVariant(_, ps) | K::Multi(ps) | K::Tuple(ps) => {
+                for p in ps {
+                    self.visit_bounds(p);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn bind_patterns(&mut self, patterns: &[HirPattern]) {
+        for p in patterns {
+            self.visit_bounds(p);
+        }
         for pattern in patterns {
             self.bind_pattern(pattern);
         }
@@ -2474,6 +2493,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         for arm in arms {
             self.state.current = base.clone();
             self.state.push_scope();
+            self.visit_bounds(&arm.pattern);
             self.bind_pattern(&arm.pattern);
             if let Some(guard) = &arm.guard {
                 self.visit_expr(guard);
@@ -4906,6 +4926,25 @@ mod tests {
             }])
         );
         assert_eq!(writes("opaque"), BTreeSet::from([MemoryAccess::Unknown]));
+    }
+
+    #[test]
+    fn range_pattern_effects_include_both_bounds() {
+        let program = lower(
+            "defn sample(x: Int, lo: Int, hi: Int) -> Int { term match x { 0 | lo..=hi => 1, _ => 0 }; }",
+        );
+        let view = FactView::new(&program);
+        let callable = callable_id(&program, "sample");
+        let FactStatus::Proven(record) = view.effects_for_callable(callable) else {
+            panic!("missing range effects")
+        };
+        let reads = &record.value().unwrap().reads;
+        for index in 0..3 {
+            assert!(
+                reads.contains(&MemoryAccess::Param { callable, index }),
+                "{index}: {reads:?}"
+            );
+        }
     }
 
     #[test]

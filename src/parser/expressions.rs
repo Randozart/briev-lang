@@ -1323,7 +1323,68 @@ impl<'a> Parser<'a> {
             )
     }
 
+    // 2027-01-01 §11.3.1: disambiguate bindings and constructors before
+    // parsing either endpoint. Nested calls retain ordinary range and bit-or
+    // precedence. Remove this scan if pattern parsing shares a Pratt cursor.
+    fn pattern_delimiter(&self, start: usize) -> usize {
+        let mut depth = 0usize;
+        for (i, (token, _)) in self.tokens.iter().enumerate().skip(start) {
+            match token {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace if depth > 0 => depth -= 1,
+                Token::RParen
+                | Token::RBracket
+                | Token::RBrace
+                | Token::Comma
+                | Token::Semicolon
+                | Token::When
+                | Token::FatArrow
+                | Token::Pipe
+                | Token::DotDot
+                | Token::DotDotEq
+                    if depth == 0 =>
+                {
+                    return i;
+                }
+                _ => {}
+            }
+        }
+        self.tokens.len()
+    }
+
+    fn pattern_endpoint(&mut self, stop: usize) -> Result<Expr, SyntaxError> {
+        let outer = self.pattern_stop.replace(stop);
+        let value = self.parse_expression();
+        self.pattern_stop = outer;
+        let value = value?;
+        if self.pos != stop {
+            return self.error_at_current("expected a single range bound expression");
+        }
+        Ok(value)
+    }
+
     pub(crate) fn parse_pattern(&mut self) -> Result<crate::ast::Pattern, SyntaxError> {
+        let split = self.pattern_delimiter(self.pos);
+        if matches!(
+            self.tokens.get(split),
+            Some((Token::DotDot | Token::DotDotEq, _))
+        ) {
+            let lo = self.pattern_endpoint(split)?;
+            let inclusive = self.eat(&Token::DotDotEq);
+            if !inclusive {
+                self.expect(Token::DotDot)?;
+            }
+            let hi = self.pattern_endpoint(self.pattern_delimiter(self.pos))?;
+            return Ok(if inclusive {
+                crate::ast::Pattern::RangeInclusive(lo, hi)
+            } else {
+                crate::ast::Pattern::Range(lo, hi)
+            });
+        }
+        self.parse_non_range_pattern()
+    }
+
+    fn parse_non_range_pattern(&mut self) -> Result<crate::ast::Pattern, SyntaxError> {
         // 2026-08-22 (spec-conformance plan Phase 4a): a parenthesized
         // pattern is a TUPLE pattern `(p1, p2, …)` — the Bool-tuple form
         // (`(true, true) => …`) and member-wise destructuring. A single
@@ -1404,16 +1465,7 @@ impl<'a> Parser<'a> {
             | Some(Token::BoolTrue)
             | Some(Token::BoolFalse) => {
                 let lit = self.parse_primary()?;
-                // Range pattern: 1..5 (half-open) / 1..=5 (inclusive)
-                if self.eat(&Token::DotDot) {
-                    let end = self.parse_primary()?;
-                    Ok(crate::ast::Pattern::Range(lit, end))
-                } else if self.eat(&Token::DotDotEq) {
-                    let end = self.parse_primary()?;
-                    Ok(crate::ast::Pattern::RangeInclusive(lit, end))
-                } else {
-                    Ok(crate::ast::Pattern::Literal(lit))
-                }
+                Ok(crate::ast::Pattern::Literal(lit))
             }
             _ => self.error_at_current("expected pattern"),
         }

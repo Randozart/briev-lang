@@ -30,6 +30,9 @@ pub struct Parser<'a> {
     /// When the type parser consumes `>>` as a single `>`, it sets this flag
     /// so the next `expect(Gt)` or `eat(Gt)` uses the pending token.
     pub pending_gt: bool,
+    /// 2027-01-01 §11.3.1: only this outer delimiter belongs to the pattern.
+    /// Drop when expressions take an explicit delimiter context.
+    pub(super) pattern_stop: Option<usize>,
     /// 2026-08-04 (Phase 1): names that denote TYPES, pre-scanned from the
     /// token stream. Used to disambiguate the C-style cast `(Type) expr` from
     /// grouping `(expr)` — `(x) - 1` is grouping-minus, `(Int) -1` is a cast.
@@ -86,6 +89,7 @@ impl<'a> Parser<'a> {
             strict_mode: false,
             pending_doc: None,
             pending_gt: false,
+            pattern_stop: None,
             pending_variadic: None,
         };
         p.prescan_known_types();
@@ -927,6 +931,9 @@ impl<'a> Parser<'a> {
 
     /// Consume a token if it matches, without error.
     pub fn eat(&mut self, kind: &Token) -> bool {
+        if self.pattern_stop == Some(self.pos) {
+            return false;
+        }
         // 2026-07-25: Check for pending `>` from `>>` splitting in nested generics.
         if matches!(kind, Token::Gt) && self.pending_gt {
             self.pending_gt = false;

@@ -14,6 +14,7 @@ mod call_literals;
 mod elaboration_scope;
 mod index_assignment;
 mod output_inference;
+mod range_patterns;
 mod validate;
 pub use validate::*;
 
@@ -4726,31 +4727,7 @@ fn infer_binary_op(
         }
     };
 
-    // 2026-08-25 (sized scalars): a fitting literal is IN the specialized
-    // domain — `n + 1`, `[n < 15]` on Int8 — no coercion, no overload needed.
-    // 2026-09-26 (E15): the same admission over quantity fundamentals
-    // (`spec Bits`-rooted declared types — Volt/Amp/Ohm) in EVERY
-    // comparison position: a node body obligation is the same surface as a
-    // postcondition (2026-09-11 fundamentals doctrine, Phase B2).
-    let literal_admitted = literal_fits_sized(&lhs_ty, rhs, ctx.universe)
-        || literal_fits_sized(&rhs_ty, lhs, ctx.universe)
-        || numeral_admits_quantity(&lhs_ty, rhs, ctx.universe)
-        || numeral_admits_quantity(&rhs_ty, lhs, ctx.universe)
-        // 2026-11-20 (wave-6 W6-2, index types): an index-typed operand
-        // admits a plain-Int literal on the other side — the arithmetic
-        // result is the plain carrier type (the index does not stay
-        // bounded through arithmetic), so `xs[i - 1]` is the canonical
-        // last-element read. Without this the UInt-vs-Int spelling check
-        // would reject it.
-        || matches!(lhs_ty, Type::IndexIn(_, _))
-        || matches!(rhs_ty, Type::IndexIn(_, _))
-        // 2026-12-06 (typed-asm plan C4): a bounded value acts as its CARRIER
-        // in arithmetic from either side — the bound is a fact about the
-        // value, not a second representation, so `x << n` with
-        // `n: Int in 0..64` is the plain-Int operator. The result type is the
-        // carrier (a sum of bounded values is not bounded).
-        || carrier_matches(&lhs_ty, &rhs_ty)
-        || carrier_matches(&rhs_ty, &lhs_ty);
+    let literal_admitted = binary_admission((lhs, &lhs_ty), (rhs, &rhs_ty), ctx);
 
     if kind.is_comparison() || kind.is_logical() {
         if lhs_str != rhs_str && !literal_admitted {
@@ -4786,6 +4763,41 @@ fn infer_binary_op(
     require_proven_nonzero_integer_divisor(kind, rhs, &lhs_ty, &rhs_ty, ctx)?;
 
     Ok(result_ty)
+}
+
+// 2027-01-01: share literal and carrier admission with range patterns.
+// Re-inferring the subject for every comparison could repeat flow changes.
+// Keep this shared until typed HIR owns comparison admission.
+fn binary_admission(
+    (lhs, lhs_ty): (&Expr, &Type),
+    (rhs, rhs_ty): (&Expr, &Type),
+    ctx: &TypecheckContext,
+) -> bool {
+    // 2026-08-25 (sized scalars): a fitting literal is IN the specialized
+    // domain — `n + 1`, `[n < 15]` on Int8 — no coercion, no overload needed.
+    // 2026-09-26 (E15): the same admission over quantity fundamentals
+    // (`spec Bits`-rooted declared types — Volt/Amp/Ohm) in EVERY
+    // comparison position: a node body obligation is the same surface as a
+    // postcondition (2026-09-11 fundamentals doctrine, Phase B2).
+    literal_fits_sized(lhs_ty, rhs, ctx.universe)
+        || literal_fits_sized(rhs_ty, lhs, ctx.universe)
+        || numeral_admits_quantity(lhs_ty, rhs, ctx.universe)
+        || numeral_admits_quantity(rhs_ty, lhs, ctx.universe)
+        // 2026-11-20 (wave-6 W6-2, index types): an index-typed operand
+        // admits a plain-Int literal on the other side — the arithmetic
+        // result is the plain carrier type (the index does not stay
+        // bounded through arithmetic), so `xs[i - 1]` is the canonical
+        // last-element read. Without this the UInt-vs-Int spelling check
+        // would reject it.
+        || matches!(lhs_ty, Type::IndexIn(_, _))
+        || matches!(rhs_ty, Type::IndexIn(_, _))
+        // 2026-12-06 (typed-asm plan C4): a bounded value acts as its CARRIER
+        // in arithmetic from either side — the bound is a fact about the
+        // value, not a second representation, so `x << n` with
+        // `n: Int in 0..64` is the plain-Int operator. The result type is the
+        // carrier (a sum of bounded values is not bounded).
+        || carrier_matches(lhs_ty, rhs_ty)
+        || carrier_matches(rhs_ty, lhs_ty)
 }
 
 /// Infer the type of a unary operation.
@@ -4865,21 +4877,21 @@ fn infer_match(
     // 1. The coverage domain. Closed = every value is accounted for by
     //    naming its member: structural sums (their members) and nominal
     //    enums (their `__variant_*` slots). Everything else is open and
-    //    demands a `_` arm.
+    //    requires an unguarded fallback unless interval coverage is proven.
     let domain: MatchDomain = match_domain_of(&matched_ty, ctx);
 
     let mut covered: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut saw_catchall = false;
+    let mut saw_catchall = range_patterns::covers(expr, arms, ctx);
     let mut result_ty: Option<Type> = None;
 
+    let entry_facts = ctx.known_facts.clone();
     for arm in arms {
         // 2026-10-26: arm-local facts must not leak into sibling arms. A
         // terminating guard in one arm (e.g. `when discard { term ... }`)
         // otherwise refutes the opposite guard in the next arm.
-        let fact_base = ctx.known_facts.len();
-        let mut saved: Vec<(String, Option<Type>)> = Vec::new();
         let mut binds: Vec<(String, Type)> = Vec::new();
 
+        range_patterns::check(&arm.pattern, expr, &matched_ty, ctx)?;
         // 2a. Pattern-level checks + coverage contribution.
         match &arm.pattern {
             crate::ast::Pattern::Wildcard | crate::ast::Pattern::Binding(_) => {
@@ -4906,7 +4918,6 @@ fn infer_match(
                 if arm.guard.is_none() {
                     covered.insert(id);
                 }
-                binds.push((name.clone(), (**member).clone()));
             }
             crate::ast::Pattern::EnumVariant(name, subpats) => {
                 // 2026-08-26 (qualified enum paths): the domain lists BARE
@@ -4993,23 +5004,8 @@ fn infer_match(
             }
             _ => {}
         }
-        for (n, t) in &binds {
-            saved.push((n.clone(), ctx.bindings.get(n).cloned()));
-            ctx.bindings.insert(n.clone(), t.clone());
-        }
-        let guard_ty = arm.guard.as_ref().map(|guard| infer_type_only(guard, ctx));
-        let ty = infer_type_only(&arm.body, ctx);
-        ctx.known_facts.truncate(fact_base);
-        for (n, prev) in saved {
-            match prev {
-                Some(p) => {
-                    ctx.bindings.insert(n, p);
-                }
-                None => {
-                    ctx.bindings.remove(&n);
-                }
-            }
-        }
+        let (guard_ty, ty) = infer_arm_values(arm, &binds, ctx);
+        retain_entry_facts(&mut ctx.known_facts, &entry_facts);
         if let Some(guard_ty) = guard_ty {
             let guard_ty = guard_ty?;
             if !types_compatible(&Type::bool_(), &guard_ty, ctx) {
@@ -5055,7 +5051,7 @@ fn infer_match(
     }
 
     // 4. Exhaustiveness (SPEC §11.3): a CLOSED scrutinee must cover every
-    //    member or end with `_`. An OPEN scrutinee must end with `_` —
+    //    member or end with `_`. An OPEN scrutinee needs proof or a fallback —
     //    literal arms alone can never account for the whole domain. A
     //    guarded arm never closes coverage (its condition is unknown), so
     //    only unguarded contributions count toward exhaustiveness.
@@ -5115,6 +5111,55 @@ fn infer_match(
     }
 
     Ok(result_ty.unwrap_or_else(Type::void))
+}
+
+// A bound or guard may have killed an earlier fact. A length-only
+// rollback would then let its replacement escape to the next arm.
+// Restore by identity until facts are versioned in HIR (2027-01-01).
+fn retain_entry_facts(current: &mut Vec<Expr>, entry: &[Expr]) {
+    if current.starts_with(entry) {
+        current.truncate(entry.len());
+    } else {
+        current.retain(|fact| entry.contains(fact));
+    }
+}
+
+// 2027-01-01: an arm binder may hide a parameter with the same type.
+// Its entry inequalities belong to the outer binding. Retire the mask
+// when callgate facts carry HIR binding IDs.
+fn infer_arm_values(
+    arm: &MatchArm,
+    binds: &[(String, Type)],
+    ctx: &mut TypecheckContext,
+) -> (Option<Result<Type, TypeError>>, Result<Type, TypeError>) {
+    let mut saved = Vec::new();
+    let mut hidden = Vec::new();
+    for (n, t) in binds {
+        ctx.known_facts.retain(|f| {
+            if !crate::proof_engine::callgate::mentions(f, n) {
+                return true;
+            }
+            hidden.push(f.clone());
+            false
+        });
+        saved.push((
+            n.clone(),
+            ctx.bindings.insert(n.clone(), t.clone()),
+            ctx.local_shadows.insert(n.clone()),
+        ));
+    }
+    let guard_ty = arm.guard.as_ref().map(|guard| infer_type_only(guard, ctx));
+    let ty = infer_type_only(&arm.body, ctx);
+    for (n, prev, fresh) in saved.into_iter().rev() {
+        ctx.known_facts
+            .retain(|f| !crate::proof_engine::callgate::mentions(f, &n));
+        if fresh {
+            ctx.local_shadows.remove(&n);
+        }
+        crate::ast_helpers::restore_binding(&mut ctx.bindings, &n, prev);
+    }
+    ctx.known_facts.extend(hidden);
+    (guard_ty, ty)
 }
 
 /// The coverage domain of a match scrutinee (SPEC §11.3).
@@ -11407,6 +11452,7 @@ pub(crate) fn substitute_expr_types(expr: &mut Expr, subst: &HashMap<String, Typ
 }
 
 fn substitute_match_arm(arm: &mut crate::ast::MatchArm, subst: &HashMap<String, Type>) {
+    range_patterns::for_bounds(&mut arm.pattern, &mut |e| substitute_expr_types(e, subst));
     if let crate::ast::Pattern::TypedBinding(_, ty) = &mut arm.pattern {
         *ty = Box::new(substitute_type(ty, subst));
     }

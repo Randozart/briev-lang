@@ -12733,9 +12733,76 @@ impl LlvmBackend {
         }
     }
 
+    // 2027-01-01 §11.3.1: a terminating bound has no result. Continue
+    // building the remaining dispatch in a predecessor-free block so a
+    // sibling arm can still reach it through its own edge. Retire when
+    // conditions return branch targets instead of registers.
+    fn pattern_interval<E>(
+        &mut self,
+        output: (&mut String, &str),
+        value: ScrutRef<'_>,
+        bounds: (&E, &E, bool),
+        mut emit: impl FnMut(&mut Self, &mut String, &E) -> TypedRegister,
+    ) -> String {
+        let (out, indent) = output;
+        let lo = emit(self, out, bounds.0);
+        if self.fun.terminated {
+            return self.after_pattern_exit(out);
+        }
+        let hi = emit(self, out, bounds.1);
+        if self.fun.terminated {
+            return self.after_pattern_exit(out);
+        }
+        let subject = TypedRegister {
+            name: value.reg.to_owned(),
+            ty: value.ty.clone(),
+        };
+        self.emit_range_condition(out, indent, &subject, (&lo, &hi), bounds.2)
+    }
+
+    fn after_pattern_exit(&mut self, out: &mut String) -> String {
+        let label = format!(".pattern_dead_{}", self.fun.txn_counter);
+        self.fun.txn_counter += 1;
+        writeln!(out, "{label}:").ok();
+        self.fun.cur_block = Some(label);
+        self.fun.terminated = false;
+        self.fun.invalidate_state_value_cache();
+        "false".into()
+    }
+
+    // 2027-01-01 §11.3.1: alternatives are lazy. Dedicated true and false
+    // predecessors keep the phi valid even when a bound emits nested blocks.
+    // Replace with a shared branch-target API when patterns lower directly.
+    fn pattern_any<P>(
+        &mut self,
+        out: &mut String,
+        alts: &[P],
+        mut emit: impl FnMut(&mut Self, &mut String, &P) -> String,
+    ) -> String {
+        let id = self.fun.txn_counter;
+        self.fun.txn_counter += 1;
+        let hit = format!(".alt_hit_{id}");
+        let done = format!(".alt_done_{id}");
+        for (i, p) in alts.iter().enumerate() {
+            let c = emit(self, out, p);
+            let next = format!(".alt_next_{id}_{i}");
+            writeln!(out, "  br i1 {c}, label %{hit}, label %{next}\n{next}:").ok();
+            self.fun.cur_block = Some(next);
+            self.fun.invalidate_state_value_cache();
+        }
+        let miss = format!(".alt_miss_{id}");
+        writeln!(
+            out,
+            "  br label %{miss}\n{hit}:\n  br label %{done}\n{miss}:\n  br label %{done}\n{done}:"
+        )
+        .ok();
+        self.fun.cur_block = Some(done);
+        let result = self.fun.gen_reg();
+        writeln!(out, "  {result} = phi i1 [true, %{hit}], [false, %{miss}]").ok();
+        result
+    }
+
     /// Emit the i1 condition a pattern matches the scrutinee register.
-    /// Unimplemented patterns (Tuple/EnumVariant) emit `false` — the arm is
-    /// never taken (documented boundary; the interpreter handles all forms).
     pub(crate) fn emit_pattern_condition(
         &mut self,
         pat: &crate::ast::Pattern,
@@ -12865,27 +12932,22 @@ impl LlvmBackend {
                 })
             }
             crate::ast::Pattern::Range(start, end)
-            | crate::ast::Pattern::RangeInclusive(start, end) => {
-                let ls = self.emit_expr(out, start, indent);
-                let le = self.emit_expr(out, end, indent);
-                let inclusive = matches!(pat, crate::ast::Pattern::RangeInclusive(_, _));
-                let value = TypedRegister {
-                    name: scrut.to_string(),
-                    ty: scrut_ty.clone(),
-                };
-                self.emit_range_condition(out, indent, &value, (&ls, &le), inclusive)
-            }
-            crate::ast::Pattern::Multi(alts) => {
-                let mut r = self.fun.gen_reg();
-                writeln!(out, "{}{} = icmp eq i64 1, 0", indent, r).ok();
-                for alt in alts {
-                    let c = self.emit_pattern_condition(alt, scrut, scrut_ty, out, indent);
-                    let next = self.fun.gen_reg();
-                    writeln!(out, "{}{} = or i1 {}, {}", indent, next, r, c).ok();
-                    r = next;
-                }
-                r
-            }
+            | crate::ast::Pattern::RangeInclusive(start, end) => self.pattern_interval(
+                (out, indent),
+                ScrutRef {
+                    reg: scrut,
+                    ty: scrut_ty,
+                },
+                (
+                    start,
+                    end,
+                    matches!(pat, crate::ast::Pattern::RangeInclusive(..)),
+                ),
+                |this, out, e| this.emit_expr(out, e, indent),
+            ),
+            crate::ast::Pattern::Multi(alts) => self.pattern_any(out, alts, |this, out, p| {
+                this.emit_pattern_condition(p, scrut, scrut_ty, out, indent)
+            }),
         }
     }
 
@@ -13292,39 +13354,29 @@ impl LlvmBackend {
                 condition
             }
             K::Tuple(subpats) => self.emit_hir_tuple_pattern_condition(out, indent, subpats, scrut),
-            K::Range(start, end) | K::RangeInclusive(start, end) => {
-                let ls = self
-                    .emit_hir_operand(out, start, indent)
-                    .expect("lossless range endpoint");
-                let le = self
-                    .emit_hir_operand(out, end, indent)
-                    .expect("lossless range endpoint");
-                let inclusive = matches!(pat.kind, K::RangeInclusive(..));
-                let value = TypedRegister {
-                    name: scrut.to_string(),
-                    ty: scrut_ty.clone(),
-                };
-                self.emit_range_condition(out, indent, &value, (&ls, &le), inclusive)
-            }
-            K::Multi(alts) => {
-                let mut r = self.fun.gen_reg();
-                writeln!(out, "{}{} = icmp eq i64 1, 0", indent, r).ok();
-                for alt in alts {
-                    let c = self.emit_hir_pattern_condition(
-                        alt,
-                        ScrutRef {
-                            reg: scrut,
-                            ty: scrut_ty,
-                        },
-                        out,
-                        indent,
-                    );
-                    let next = self.fun.gen_reg();
-                    writeln!(out, "{}{} = or i1 {}, {}", indent, next, r, c).ok();
-                    r = next;
-                }
-                r
-            }
+            K::Range(start, end) | K::RangeInclusive(start, end) => self.pattern_interval(
+                (out, indent),
+                ScrutRef {
+                    reg: scrut,
+                    ty: scrut_ty,
+                },
+                (start, end, matches!(pat.kind, K::RangeInclusive(..))),
+                |this, out, e| {
+                    this.emit_hir_operand(out, e, indent)
+                        .expect("lossless range endpoint")
+                },
+            ),
+            K::Multi(alts) => self.pattern_any(out, alts, |this, out, p| {
+                this.emit_hir_pattern_condition(
+                    p,
+                    ScrutRef {
+                        reg: scrut,
+                        ty: scrut_ty,
+                    },
+                    out,
+                    indent,
+                )
+            }),
         }
     }
 

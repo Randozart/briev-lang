@@ -3875,11 +3875,18 @@ unguarded ranges above cover every permitted value. If coverage cannot
 be proved, require an unguarded fallback such as `_ => 0` or sufficient
 contractual evidence. Partial overlap is legal and preserves arm order.
 
-**Implementation status (2027-01-01).** Dynamic bounds are specified.
-The current parser does not accept a variable as the lower bound.
-For a variable upper bound the interpreter and native backend can
-disagree. Use a binding with a `when` guard for stable, effect-free
-dynamic comparisons until both paths implement this section.
+Within a `|` arm, try alternatives from left to right and stop at
+the first match. A failed guard continues with the next arm. Parenthesize
+a bitwise OR inside a bound to distinguish it from the next alternative.
+
+**Implementation status (2027-01-01).** The interpreter and native LLVM
+backend support numeric range expressions in scalar matches, including
+alternatives. A range inside a tuple or enum payload currently requires
+a separate match on the extracted value. The checker can prove coverage
+for a leading sequence of unguarded integer ranges over literals and
+stable `defn` parameters. Other cases may require an explicit fallback.
+The separate verifier for scalar field postconditions still requires
+literal endpoints.
 
 #### `term` in callables and reactor bodies
 

@@ -7,11 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
-**[Range proofs and ownership costs](plans/2027-01-01-120814-range-proofs-and-read-costs.md).**
-[Dynamic range patterns](../spec/SPEC.md#1131-dynamic-range-patterns)
-are specified. Scalar field proofs handle checked integer literal bounds.
-Variable lower bounds still fail parsing, and variable upper bounds can
-produce different interpreter and native results.
+**[Dynamic range execution](plans/2027-01-01-143218-dynamic-range-execution.md).**
+Scalar [range patterns](../spec/SPEC.md#1131-dynamic-range-patterns)
+accept expressions on both sides. Interpreter and native tests cover
+evaluation order, exits, guards, alternatives and integer contract coverage.
+[Scalar field proofs](plans/2027-01-01-120814-range-proofs-and-read-costs.md)
+remain limited to literal endpoints.
 
 **[Integer patterns and ordered page experiment](plans/2027-01-01-110305-literal-patterns-and-page-cursors.md).**
 The private scalar verifier checks literal equality and optional guards
@@ -378,11 +379,11 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Implement dynamic range endpoints across parsing,
-type checking, HIR, interpreter and backends. Check evaluation once
-per reached endpoint in source order, including effectful expressions
-where allowed. Prove coverage from unguarded arms and established facts.
-Require parity on both variable bounds before expanding scalar proofs.
+**Verification.** Extend scalar field proofs to stable dynamic endpoints
+using checked binding identities. Never replay a bound to prove it.
+Prove additional unguarded coverage across alternatives and guards only
+when effects cannot invalidate the facts. Support nested ranges after
+tuple and variant tests can dispatch on the extracted payloads.
 
 **Compilation speed.** Separate raw and named field contributions
 within wide reads. Lookup, admission and duplicate suppression together

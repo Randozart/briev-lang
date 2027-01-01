@@ -1,11 +1,17 @@
-## 2027-01-01 — Dynamic range endpoints disagree across execution paths
+## 2027-01-01 — Dynamic range endpoints disagreed across execution paths
 
 For `match x { 1..high => 7, _ => 0 }` with `x = 2` and `high = 3`,
 the interpreter returned zero and optimized native code returned seven.
-The parser also reads `low` in `low..high` as a binding and expects
+The parser also read `low` in `low..high` as a binding and expected
 an arrow. [SPEC §11.3.1](spec/SPEC.md#1131-dynamic-range-patterns)
 requires both endpoints to be evaluated on reaching the pattern.
-[Probe and implementation status](docs/plans/2027-01-01-120814-range-proofs-and-read-costs.md).
+[Original probes](docs/plans/2027-01-01-120814-range-proofs-and-read-costs.md).
+
+[Fixed for scalar matches](docs/plans/2027-01-01-143218-dynamic-range-execution.md).
+The interpreter evaluates both bounds in the live environment. Native
+alternatives skip later bounds after a hit. An exit inside a bound now
+reaches the reactor boundary and produces no comparison against an
+undefined register. Nested payload ranges receive a diagnostic.
 
 ## 2027-01-01 — Checked range patterns skipped endpoint obligations
 

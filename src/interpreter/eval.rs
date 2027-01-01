@@ -2664,7 +2664,9 @@ fn eval_match(
         // partial bindings). On success install its bindings on the live map.
         // pattern_match only inserts bindings; it never reads existing ones.
         let mut scratch = HashMap::with_capacity(4);
-        if !pattern_match(&arm.pattern, &val, &mut scratch) {
+        if !match_with_bounds(&arm.pattern, &val, &mut scratch, &mut |e| {
+            eval_expr(e, heap, bindings, functions).map(Some)
+        })? {
             continue;
         }
         let scope = BindingScope::install(bindings, &scratch);
@@ -2728,7 +2730,18 @@ impl BindingScope {
 /// scratch binding map per arm. `EnumVariant` matches the derive CEGIS
 /// `Sum { name, payload }` carrier; `Tuple` matches `Product`.
 pub fn pattern_match(pat: &Pattern, val: &Value, bindings: &mut HashMap<String, Value>) -> bool {
-    match pat {
+    match_with_bounds(pat, val, bindings, &mut |e| Ok(literal_pattern_value(e))).unwrap_or(false)
+}
+
+// 2027-01-01 §11.3.1: keep binding scratch separate from the live evaluation
+// environment until the whole pattern succeeds. The literal API has no heap.
+fn match_with_bounds(
+    pat: &Pattern,
+    val: &Value,
+    bindings: &mut HashMap<String, Value>,
+    bound: &mut dyn FnMut(&Expr) -> Result<Option<Value>, RuntimeError>,
+) -> Result<bool, RuntimeError> {
+    Ok(match pat {
         Pattern::Wildcard => true,
         Pattern::Binding(name) => {
             bindings.insert(name.clone(), val.clone());
@@ -2752,63 +2765,56 @@ pub fn pattern_match(pat: &Pattern, val: &Value, bindings: &mut HashMap<String, 
             Some(lv) => &lv == val,
             None => false,
         },
-        // 2026-08-06: `start..end` is a half-open range (SPEC §16.4) — matches
-        // n in [start, end). Integer ranges only; float/non-integer values
-        // fail to match.
-        Pattern::Range(start, end) => {
-            let s = match literal_pattern_value(start).and_then(|v| v.as_i64()) {
-                Some(n) => n,
-                None => return false,
+        Pattern::Range(start, end) | Pattern::RangeInclusive(start, end) => {
+            let (Some(lo), Some(hi)) = (bound(start)?, bound(end)?) else {
+                return Ok(false);
             };
-            let e = match literal_pattern_value(end).and_then(|v| v.as_i64()) {
-                Some(n) => n,
-                None => return false,
-            };
-            val.as_i64().is_some_and(|n| s <= n && n < e)
+            ordered_compare(&lo, val, |a, b| a <= b, |a, b| a <= b)
+                && if matches!(pat, Pattern::RangeInclusive(..)) {
+                    ordered_compare(val, &hi, |a, b| a <= b, |a, b| a <= b)
+                } else {
+                    ordered_compare(val, &hi, |a, b| a < b, |a, b| a < b)
+                }
         }
-        // 2026-08-06 (Phase 7): inclusive `a..=b` — n in [start, end].
-        Pattern::RangeInclusive(start, end) => {
-            let s = match literal_pattern_value(start).and_then(|v| v.as_i64()) {
-                Some(n) => n,
-                None => return false,
-            };
-            let e = match literal_pattern_value(end).and_then(|v| v.as_i64()) {
-                Some(n) => n,
-                None => return false,
-            };
-            val.as_i64().is_some_and(|n| s <= n && n <= e)
-        }
-        Pattern::Multi(ps) => ps.iter().any(|sp| pattern_match(sp, val, bindings)),
-        Pattern::Tuple(pats) => {
-            let items = match val {
-                Value::Product { fields, .. } => fields,
-                _ => return false,
-            };
-            items.len() == pats.len()
-                && pats
-                    .iter()
-                    .zip(items.iter())
-                    .all(|(p, item)| pattern_match(p, item, bindings))
-        }
-        Pattern::EnumVariant(name, subpats) => match val {
-            Value::Sum {
-                name: cname,
-                payload: fields,
-            } => {
-                // 2026-08-26 (qualified enum paths): compare by LAST segment
-                // so `Res::Ok` patterns match bare-tagged sums and vice versa.
-                let pat_last = name.rsplit("::").next().unwrap_or(name);
-                let val_last = cname.rsplit("::").next().unwrap_or(cname);
-                pat_last == val_last
-                    && fields.len() == subpats.len()
-                    && subpats
-                        .iter()
-                        .zip(fields.iter())
-                        .all(|(p, field)| pattern_match(p, field, bindings))
+        Pattern::Multi(ps) => {
+            for sp in ps {
+                let mut trial = HashMap::new();
+                if match_with_bounds(sp, val, &mut trial, bound)? {
+                    bindings.extend(trial);
+                    return Ok(true);
+                }
             }
-            _ => false,
-        },
+            false
+        }
+        Pattern::Tuple(_) | Pattern::EnumVariant(..) => match_fields(pat, val, bindings, bound)?,
+    })
+}
+
+fn match_fields(
+    pat: &Pattern,
+    val: &Value,
+    bindings: &mut HashMap<String, Value>,
+    bound: &mut dyn FnMut(&Expr) -> Result<Option<Value>, RuntimeError>,
+) -> Result<bool, RuntimeError> {
+    let (patterns, values) = match (pat, val) {
+        (Pattern::Tuple(ps), Value::Product { fields, .. }) => (ps, fields),
+        // Qualified paths and bare tags denote the same variant.
+        (Pattern::EnumVariant(name, ps), Value::Sum { name: tag, payload })
+            if name.rsplit("::").next() == tag.rsplit("::").next() =>
+        {
+            (ps, payload)
+        }
+        _ => return Ok(false),
+    };
+    if patterns.len() != values.len() {
+        return Ok(false);
     }
+    for (p, v) in patterns.iter().zip(values.iter()) {
+        if !match_with_bounds(p, v, bindings, bound)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The value a literal pattern denotes — no evaluation, only literals.

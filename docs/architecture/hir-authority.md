@@ -339,6 +339,25 @@ Internal checks may run repeatedly. Each scheduled language observer runs once a
 
 The HIR can contain unknown or conditional facts. A verified programme need not have answered every possible optimization question. Preserve the general path when optional evidence is incomplete. An unresolved semantic requirement, unsafe ownership ambiguity or mandatory resource guarantee cannot be bypassed this way.
 
+## Range pattern evaluation
+
+[Dynamic ranges](../../spec/SPEC.md#1131-dynamic-range-patterns) retain
+two expression nodes. Collect reads and effects for both before installing
+arm bindings. Effect summaries include potential reads even when an earlier
+alternative can win. Runtime dispatch must skip those reads on a hit.
+Both LLVM entry paths share the interval and alternative control flow.
+A terminating bound has no result register. The condition builder resumes
+in a block without incoming edges so other branches remain well formed.
+
+The checker uses the subject type once and shares operand admission with
+binary comparisons. For a stable integer interval, a proven lower test
+lets the next arm assume the complement of the upper test on a miss.
+Only the coverage query receives that fact. Shadowing masks outer facts.
+Stop before a guard or an unstable expression can change the operands.
+Generalizing this proof requires resolved binding identity and evidence
+that the relevant versions survive each path. See the
+[execution plan](../plans/2027-01-01-143218-dynamic-range-execution.md).
+
 ## Bindings and flow
 
 In the [guard example](../../spec/SPEC.md#112-when), the first assignment updates the existing integer. The later Boolean declaration introduces a different identity. On block exit, remove the Boolean from lexical lookup while carrying the updated integer along the taken edge. Join that version with the skipped path. Restoring a saved copy of the complete pre-guard state would lose the write and could resurrect a consumed resource.

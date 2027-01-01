@@ -247,10 +247,9 @@ fn count_expr(expr: &HirExpr, counts: &mut UnsupportedCounts) {
 
 fn count_pattern(pattern: &HirPattern, counts: &mut UnsupportedCounts) {
     match &pattern.kind {
-        HirPatternKind::Literal(expr)
-        | HirPatternKind::Range(expr, _)
-        | HirPatternKind::RangeInclusive(expr, _) => count_expr(expr, counts),
-        HirPatternKind::Range(_, second) | HirPatternKind::RangeInclusive(_, second) => {
+        HirPatternKind::Literal(expr) => count_expr(expr, counts),
+        HirPatternKind::Range(first, second) | HirPatternKind::RangeInclusive(first, second) => {
+            count_expr(first, counts);
             count_expr(second, counts);
         }
         HirPatternKind::EnumVariant(_, pats)

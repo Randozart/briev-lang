@@ -72,7 +72,9 @@ pub(super) fn expression_match(
     for arm in arms {
         let saved = ctx.bindings.clone();
         let facts = ctx.known_facts.clone();
+        range_patterns::for_bounds(&mut arm.pattern, &mut |e| elaborate_expr(e, ctx, errors));
         let payload_bindings = bindings(&arm.pattern, &matched, ctx);
+        hide_binding_facts(&payload_bindings, ctx);
         ctx.bindings.extend(payload_bindings);
         if let Some(guard) = &mut arm.guard {
             elaborate_expr(guard, ctx, errors);
@@ -80,5 +82,12 @@ pub(super) fn expression_match(
         elaborate_expr(&mut arm.body, ctx, errors);
         ctx.bindings = saved;
         ctx.known_facts = facts;
+    }
+}
+
+fn hide_binding_facts(bindings: &[(String, Type)], ctx: &mut TypecheckContext) {
+    for (n, _) in bindings {
+        ctx.known_facts
+            .retain(|f| !crate::proof_engine::callgate::mentions(f, n));
     }
 }

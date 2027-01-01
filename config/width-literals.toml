@@ -96,7 +96,7 @@
 "collection_assignment.rs" = 10
 "context.rs" = 8
 "dispatch.rs" = 16
-"emit_expr.rs" = 416
+"emit_expr.rs" = 414
 "emit_hir_stmt.rs" = 5
 "emit_stmt.rs" = 67
 "emit_toplevel.rs" = 288
