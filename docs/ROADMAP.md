@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Range proofs and ownership costs](plans/2027-01-01-120814-range-proofs-and-read-costs.md).**
+[Dynamic range patterns](../spec/SPEC.md#1131-dynamic-range-patterns)
+are specified. Scalar field proofs handle checked integer literal bounds.
+Variable lower bounds still fail parsing, and variable upper bounds can
+produce different interpreter and native results.
+
 **[Integer patterns and ordered page experiment](plans/2027-01-01-110305-literal-patterns-and-page-cursors.md).**
 The private scalar verifier checks literal equality and optional guards
 in source order. The ownership cursor preserved reference answers but
@@ -372,14 +378,17 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Probe checked integer ranges, including endpoint
-semantics and empty intervals. Keep ranges outside scalar projection
-until interpreter and backend behavior agree.
+**Verification.** Implement dynamic range endpoints across parsing,
+type checking, HIR, interpreter and backends. Check evaluation once
+per reached endpoint in source order, including effectful expressions
+where allowed. Prove coverage from unguarded arms and established facts.
+Require parity on both variable bounds before expanding scalar proofs.
 
-**Compilation speed.** Measure how much time wide reads spend on raw
-slot selection, positive identity probes and union accumulation. The
-ordered cursor alone failed the two-root criterion. Keep persistent graph
-caching deferred.
+**Compilation speed.** Separate raw and named field contributions
+within wide reads. Lookup, admission and duplicate suppression together
+cost more than selection or union in all six instrumented runs. Measure
+each before changing the identity cache. Keep persistent graph caching
+deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

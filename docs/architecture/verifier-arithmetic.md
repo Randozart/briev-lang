@@ -441,13 +441,23 @@ shadowing, modified declarations, control transfers and refutable
 patterns decline this single-arm reduction.
 
 For an ordered match with at most 64 arms, each non-final arm must be
-a guarded wildcard, guarded plain binding or integer literal with an
-optional guard. The last must be an unguarded wildcard. An integer
-pattern requires the same decimal value in source and HIR and the
+a guarded wildcard, a guarded plain binding, an integer literal or
+an integer range. Literals and ranges may have guards. The last must be
+an unguarded wildcard. An integer literal pattern requires the same decimal value in source and HIR and the
 literal must have the field's checked type. The effective condition
 is equality with that field, conjoined with the guard when present.
 A failed guard leaves later occurrences of the same literal eligible.
-Ranges and alternatives remain unsupported.
+A range needs two such literal witnesses and matching source and HIR
+range kinds. For a field value `v`, use `v >= lo && v < hi` for `lo..hi`
+and `v >= lo && v <= hi` for `lo..=hi`. Compare the upper bound directly
+even at the largest signed word. Equal half-open bounds and descending
+bounds never select an arm. The guard further restricts membership.
+Alternatives and [dynamic endpoints](../../spec/SPEC.md#1131-dynamic-range-patterns)
+remain outside this projection. Before admitting dynamic expressions,
+preserve which evaluation produced each endpoint value and prove
+that later reads still denote it.
+See the [range controls](../../tests/verify_report.rs) and
+[interpreter and native checks](../../tests/interpreter_corpus_parity.rs).
 
 Each projected guard and arm result can combine Boolean literals and
 scalar comparisons with `!`, `&&` and `||`. Comparisons take the checked

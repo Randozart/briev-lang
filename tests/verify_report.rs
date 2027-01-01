@@ -632,7 +632,7 @@ fn literal_field_patterns_require_both_equality_and_guard() {
          defn bad_guard(a: Sample) [true][match a.value {
              1 when false => true, 1 => false, _ => true
          }] -> Int { term a.value; };
-         defn unsupported(a: Sample) [true][match a.value {
+         defn unsupported(a: Sample) [true][match a.value + 1 {
              1..3 => term > 0, _ => true
          }] -> Int { term a.value; };");
     let report: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -650,6 +650,45 @@ fn literal_field_patterns_require_both_equality_and_guard() {
     );
     if briev_verify::smt::is_z3_available() {
         for name in ["zero", "retry", "overlap"] {
+            assert_eq!(declaration(&report, name)["proof"], "independent", "{name}");
+        }
+    }
+}
+
+#[test]
+fn field_ranges_preserve_endpoints_guards_and_empty_intervals() {
+    let (code, json) = run("obj Sample { value: Int; };
+        defn bounds(a: Sample) [true][match a.value {
+            1..3 => term >= 1 && term < 3, _ => term < 1 || term >= 3
+        }] -> Int { term a.value; };
+        defn guarded(a: Sample) [true][match a.value {
+            1..=3 when a.value != 2 => term != 2,
+            1..=3 => term == 2, _ => term < 1 || term > 3
+        }] -> Int { term a.value; };
+        defn empty_ranges(a: Sample) [true][match a.value {
+            2..2 => false, 3..1 => false, 4..=2 => false, _ => true
+        }] -> Int { term a.value; };
+        defn maximum(a: Sample) [true][match a.value {
+            9223372036854775807..=9223372036854775807 => term == 9223372036854775807,
+            _ => term != 9223372036854775807
+        }] -> Int { term a.value; };
+        defn open_edge(a: Sample) [true][match a.value {
+            1..3 => true, 3 => false, _ => true
+        }] -> Int { term a.value; };
+        defn closed_edge(a: Sample) [true][match a.value {
+            1..=3 => term < 3, _ => true
+        }] -> Int { term a.value; };");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(code, 0);
+    for name in ["open_edge", "closed_edge"] {
+        assert_eq!(
+            declaration(&report, name)["obligations"][0]["verdict"],
+            "unproven",
+            "{name}"
+        );
+    }
+    if briev_verify::smt::is_z3_available() {
+        for name in ["bounds", "guarded", "empty_ranges", "maximum"] {
             assert_eq!(declaration(&report, name)["proof"], "independent", "{name}");
         }
     }

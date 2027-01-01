@@ -1307,6 +1307,12 @@ representation. The [ordered page trial](../plans/2027-01-01-110305-literal-patt
 matched all reference unions. Balanced repeats improved one application
 root but slowed the other. Keep exact binary search for membership.
 
+The [wide read profile](../plans/2027-01-01-120814-range-proofs-and-read-costs.md)
+places the largest measured cost between slot selection and union.
+This includes fetching source facts, checking existing identities,
+admitting new ones and suppressing repeated contributions. A named
+read also visits raw slots. Its total cannot isolate field-map costs.
+
 Raw and aggregate identities stay directly indexed by root. A cached identity can skip loading the
 source value only if its exact representative already contributed during
 this read. Debug builds recheck equality. Never use hash iteration order

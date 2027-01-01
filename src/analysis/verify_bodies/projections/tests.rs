@@ -349,3 +349,41 @@ fn literal_equality_requires_checked_value_type_and_guard() {
         assert!(project(&changed).is_none(), "change {change}");
     }
 }
+
+#[test]
+fn ranges_require_both_endpoint_witnesses_and_matching_inclusivity() {
+    use crate::hir::pattern::HirPatternKind as H;
+    let items = parse_raw_items(
+        "obj Sample { value: Int; };
+         defn get(a: Sample) [true][match a.value { 2..=4 => term >= 2, _ => true }] -> Int { term a.value; };",
+    );
+    let universe = TypeUniverse::new();
+    let model = BodyTypeModel::new(&items, &universe, 64);
+    let (program, origins) =
+        crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
+    let project =
+        |p: &HirProgram| Projections::new(&items, p, &origins, &model).project(1, &items[1]);
+    assert!(project(&program).is_some());
+    for change in 0..5 {
+        let mut changed = program.clone();
+        let contract = changed.callables[origins[1].start]
+            .contract
+            .as_mut()
+            .unwrap();
+        let E::Match { arms, .. } = &mut contract.post.kind else {
+            panic!()
+        };
+        let kind = &mut arms[0].pattern.kind;
+        let H::RangeInclusive(lo, hi) = kind else {
+            panic!()
+        };
+        match change {
+            0 => lo.kind = E::Literal(HirLiteral::Int(1)),
+            1 => hi.kind = E::Literal(HirLiteral::Int(5)),
+            2 => lo.ty = None,
+            3 => hi.ty = Some(Type::bool_()),
+            _ => *kind = H::Range(lo.clone(), hi.clone()),
+        }
+        assert!(project(&changed).is_none(), "change {change}");
+    }
+}

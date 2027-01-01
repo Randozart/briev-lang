@@ -1,3 +1,19 @@
+## 2027-01-01 — Dynamic range endpoints disagree across execution paths
+
+For `match x { 1..high => 7, _ => 0 }` with `x = 2` and `high = 3`,
+the interpreter returned zero and optimized native code returned seven.
+The parser also reads `low` in `low..high` as a binding and expects
+an arrow. [SPEC §11.3.1](spec/SPEC.md#1131-dynamic-range-patterns)
+requires both endpoints to be evaluated on reaching the pattern.
+[Probe and implementation status](docs/plans/2027-01-01-120814-range-proofs-and-read-costs.md).
+
+## 2027-01-01 — Checked range patterns skipped endpoint obligations
+
+For a getter returning its field, `1..3 => true, 3 => false, _ => true`
+skipped the postcondition. The [range controls](docs/plans/2027-01-01-120814-range-proofs-and-read-costs.md)
+now report the counterexample at three as unproven and prove the
+corresponding valid open and closed intervals.
+
 ## 2027-01-01 — Literal field matches skipped verification
 
 A getter returning its field skipped the claim

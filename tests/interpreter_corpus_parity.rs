@@ -242,3 +242,30 @@ fn interpreter_and_native_agree_on_corpus_results() {
         );
     }
 }
+
+#[test]
+fn integer_range_endpoints_and_order_agree() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ranges.bv");
+    let src = r#"
+defn classify(x: Int) -> Int {
+    term match x {
+        2..2 => 100,
+        4..=2 => 100,
+        2..4 when x == 3 => 2,
+        2..4 => 1,
+        4..=4 => 4,
+        4..=6 => 8,
+        9223372036854775807..=9223372036854775807 => 16,
+        _ => 0
+    };
+};
+node entry [beginprogram][true] {
+    endprogram classify(1) + classify(2) + classify(3) + classify(4)
+        + classify(5) + classify(6) + classify(7) + classify(9223372036854775807);
+};
+"#;
+    std::fs::write(&path, src).unwrap();
+    assert_eq!(run_interpreter(&path, src).unwrap(), 39);
+    assert_eq!(run_native(dir.path(), &path, "ranges").unwrap(), 39);
+}

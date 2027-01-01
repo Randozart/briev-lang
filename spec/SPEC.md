@@ -3783,7 +3783,9 @@ match value {
   normalizes to `,`.
 - Guards use `when`, never `if`. A guard must typecheck as `Bool`.
 - Closed sums and enums require exhaustive coverage.
-- Open or unknown alternatives require `_ =>`.
+- Open or unknown alternatives require `_ =>`. For range patterns,
+  the compiler may establish complete coverage from the contracts and
+  path facts that hold at the match site (§11.3.1).
 - A guarded arm never closes exhaustiveness: only unguarded coverage counts.
 - Unreachable arms are errors.
 - All expression arms must have compatible result types.
@@ -3823,6 +3825,61 @@ match res {
 A trailing expression without `;` is the block's implicit value.
 Zero-payload variant patterns use `Variant()` (with parens) to distinguish
 from variable binding patterns.
+
+#### 11.3.1 Dynamic range patterns
+
+Either endpoint of `lo..hi` or `lo..=hi` may be an expression evaluated
+at runtime. The subject and both bounds must have compatible types for
+ordered comparison. Literals and compile-time constants follow the same
+rules as other expressions.
+
+```briev
+defn classify(value: Int, low: Int, high: Int) -> Int {
+    match value {
+        low..high => 1,
+        high..=high => 2,
+        _ => 0
+    }
+}
+```
+
+With `low = 2` and `high = 5`, the first arm selects 2, 3 and 4.
+The second selects 5. All other values reach the fallback.
+
+1. Evaluate the subject once and retain its value for the entire match.
+2. Consider arms in source order. On reaching a range pattern, evaluate
+   its lower bound once, then its upper bound once. Evaluate both before
+   testing membership, even if the lower comparison alone would fail.
+   Each occurrence of a bound is a separate evaluation.
+3. For subject value `v` and evaluated bounds `l` and `h`, the half-open
+   pattern matches exactly when `l <= v && v < h`. The inclusive pattern
+   matches exactly when `l <= v && v <= h`. Descending ranges are empty.
+   Equal bounds form an empty half-open range or a singleton inclusive
+   range. An inclusive upper bound may be the largest representable value.
+4. Evaluate an arm's `when` guard only after its pattern matches. A false
+   guard continues with the next arm. The first matching arm whose guard
+   succeeds, or which has no guard, wins. Evaluate only its body. Bounds
+   and guards of later arms are never evaluated.
+
+The enclosing context's effect rules apply to endpoint expressions.
+The compiler must preserve observable effects and their order, including
+termination during evaluation. It may fold bounds, eliminate comparisons
+or change dispatch when it proves the same observable behavior. Proving
+that an interval is empty does not by itself permit dropping its effects.
+
+A match without a fallback must cover every possible subject value
+under the facts established on entry. Only unguarded arms contribute
+to this proof. For example, if the compiler establishes
+`low <= value && value <= high` and the bounds remain stable, the two
+unguarded ranges above cover every permitted value. If coverage cannot
+be proved, require an unguarded fallback such as `_ => 0` or sufficient
+contractual evidence. Partial overlap is legal and preserves arm order.
+
+**Implementation status (2027-01-01).** Dynamic bounds are specified.
+The current parser does not accept a variable as the lower bound.
+For a variable upper bound the interpreter and native backend can
+disagree. Use a binding with a `when` guard for stable, effect-free
+dynamic comparisons until both paths implement this section.
 
 #### `term` in callables and reactor bodies
 

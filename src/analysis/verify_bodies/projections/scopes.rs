@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 //! 2027-01-01: erase lexical wrappers only when all discarded evaluations
-//! read the same immutable field. Model integer patterns by equality.
+//! read the same immutable field. Model integer patterns by comparison.
 //! Keep writes, conversions and other refutable patterns out until the
 //! prover models their effects and control flow.
 use super::{ContractRead, E, Expr, HirExpr, HirStmt, HirValueKey, S, Statement, ident};
@@ -147,15 +147,44 @@ impl ContractRead<'_, '_> {
         Some(result)
     }
 
-    // 2027-01-01: an optional guard narrows a literal pattern. Only
-    // ordered arms can introduce equality, never the total fallback.
+    // 2027-01-01: an optional guard narrows an integer pattern. Only
+    // ordered arms can introduce comparisons, never the total fallback.
     // Retire this translation when the verifier consumes HIR matches.
     fn condition(&mut self, arm: &mut MatchArm, branch: &HirMatchArm) -> Option<Expr> {
-        let Pattern::Literal(Expr::Decimal(value)) = &arm.pattern else {
-            self.arm(arm, branch)?;
-            return arm.guard.take();
+        use HirPatternKind as H;
+        let test = match (&arm.pattern, &branch.pattern.kind) {
+            (Pattern::Literal(v), H::Literal(h)) => self.comparison(Op::Eq, v, h)?,
+            (Pattern::Range(a, b), H::Range(lo, hi)) => self.interval((a, lo), (b, hi), Op::Lt)?,
+            (Pattern::RangeInclusive(a, b), H::RangeInclusive(lo, hi)) => {
+                self.interval((a, lo), (b, hi), Op::Le)?
+            }
+            _ => {
+                self.arm(arm, branch)?;
+                return arm.guard.take();
+            }
         };
-        let HirPatternKind::Literal(literal) = &branch.pattern.kind else {
+        self.rewrite_arm(arm, branch)?;
+        Some(match arm.guard.take() {
+            Some(guard) => Expr::BinaryOp(Op::And, Box::new(test), Box::new(guard)),
+            None => test,
+        })
+    }
+
+    // 2027-01-01: keep the original upper relation. Adding one to an
+    // inclusive bound would overflow at the signed word maximum.
+    fn interval(
+        &self,
+        lower: (&Expr, &HirExpr),
+        upper: (&Expr, &HirExpr),
+        end: Op,
+    ) -> Option<Expr> {
+        let start = self.comparison(Op::Ge, lower.0, lower.1)?;
+        let stop = self.comparison(end, upper.0, upper.1)?;
+        Some(Expr::BinaryOp(Op::And, Box::new(start), Box::new(stop)))
+    }
+
+    fn comparison(&self, op: Op, source: &Expr, literal: &HirExpr) -> Option<Expr> {
+        let Expr::Decimal(value) = source else {
             return None;
         };
         let (_, _, scalar) = self.projections.field(self.callable)?;
@@ -164,16 +193,11 @@ impl ContractRead<'_, '_> {
         {
             return None;
         }
-        let equal = Expr::BinaryOp(
-            Op::Eq,
+        Some(Expr::BinaryOp(
+            op,
             Box::new(Expr::Identifier(self.atom.into())),
             Box::new(Expr::Decimal(*value)),
-        );
-        self.rewrite_arm(arm, branch)?;
-        Some(match arm.guard.take() {
-            Some(guard) => Expr::BinaryOp(Op::And, Box::new(equal), Box::new(guard)),
-            None => equal,
-        })
+        ))
     }
 
     fn arm(&mut self, arm: &mut MatchArm, branch: &HirMatchArm) -> Option<()> {

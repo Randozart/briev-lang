@@ -679,7 +679,10 @@ field. Remove it when leaving the block or arm. Assignments and refutable bindin
 cannot establish aliases. [Integer patterns](../plans/2027-01-01-110305-literal-patterns-and-page-cursors.md)
 establish equality only on the matching arm. The compiler checks
 the pattern literal's HIR type and value separately from the receiver
-witness on the scrutinee. This limited proof does not authorize
+witness on the scrutinee. [Range projection](../plans/2027-01-01-120814-range-proofs-and-read-costs.md)
+requires separate witnesses for both endpoints. A change to either
+value, either type or the inclusion of the upper bound prevents the
+rewrite. This limited proof does not authorize
 substitution across mutable generations. See [scope evidence](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).
 For [ordered guarded reads](../plans/2027-01-01-090616-guarded-arms-and-presence.md)
 the guard and result share one checked pattern identity. A sibling can
