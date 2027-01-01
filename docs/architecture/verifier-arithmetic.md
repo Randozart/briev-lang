@@ -432,8 +432,13 @@ uses `verify_with_source_evidence` to check original contract occurrences
 before specializing immutable scalar globals on the private copy.
 Existing indexed and unindexed callbacks retain normalized input.
 The scalar bridge follows paired operators, calls, tuples, casts,
-conditionals and wildcard match arms. A binding pattern, block or
-unsupported expression declines the projection. A watchdog fallback
+conditionals and wildcard match arms. A single unguarded wildcard or
+plain binding over the projected field can reduce to its arm expression.
+A block can reduce to its final expression after zero or more plain
+single-name aliases of that field. Explicit alias types must match
+the field. Each use needs its checked declaration identity. Writes,
+shadowing, modified declarations, control transfers and refutable
+patterns decline this reduction. Guarded matches do not gain path facts. A watchdog fallback
 requires the same evidence as its condition. This check grants no new
 authority to use a watched getter as a forwarding target. The projected
 signature exists for one proof only. Summary and call-contract tables retain

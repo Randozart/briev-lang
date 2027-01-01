@@ -7,6 +7,14 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Scoped proofs and bounded ownership reads](plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).**
+The verifier now handles lexical aliases and single irrefutable matches
+of a checked field. A previously skipped contradiction fails. On six
+pairs per root the bounded candidate reduced median Codebender check
+wall time from 4.806 to 4.694 seconds for the client and 8.375 to 7.665
+for the application. Median peak RSS increased by under 0.5% on each.
+
+
 **[Checked contract occurrences and Codebender profile](plans/2027-01-01-015904-contract-occurrences-and-cost.md).**
 Scalar field proofs now check original contract occurrences against HIR
 before constant specialization. Structural checks include callable
@@ -346,16 +354,14 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Measure refusals for block and binding-pattern contracts.
-Carry lexical binding and value-version evidence through supported arms
-before admitting shadowing or mutable values. Keep the mixed report and
-corrupted HIR controls.
+**Verification.** Carry checked branch facts into guarded match arms
+before admitting multi-arm contracts. Keep refutable patterns, writes
+and shadowed values conservative until the proof covers those paths.
 
-**Compilation speed.** Count repeated missing fields by write epoch on
-both Codebender roots. Investigate saturated bucket retries independently
-on the application. Compare exact results and memory cost against the
-reference union before changing capacity. Keep persistent graph caching
-deferred.
+**Compilation speed.** Measure how often the bounded miss budget fills
+and how many repeated misses lack a live column. Compare compact presence
+storage against the current cap before allocating more memory. Keep
+persistent graph caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

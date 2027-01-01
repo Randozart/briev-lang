@@ -100,7 +100,7 @@ impl Memory {
         let ReadCache { pool, fields } = cache.as_mut();
         pool.begin(roots.len());
         let mut column = field.and_then(|name| fields.get_mut(name));
-        let mut fresh = HashMap::new();
+        let mut fresh = Column::default();
         let mut selected_inputs = selected_slots(selected_roots(points, roots, after), field);
         let inputs = std::iter::from_fn(|| {
             for (root, slot) in selected_inputs.by_ref() {
@@ -115,7 +115,7 @@ impl Memory {
             None
         });
         let result = points.read_union(roots.len(), inputs);
-        if let Some(name) = field.filter(|_| !fresh.is_empty()) {
+        if let Some(name) = field.filter(|_| fresh.shared != 0) {
             fields.insert(name.to_owned(), fresh);
         }
         if pool.bypass {
@@ -131,7 +131,23 @@ struct ReadCache {
     // 2027-01-01: each wide read requests at most one name. Resolve
     // it once and store only actual admissions. Never allocate a dense
     // root vector per field. No iteration order affects a union.
-    fields: BTreeMap<String, HashMap<Node, usize>>,
+    fields: BTreeMap<String, Column>,
+}
+
+// 2027-01-01: an empty contribution lasts until the first growing
+// field write, even if an empty map entry appears in the meantime.
+// Only retain misses beside live identities. Charge them separately
+// because they consume no pages. Drop this cache with the column.
+#[derive(Default)]
+struct Column {
+    entries: HashMap<Node, FieldFact>,
+    shared: usize,
+}
+
+#[derive(Clone, Copy)]
+enum FieldFact {
+    Empty,
+    Shared(usize),
 }
 
 impl ReadCache {
@@ -141,10 +157,18 @@ impl ReadCache {
         let Some(column) = self.fields.get_mut(name) else {
             return;
         };
-        if let Some(id) = column.remove(&root) {
-            self.pool.release(id);
+        let Some(fact) = column.entries.remove(&root) else {
+            return;
+        };
+        match fact {
+            FieldFact::Empty => self.pool.empty -= 1,
+            FieldFact::Shared(id) => {
+                column.shared -= 1;
+                self.pool.release(id);
+            }
         }
-        if column.is_empty() {
+        if column.shared == 0 {
+            self.pool.empty -= column.entries.len();
             self.fields.remove(name);
         }
     }
@@ -166,7 +190,8 @@ struct Representative {
 #[derive(Default)]
 struct Identities {
     slots: Vec<Slots>,
-    buckets: HashMap<usize, Vec<usize>>,
+    buckets: HashMap<(usize, usize, Option<Node>), Vec<usize>>,
+    empty: usize,
     reps: Vec<Representative>,
     free: Vec<usize>,
     pages: usize,
@@ -201,13 +226,20 @@ impl Identities {
         }
     }
 
+    // 2027-01-01: avoid saturating a population bucket with distinct
+    // sparse sets. Both ends of the lifetime use the same routing key.
+    // Only the full comparison in intern licenses reuse.
+    fn route(value: &NodeSet) -> (usize, usize, Option<Node>) {
+        (value.len(), value.page_count(), value.iter().next())
+    }
+
     fn release(&mut self, id: usize) {
         let rep = &mut self.reps[id];
         rep.refs -= 1;
         if rep.refs != 0 {
             return;
         }
-        let key = rep.value.len();
+        let key = Self::route(&rep.value);
         self.pages -= rep.value.page_count();
         let bucket = self
             .buckets
@@ -226,7 +258,7 @@ impl Identities {
     // contributes the original input. No probabilistic equality or eviction.
     fn intern(&mut self, value: &NodeSet) -> Option<usize> {
         const MAX_PROBES: usize = 8;
-        let key = value.len();
+        let key = Self::route(value);
         let bucket = self.buckets.get(&key).map_or(&[][..], Vec::as_slice);
         if let Some(&id) = bucket.iter().find(|&&id| self.reps[id].value == *value) {
             self.reps[id].refs += 1;
@@ -257,13 +289,20 @@ impl Identities {
         root: Node,
         slot: Slot<'_>,
         source: &'a RootMemory<NodeSet>,
-        fields: &mut HashMap<Node, usize>,
+        fields: &mut Column,
     ) -> Option<&'a NodeSet> {
         let slots = &self.slots[root];
         let cached = match slot {
             Slot::Raw => slots.raw,
             Slot::All => slots.all,
-            Slot::Field(_) => fields.get(&root).copied(),
+            Slot::Field(_) => match fields.entries.get(&root) {
+                Some(FieldFact::Shared(id)) => Some(*id),
+                Some(FieldFact::Empty) => {
+                    debug_assert!(source.slot(slot).is_none_or(|s| s.len() == 0));
+                    return None;
+                }
+                None => None,
+            },
         };
         if let Some(id) = cached {
             debug_assert_eq!(
@@ -273,7 +312,13 @@ impl Identities {
             );
             return self.visit(id).then(|| source.slot(slot)).flatten();
         }
-        let value = source.slot(slot)?;
+        let Some(value) = source.slot(slot) else {
+            if fields.shared != 0 && self.empty < self.slots.len() {
+                fields.entries.insert(root, FieldFact::Empty);
+                self.empty += 1;
+            }
+            return None;
+        };
         self.admit(root, slot, value, fields).then_some(value)
     }
 
@@ -284,13 +329,7 @@ impl Identities {
         first
     }
 
-    fn admit(
-        &mut self,
-        root: Node,
-        slot: Slot<'_>,
-        value: &NodeSet,
-        fields: &mut HashMap<Node, usize>,
-    ) -> bool {
+    fn admit(&mut self, root: Node, slot: Slot<'_>, value: &NodeSet, fields: &mut Column) -> bool {
         if self.bypass || value.page_count() < 2 {
             return true;
         }
@@ -304,7 +343,8 @@ impl Identities {
             Slot::Raw => self.slots[root].raw = Some(id),
             Slot::All => self.slots[root].all = Some(id),
             Slot::Field(_) => {
-                fields.insert(root, id);
+                fields.entries.insert(root, FieldFact::Shared(id));
+                fields.shared += 1;
             }
         }
         self.visit(id)
@@ -398,25 +438,29 @@ mod tests {
     fn equal_size_collisions_and_sparse_retry_preserve_all_contributors() {
         let mut m = memory(512);
         let roots = nodes(0..256);
+        // Same population, page count and first member force a real
+        // collision even after strengthening the routing key.
         for i in 0..256 {
-            m.store(&nodes([i]), &nodes([i, i + 256]), 1, |_| {});
+            m.store(&nodes([i]), &nodes([0, i + 256]), 1, |_| {});
         }
+        let mut expected = nodes(256..512);
+        expected.insert(0);
         for _ in 0..3 {
-            assert_eq!(m.read(&roots, None, None), nodes(0..512));
+            assert_eq!(m.read(&roots, None, None), expected);
         }
         let cache = &m.cache.as_ref().unwrap().pool;
         assert!(cache.pages > 0 && cache.pages < 512);
+        assert!(cache.bypass);
         m.store(&nodes([255]), &nodes([usize::MAX]), 2, |_| {});
-        let mut expected = nodes(0..512);
         expected.insert(usize::MAX);
         assert_eq!(m.read(&roots, None, None), expected);
-        assert_eq!(m.read(&roots, None, Some(1)), nodes([255, 511, usize::MAX]));
+        assert_eq!(m.read(&roots, None, Some(1)), nodes([0, 511, usize::MAX]));
     }
 
     #[test]
     fn full_page_budget_declines_new_values_but_keeps_equal_slots() {
         let mut ids = Identities::default();
-        let mut fields = HashMap::new();
+        let mut fields = Column::default();
         let value = nodes([0, 256]);
         let source = RootMemory {
             raw: nodes([1, 257]),
@@ -518,9 +562,55 @@ mod tests {
         assert_eq!(m.read(&roots, Some("shared"), None), nodes([1, 256]));
         let cache = m.cache.as_ref().unwrap();
         assert_eq!(cache.fields.len(), 1);
-        assert_eq!(cache.fields["shared"].len(), 2);
+        assert_eq!(cache.fields["shared"].entries.len(), 2);
         m.store_field((&roots, "shared"), &nodes([511]), 3, |_| {});
         let cache = m.cache.as_ref().unwrap();
+        assert!(cache.fields.is_empty());
+        assert_eq!(cache.pool.pages, 0);
+    }
+    #[test]
+    fn distinct_first_members_do_not_exhaust_one_bucket() {
+        let mut m = memory(512);
+        let roots = nodes(0..256);
+        for i in 0..256 {
+            m.store(&nodes([i]), &nodes([i, i + 256]), 1, |_| {});
+        }
+        for _ in 0..3 {
+            assert_eq!(m.read(&roots, None, None), nodes(0..512));
+        }
+        let cache = &m.cache.as_ref().unwrap().pool;
+        assert!(!cache.bypass);
+        assert_eq!(cache.pages, 512);
+        m.store(&nodes([255]), &nodes([usize::MAX]), 2, |_| {});
+        let mut expected = nodes(0..512);
+        expected.insert(usize::MAX);
+        assert_eq!(m.read(&roots, None, None), expected);
+        assert_eq!(m.read(&roots, None, Some(1)), nodes([255, 511, usize::MAX]));
+    }
+
+    #[test]
+    fn missing_fields_are_bounded_and_invalidated_on_growth() {
+        let mut m = memory(512);
+        let roots = nodes(0..512);
+        let shared = nodes([2, 258]);
+        for name in ["x", "y"] {
+            m.store_field((&nodes([0]), name), &shared, 1, |_| {});
+            assert_eq!(m.read(&roots, Some(name), None), shared);
+        }
+        assert_eq!(m.cache.as_ref().unwrap().pool.empty, 512);
+        let one = nodes([1]);
+        assert!(!m.store_field((&one, "x"), &NodeSet::new(), 1, |_| {}));
+        assert_eq!(m.read(&roots, Some("x"), None), shared);
+        m.store(&one, &nodes([3]), 2, |_| {});
+        assert_eq!(m.read(&roots, Some("x"), None), nodes([2, 3, 258]));
+        assert!(m.store_field((&one, "x"), &nodes([4]), 3, |_| {}));
+        assert_eq!(m.read(&roots, Some("x"), Some(2)), nodes([3, 4]));
+        assert_eq!(m.read(&roots, Some("x"), None), nodes([2, 3, 4, 258]));
+        for name in ["x", "y"] {
+            m.store_field((&nodes([0]), name), &nodes([5]), 4, |_| {});
+        }
+        let cache = m.cache.as_ref().unwrap();
+        assert_eq!(cache.pool.empty, 0);
         assert!(cache.fields.is_empty());
         assert_eq!(cache.pool.pages, 0);
     }

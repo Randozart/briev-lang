@@ -1,3 +1,10 @@
+## 2027-01-01 — False field postcondition hidden by a lexical scope
+
+A getter returning `a.value` passed verification with a skipped
+`[match a.value { x => { term != x } }]`. The private scalar proof now
+checks the binding identity and rejects the contradiction. See the
+[scope controls](docs/plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).
+
 ## 2027-01-01 — Unchecked contract field occurrences
 
 Injected missing receiver types and duplicated body/contract IDs survived

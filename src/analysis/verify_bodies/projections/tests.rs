@@ -180,3 +180,76 @@ fn nested_reads_follow_child_edges_and_reject_shadowing() {
         }
     }
 }
+
+#[test]
+fn scoped_reads_refuse_unchecked_bindings_and_control_effects() {
+    let source = "obj Sample { value: Int; };
+        defn get(a: Sample) [true][term == a.value] -> Int { term a.value; };";
+    let universe = TypeUniverse::new();
+    let project = |items: &[TopLevel]| {
+        let model = BodyTypeModel::new(items, &universe, 64);
+        let (program, origins) =
+            crate::hir::lower::lower_checked_with_origins(items, &universe).unwrap();
+        Projections::new(items, &program, &origins, &model).project(1, &items[1])
+    };
+    for (post, accepted) in [
+        ("{ let v: Int = a.value; let y: Int = v; term == y }", true),
+        ("match a.value { x => { let v: Int = x; term == v } }", true),
+        ("{ let v: Int = a.value; v = 1; term == v }", false),
+        ("{ let v: Int = a.value + 1; term == v }", false),
+        (
+            "{ let v: Int = a.value; let v: Int = a.value; term == v }",
+            false,
+        ),
+        ("match a.value { a => term == a }", false),
+        ("match a.value { x when x > 0 => term == x }", false),
+        ("match a.value { 1 => term == 1 }", false),
+        ("match a.value + 1 { x => term == x }", false),
+    ] {
+        let items = parse_raw_items(&source.replace("term == a.value", post));
+        assert_eq!(project(&items).is_some(), accepted, "{post}");
+    }
+    let mut items = parse_raw_items(source);
+    let TopLevel::Definition(d) = &mut items[1] else {
+        panic!()
+    };
+    d.contract.post_condition = Expr::Block(vec![Statement::Tail(Expr::Bool(true))]);
+    assert!(project(&items).is_none());
+}
+
+#[test]
+fn erased_alias_requires_an_occurrence_witness() {
+    let items = parse_raw_items(
+        "obj Sample { value: Int; };
+        defn get(a: Sample) [true][match a.value { x => term == x }] -> Int { term a.value; };",
+    );
+    let universe = TypeUniverse::new();
+    let model = BodyTypeModel::new(&items, &universe, 64);
+    let (program, origins) =
+        crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
+    let projections = Projections::new(&items, &program, &origins, &model);
+    let callable = &program.callables[origins[1].start];
+    let post = &callable.contract.as_ref().unwrap().post;
+    let TopLevel::Definition(d) = &items[1] else {
+        panic!()
+    };
+    let mut bindings = projections.targets.entry_bindings(callable, post);
+    let rewrite = |bindings: &BodyBindings| {
+        let mut expr = d.contract.post_condition.clone();
+        ContractRead {
+            projections: &projections,
+            callable,
+            bindings,
+            atom: "projection#a",
+            aliases: Vec::new(),
+        }
+        .rewrite(&mut expr, post)
+    };
+    assert!(rewrite(&bindings).is_some());
+    let before = bindings.uses.len();
+    bindings
+        .uses
+        .retain(|_, key| !matches!(key, HirValueKey::PatternBinding { .. }));
+    assert_eq!(before, bindings.uses.len() + 1);
+    assert!(rewrite(&bindings).is_none());
+}

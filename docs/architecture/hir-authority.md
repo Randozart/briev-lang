@@ -671,4 +671,11 @@ Preconditions, postconditions, watchdog conditions and fallback values
 all participate. A missing witness discards the private copy. Apply
 literal specialization only after these checks. The verifier still
 consumes AST terms and never publishes a rewritten signature or summary.
+
+For a scoped read the projection tracks active aliases by name and
+checks the HIR key of every use against its let statement or pattern ID.
+A new alias enters scope only after its initializer resolves to the same
+field. Remove it when leaving the block or arm. No assignment or
+refutable pattern can participate. This limited proof does not authorize
+substitution across mutable generations. See [scope evidence](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).
 See the [admission matrix](verifier-arithmetic.md#body-proof-evidence-and-checked-projections).

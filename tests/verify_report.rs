@@ -523,3 +523,22 @@ fn getter_entry_uses_only_checked_conjunctive_field_facts() {
         assert_eq!(caller["obligations"][0]["verdict"], "skipped", "{name}");
     }
 }
+
+#[test]
+fn scoped_contract_reads_preserve_the_field_and_detect_false_claims() {
+    let (code,json)=run("obj Sample { value: Int; };
+        defn block_read(a: Sample) [true][{ term == a.value }] -> Int { term a.value; };
+        defn pattern_read(a: Sample) [true][match a.value { x => term == x }] -> Int { term a.value; };
+        defn wild_read(a: Sample) [true][match a.value { _ => term == a.value }] -> Int { term a.value; };
+        defn local_read(a: Sample) [true][{ let v: Int = a.value; term == v }] -> Int { term a.value; };
+        defn bad_read(a: Sample) [true][match a.value { x => { term != x } }] -> Int { term a.value; };");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    for name in ["block_read", "pattern_read", "wild_read", "local_read"] {
+        assert_eq!(declaration(&report, name)["proof"], "independent", "{name}");
+    }
+    assert_eq!(
+        declaration(&report, "bad_read")["obligations"][0]["verdict"],
+        "violated"
+    );
+    assert_ne!(code, 0);
+}

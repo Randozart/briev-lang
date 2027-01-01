@@ -1267,17 +1267,23 @@ ends with no retained identities.
 On 1 January 2027 the [field lookup experiment](../plans/2026-12-31-233751-wide-ownership-attribution.md)
 moved named identities into sparse columns. One wide read asks for at
 most one field name. Resolve that name once, then look up each root
-in its column. Only admitted root and field pairs occupy entries.
-The final invalidation removes the column. Raw and aggregate identities
+in its column. A column requires at least one live shared identity.
+It may also retain an empty contribution for an absent field. The global
+number of these entries cannot exceed the number of roots. Removing the
+last shared identity drops the column and releases its empty entries.
+An empty insertion can create a map entry without changing any facts.
+A growing field write invalidates the empty contribution before notifying
+readers. Raw writes always contribute through a separate slot.
+See the [bounded cache experiments](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md). Raw and aggregate identities
 stay directly indexed by root. A cached identity can skip loading the
 source value only if its exact representative already contributed during
 this read. Debug builds recheck equality. Never use hash iteration order
-to select facts. A miss consults the original storage, including when
-the field does not exist.
+to select facts. An uncached probe consults the original storage.
 
 On wide reads, a slot containing multiple pages may share an immutable
 representative with another slot after exact equality of the ordered pages
-and population. Cardinality only selects a bucket. Each representative
+and population. Cardinality, page count and first member jointly
+select a bucket for admission and release. They never establish equality. Each representative
 contributes once per read because set union is idempotent. Serial rollover
 clears all visit marks. Releasing the last slot removes its representative
 and clears its pages. There are at most eight representatives per bucket

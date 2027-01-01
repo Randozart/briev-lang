@@ -4,6 +4,8 @@
 //! 2026-12-31 (#346) Project one immutable read into an independent scalar
 //! proof. Never publish a scalarized signature to ordinary callers. Retire
 //! this bridge when the verifier accepts typed HIR projection terms.
+mod scopes;
+
 use super::{BodyTypeModel, WordPredicate};
 use crate::analysis::coll_storage::{CollStorage, TypeShapes, coll_storage_mode};
 use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, Type};
@@ -236,6 +238,7 @@ impl<'a> Projections<'a> {
                 projections: self,
                 callable: c,
                 bindings: &bindings,
+                aliases: Vec::new(),
                 atom,
             }
             .rewrite(expr, hir)
@@ -327,11 +330,20 @@ struct ContractRead<'a, 'p> {
     callable: &'a HirCallable,
     bindings: &'a BodyBindings,
     atom: &'a str,
+    aliases: Vec<(String, HirValueKey)>,
 }
 
 impl ContractRead<'_, '_> {
-    fn rewrite(&self, source: &mut Expr, checked: &HirExpr) -> Option<()> {
+    fn rewrite(&mut self, source: &mut Expr, checked: &HirExpr) -> Option<()> {
         let param = &self.callable.params[0].name;
+        if let (Expr::Block(_), E::Block(stmts)) = (&*source, &checked.kind) {
+            return self.block(source, stmts);
+        }
+        if let Expr::Match(_, arms) = source
+            && matches!(arms.as_slice(),[a] if a.guard.is_none())
+        {
+            return self.single_match(source, checked);
+        }
         match (source, &checked.kind) {
             (slot @ Expr::Field(..), E::Field { receiver, name }) => {
                 let Expr::Field(base, field) = slot else {
@@ -371,7 +383,9 @@ impl ContractRead<'_, '_> {
                     args: values,
                     ..
                 },
-            ) if n == callee => self.sequence(args, values),
+            ) if n == callee && !self.aliases.iter().any(|(name, _)| name == n) => {
+                self.sequence(args, values)
+            }
             (Expr::Tuple(args), E::Tuple(values)) => self.sequence(args, values),
             (
                 Expr::If(a, b, c),
@@ -409,7 +423,7 @@ impl ContractRead<'_, '_> {
             (Expr::Identifier(n), E::Identifier(other))
                 if n == other && n != param && n != self.atom =>
             {
-                Some(())
+                self.resolve_alias(n, checked)
             }
             (Expr::Decimal(n), E::Literal(HirLiteral::Int(m))) if n == m => Some(()),
             (Expr::Bool(n), E::Literal(HirLiteral::Bool(m))) if n == m => Some(()),
@@ -417,14 +431,14 @@ impl ContractRead<'_, '_> {
         }
     }
 
-    fn sequence(&self, args: &mut [Expr], values: &[HirExpr]) -> Option<()> {
+    fn sequence(&mut self, args: &mut [Expr], values: &[HirExpr]) -> Option<()> {
         (args.len() == values.len()).then_some(())?;
         args.iter_mut()
             .zip(values)
             .try_for_each(|(a, b)| self.rewrite(a, b))
     }
 
-    fn optional(&self, a: Option<&mut Expr>, b: Option<&HirExpr>) -> Option<()> {
+    fn optional(&mut self, a: Option<&mut Expr>, b: Option<&HirExpr>) -> Option<()> {
         match (a, b) {
             (None, None) => Some(()),
             (Some(a), Some(b)) => self.rewrite(a, b),
