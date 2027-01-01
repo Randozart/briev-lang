@@ -61,6 +61,7 @@ impl Projections<'_> {
         let (bindings, calls) = self.targets.resolve(c);
         let mut flow = MeasureFlow {
             projections: self,
+            last_uses: last_uses(c, &bindings),
             bindings,
             calls,
             sequences: BTreeMap::from([(
@@ -75,8 +76,8 @@ impl Projections<'_> {
             result: value,
             scalars: Default::default(),
         };
-        for stmt in middle {
-            flow.step(stmt)?;
+        for (index, stmt) in middle.iter().enumerate() {
+            flow.step(stmt, index + 1)?;
         }
         i64::try_from(flow.sequence(receiver)?.count).ok()
     }
@@ -143,7 +144,7 @@ impl Projections<'_> {
     // Follow only closed, acyclic, unconstrained forwarding chains. A
     // summary alone does not establish termination or discharge a precondition.
     // The returned value is never substituted for a call or used as a fact.
-    fn preserves(&self, mut target: DefId, ty: &Type, literal: &HirExpr) -> bool {
+    fn preserves(&self, mut target: DefId, ty: &Type, sequence: Sequence<'_>) -> bool {
         let mut seen = HashSet::new();
         while seen.insert(target) {
             let Some(c) = self.helpers.get(&target) else {
@@ -153,12 +154,12 @@ impl Projections<'_> {
                 return false;
             }
             let Some(value) = returned(c) else {
-                return false;
+                return self.store_helper(c, ty, sequence);
             };
             // The general effects pass treats method dispatch as opaque.
             // Admit only the same checked terminal read as the caller,
             // on its sole forwarded parameter, with no other operations.
-            if let Some((receiver, _)) = self.measure(ty, literal, value) {
+            if let Some((receiver, _)) = self.measure(ty, sequence.literal, value) {
                 return forwarded(c, &body_bindings(c), std::slice::from_ref(receiver));
             }
             if !self
@@ -183,6 +184,80 @@ impl Projections<'_> {
             target = *next;
         }
         false
+    }
+    // Only the checked growable scaffold writes one existing slot.
+    // No contents, address, capacity or allocation fact survives.
+    fn checked_store<'b>(
+        &self,
+        bindings: &'b BodyBindings,
+        ty: &Type,
+        lhs: &HirExpr,
+        rhs: &HirExpr,
+    ) -> Option<(&'b HirValueKey, usize)> {
+        let E::Index(base, index) = &lhs.kind else {
+            return None;
+        };
+        let Type::Applied(coll, args) = ty else {
+            return None;
+        };
+        let [element] = args.as_slice() else {
+            return None;
+        };
+        let E::Literal(HirLiteral::Int(i)) = index.kind else {
+            return None;
+        };
+        if base.ty.as_ref() != Some(ty)
+            || !matches!(base.kind, E::Identifier(_))
+            || !self.collections.contains(coll.as_str())
+        {
+            return None;
+        }
+        let key = bindings.uses.get(&base.id)?;
+        let slot = usize::try_from(i).ok()?;
+        (bindings.write_targets.contains(&lhs.id)
+            && self.scalar(index.ty.as_ref()?, index)
+            && lhs.ty.as_ref() == Some(element)
+            && self.scalar(element, rhs))
+        .then_some((key, slot))
+    }
+
+    fn scalar(&self, ty: &Type, value: &HirExpr) -> bool {
+        value.ty.as_ref() == Some(ty)
+            && matches!(
+                (self.model.resolve(ty), &value.kind),
+                (
+                    ScalarModel::SignedWord { bits: 64 },
+                    E::Literal(HirLiteral::Int(_))
+                ) | (ScalarModel::Bool, E::Literal(HirLiteral::Bool(_)))
+            )
+    }
+
+    // 2027-01-01 #351: prove only measure preservation. Each preceding
+    // statement must be a checked store on this exact formal. No calls
+    // in the prefix and no inference about the returned element value.
+    fn store_helper(&self, c: &HirCallable, ty: &Type, sequence: Sequence<'_>) -> bool {
+        let Some((last, writes)) = c.body.statements.split_last() else {
+            return false;
+        };
+        let (S::Term(Some(value)) | S::Tail(value)) = &last.kind else {
+            return false;
+        };
+        let bindings = body_bindings(c);
+        let formal = body_parameter(c, 0);
+        let valid = writes.iter().all(|stmt| {
+            let S::Assign(lhs, rhs) = &stmt.kind else {
+                return false;
+            };
+            self.checked_store(&bindings, ty, lhs, rhs)
+                .is_some_and(|(key, index)| key == &formal && index < sequence.count)
+        });
+        valid
+            && (inert_literal(value)
+                || self
+                    .measure(ty, sequence.literal, value)
+                    .is_some_and(|(receiver, _)| {
+                        forwarded(c, &bindings, std::slice::from_ref(receiver))
+                    }))
     }
 }
 
@@ -230,12 +305,28 @@ struct Sequence<'a> {
 
 struct MeasureFlow<'a, 'p> {
     projections: &'a Projections<'p>,
+    last_uses: BTreeMap<HirValueKey, usize>,
     bindings: BodyBindings,
     calls: BTreeMap<crate::hir::ids::NodeId, CallTarget>,
     ty: &'a Type,
     result: &'a HirExpr,
     sequences: BTreeMap<HirValueKey, Sequence<'a>>,
     scalars: BTreeMap<HirValueKey, &'a Type>,
+}
+
+// 2027-01-01: use outer statement order, never numeric expression IDs.
+// Loops count as one whole use. No replacement is admitted inside them.
+// Include assignment targets conservatively until HIR distinguishes kills.
+fn last_uses(c: &HirCallable, bindings: &BodyBindings) -> BTreeMap<HirValueKey, usize> {
+    let mut last = BTreeMap::new();
+    for (i, stmt) in c.body.statements.iter().enumerate() {
+        crate::hir::walk::walk_stmt(stmt, &mut |e| {
+            if let Some(key) = bindings.uses.get(&e.id) {
+                last.insert(key.clone(), i);
+            }
+        });
+    }
+    last
 }
 
 fn local_key(stmt: &HirStmt) -> HirValueKey {
@@ -280,7 +371,7 @@ impl<'a> MeasureFlow<'a, '_> {
         if names.len() != 1 || !modifiers.is_empty() || expr.ty.as_ref() != Some(ty) {
             return None;
         }
-        if self.scalar(ty, expr) {
+        if self.projections.scalar(ty, expr) {
             self.scalars.insert(local_key(stmt), ty);
             return Some(());
         }
@@ -298,12 +389,24 @@ impl<'a> MeasureFlow<'a, '_> {
         Some(())
     }
 
-    fn step(&mut self, stmt: &'a HirStmt) -> Option<()> {
+    fn live_copy(&self, key: &HirValueKey, index: usize) -> Option<bool> {
+        let old = self.sequences.get(key)?;
+        Some(
+            old.shared
+                && self.sequences.iter().any(|(other, seq)| {
+                    other != key
+                        && seq.literal.id == old.literal.id
+                        && self.last_uses.get(other).is_some_and(|last| *last > index)
+                }),
+        )
+    }
+
+    fn step(&mut self, stmt: &'a HirStmt, index: usize) -> Option<()> {
         match &stmt.kind {
             S::Let { .. } => self.declare(stmt),
             S::Assign(target, rhs) if self.sequence(target).is_some() => {
                 let key = self.key(target)?.clone();
-                if self.sequences.get(&key)?.shared {
+                if self.live_copy(&key, index)? {
                     return None;
                 }
                 let next = self.fresh(rhs)?;
@@ -314,41 +417,6 @@ impl<'a> MeasureFlow<'a, '_> {
         }
     }
 
-    // Only the checked growable scaffold writes one existing slot.
-    // No contents, address, capacity or allocation fact survives.
-    fn element_write(&self, lhs: &HirExpr, rhs: &HirExpr) -> Option<()> {
-        let E::Index(base, index) = &lhs.kind else {
-            return None;
-        };
-        let Type::Applied(_, args) = self.ty else {
-            return None;
-        };
-        let [element] = args.as_slice() else {
-            return None;
-        };
-        let E::Literal(HirLiteral::Int(i)) = index.kind else {
-            return None;
-        };
-        let seq = self.sequence(base)?;
-        (self.bindings.write_targets.contains(&lhs.id)
-            && self.scalar(index.ty.as_ref()?, index)
-            && usize::try_from(i).ok()? < seq.count
-            && lhs.ty.as_ref() == Some(element)
-            && self.scalar(element, rhs))
-        .then_some(())
-    }
-
-    fn scalar(&self, ty: &Type, value: &HirExpr) -> bool {
-        value.ty.as_ref() == Some(ty)
-            && matches!(
-                (self.projections.model.resolve(ty), &value.kind),
-                (
-                    ScalarModel::SignedWord { bits: 64 },
-                    E::Literal(HirLiteral::Int(_))
-                ) | (ScalarModel::Bool, E::Literal(HirLiteral::Bool(_)))
-            )
-    }
-
     fn preserving(&self, stmt: &HirStmt) -> bool {
         match &stmt.kind {
             S::Expression(call) => self.discarded(call),
@@ -357,8 +425,13 @@ impl<'a> MeasureFlow<'a, '_> {
                 .uses
                 .get(&lhs.id)
                 .and_then(|key| self.scalars.get(key))
-                .is_some_and(|ty| lhs.ty.as_ref() == Some(*ty) && self.scalar(ty, rhs)),
-            S::Assign(lhs, rhs) => self.element_write(lhs, rhs).is_some(),
+                .is_some_and(|ty| lhs.ty.as_ref() == Some(*ty) && self.projections.scalar(ty, rhs)),
+            S::Assign(lhs, rhs) => self
+                .projections
+                .checked_store(&self.bindings, self.ty, lhs, rhs)
+                .is_some_and(|(key, index)| {
+                    self.sequences.get(key).is_some_and(|seq| index < seq.count)
+                }),
             S::Foreach {
                 list,
                 body,
@@ -382,7 +455,7 @@ impl<'a> MeasureFlow<'a, '_> {
             return false;
         };
         self.sequence(arg)
-            .is_some_and(|seq| self.projections.preserves(*id, self.ty, seq.literal))
+            .is_some_and(|seq| self.projections.preserves(*id, self.ty, seq))
     }
 
     fn finite(&self, list: &HirExpr) -> bool {

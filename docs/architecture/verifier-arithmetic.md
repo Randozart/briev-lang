@@ -418,7 +418,7 @@ to change verification outcomes.
 | Boolean helper | Parameter-only summary retaining literals, comparisons, negation, conjunction and disjunction in snapshots. Arguments are substituted before path checking. | Unresolved helpers, unsupported operands even on lazy paths, unmodelled effects and recursion do not supply summaries. |
 | Range endpoint | Direct stored length of a unique opaque handle parameter in the checked signature. The existing range machinery freezes bounds for entry, iteration, exit and early returns. | Rebinding, shadowing, possible alias writes, methods, calls and complex bases veto the new proof. Compound bounds retain wrapping arithmetic. |
 | Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter with a discharged entry and no watchdog. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
-| Collection count | A growable compiler-managed local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, escapes and in-place mutation invalidate this model. |
+| Collection count | A growable compiler-managed local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, escapes and unverified mutation invalidate this model. |
 | String measures | An explicitly typed standard handle initialized with valid UTF-8 literal bytes. Count bytes for `::Length` and Unicode scalars for `CharCount#`. | No decoding assumption for arbitrary bytes, slices or concatenations. |
 
 Both literal projections allow intervening discarded calls on that exact
@@ -441,7 +441,12 @@ declaration.
 Track each same-type sequence local by its HIR declaration key. A
 fresh literal gets its own measure. A direct copy inherits the source
 measure and marks both bindings as potentially shared, including copies
-of copies. Decline replacement of either shared binding. Select the
+of copies. Within a checked body, the initializing literal's HIR node
+identifies this version. Record the last outer statement that uses each
+binding, including the final return and all nested loop uses. A later
+assignment target also counts as a use. A straight-line literal replacement
+is eligible only after the last use of every other copy of the old version.
+Only the target receives the new literal. Select the
 final measure from the actual return receiver, even when another local
 was declared first. This rule assumes no physical layout or aliasing
 strategy.
@@ -453,6 +458,15 @@ literal below the current count and the value is a matching signed-word
 or Boolean literal. The proof covers only the count. Custom writers,
 unknown indices and computed values stay outside the projection.
 See [aggregate controls](../../tests/fixtures/verification_aggregate_measures.bv).
+
+A discarded single-parameter helper may perform a sequence of these
+checked stores before returning an inert literal or its parameter's
+measure. Each store must resolve to that formal. Check every slot
+against the actual argument's current count, including through an acyclic
+chain of direct forwarders. No prefix call, rebinding, unknown right-hand
+side or early return qualifies. A helper returning seven after two
+writes says nothing about whether the collection has seven elements.
+[Lifetime and helper controls](../../tests/fixtures/verification_alias_lifetimes.bv).
 
 A half-open range over nonnegative integer literals may also use a
 checked measure of any tracked sequence as its upper bound. Prove each

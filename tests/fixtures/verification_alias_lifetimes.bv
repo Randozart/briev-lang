@@ -1,0 +1,101 @@
+import "std/collections.bv";
+defn observe(a: List<Int>) -> Int { term a.Count#(); };
+defn put(a: List<Int>) -> Int { a[1] = 9; term a.Count#(); };
+defn relay(a: List<Int>) -> Int { term put(a); };
+defn literal_end(a: List<Int>) -> Int { a[0] = 4; a[1] = 9; term 7; };
+defn bad_effect(a: List<Int>) -> Int { a[0] = Argc#(); term a.Count#(); };
+defn dead() [true][term == 3] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    observe(b);
+    a = [7,8,9];
+    term a.Count#();
+};
+defn last_copy() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    let c: List<Int> = b;
+    observe(a);
+    c = [5];
+    term c.Count#();
+};
+defn live_third() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    let c: List<Int> = b;
+    observe(b);
+    a = [5];
+    foreach i in 0..2 { observe(c); };
+    term a.Count#();
+};
+defn stale() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    observe(b);
+    a = [5];
+    term a.Count#();
+};
+defn loop_store() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    foreach i in 0..2 { relay(b); };
+    term a.Count#();
+};
+defn many() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    literal_end(a);
+    term a.Count#();
+};
+defn too_short() [true][term == 1] -> Int {
+    let a: List<Int> = [2];
+    relay(a);
+    term a.Count#();
+};
+defn unknown_rhs() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    bad_effect(a);
+    term a.Count#();
+};
+defn wrong_count() [true][term == 9] -> Int {
+    let a: List<Int> = [2,3];
+    put(a);
+    term a.Count#();
+};
+defn live_bound() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    a = [5];
+    foreach i in 0..b.Count#() { observe(a); };
+    term a.Count#();
+};
+defn dead_after_loop() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    foreach i in 0..2 { put(b); };
+    a = [5];
+    term a.Count#();
+};
+defn shortened() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    put(b);
+    a = [5];
+    put(a);
+    term a.Count#();
+};
+defn wrong_return() [true][term == 7] -> Int {
+    let a: List<Int> = [2,3];
+    literal_end(a);
+    term a.Count#();
+};
+defn partial_store() [true][term == 1] -> Int {
+    let a: List<Int> = [5];
+    literal_end(a);
+    term a.Count#();
+};
+defn negative_slot(a: List<Int>) -> Int { a[-1] = 9; term a.Count#(); };
+defn below_zero() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    negative_slot(a);
+    term a.Count#();
+};

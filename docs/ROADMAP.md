@@ -7,6 +7,14 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Alias lifetimes and helper writes](plans/2027-01-01-230940-alias-lifetimes-and-grouped-reads.md).**
+#351 now permits literal replacement after the last use of other
+copies. Discarded helpers can preserve count through checked in-range
+scalar stores and direct forwarding. The expanded fixture yields five
+proofs, three violations and seven unresolved cases. Grouped raw reads
+remain experimental. Application check time rose 3.2% in the first
+clean comparison and fell 1.1% in the repeat.
+
 **[Aggregate measures and grouped reads](plans/2027-01-01-210407-disjoint-aggregate-effects.md).**
 #351 tracks direct same-type sequence copies and distinct literal locals.
 Checked in-range scalar element writes preserve count. Replacing a shared
@@ -403,15 +411,16 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Track alias lifetimes across replacements and propagate
-checked write effects through helper calls. Require a decreasing measure before accepting recursive proofs.
+**Verification.** Track distinct live versions across replacements and
+derive helper effects beyond straight-line literal writes. Keep
+unknown effects and loop-carried replacements unresolved until proved. Require a decreasing measure before accepting recursive proofs.
 Never replay a bound to prove it.
 Prove additional unguarded coverage across alternatives and guards only
 when effects cannot invalidate the facts. Support nested ranges after
 tuple and variant tests can dispatch on the extracted payloads.
 
-**Compilation speed.** Compare grouped raw visits against a clean release
-control, including small inputs, memory and exact invalidation.
+**Compilation speed.** Separate lookup, admission and duplicate suppression
+costs before revisiting grouping on an idle host.
 In a controlled 256-root probe the named read held 512 references
 against 256 for the aggregate, both with one representative and two pages. Lookup, admission and duplicate suppression together
 cost more than selection or union in all six instrumented runs. Measure

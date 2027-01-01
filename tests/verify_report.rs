@@ -843,3 +843,36 @@ fn aggregate_measures_follow_bindings_and_reject_ambiguous_writes() {
         );
     }
 }
+
+#[test]
+fn replacements_and_helper_stores_require_live_binding_and_slot_evidence() {
+    let (code, json) = run(include_str!("fixtures/verification_alias_lifetimes.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in ["dead", "last_copy", "loop_store", "many", "dead_after_loop"] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    for name in ["stale", "wrong_count", "wrong_return"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "violated",
+            "{name}"
+        );
+    }
+    for name in [
+        "live_third",
+        "too_short",
+        "unknown_rhs",
+        "live_bound",
+        "shortened",
+        "partial_store",
+        "below_zero",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
+    }
+}
