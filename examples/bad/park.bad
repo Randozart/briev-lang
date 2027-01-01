@@ -11,7 +11,7 @@
 // labels, defns with per-target exceptions, portable named syscalls,
 // FP literals, C-ABI exports with stack args, and imports.
 
-import "string.bad"                 // pure-.bad stdlib (strlen, memcpy...)
+import "../../std/bad/string.bad"                 // pure-.bad stdlib (strlen, memcpy...)
 
 // ── Compile-time constants and struct layouts ─────────────────────────
 .const TICKET_PRICE 42
@@ -30,23 +30,21 @@ export price_ticket                 // C-ABI visible: callable from .bv/C
 
 // ── Entry ─────────────────────────────────────────────────────────────
 // Positional contracts: one bracket group = post; two = pre then post.
+// The frame bound covers only this entry stub. run_park exits directly.
+// Native rows in run_park have no inferred stack contract.
 _start: [frame: 16]
+    call run_park
+run_park:
     Addr r4, banner; Move r5, 1     // universal ';' — packed sequence
-    Move r2, 11
+    Move r2, 10
     Move r0, 1
     SystemCall write, r5, r4, r2    // portable: write=1/64/64 per target
 
     Addr r1, guest                  // r1 = &guest
-    Move r0, 0
-    x86_64 => Xor r0, r0        // INLINE EXCEPTION: .bad is WYSIWYG —
-                                    // no hidden peephole pass rewrites
-                                    // your code. On x86_64 xor-self beats
-                                    // mov-imm (3 bytes, no immediate);
-                                    // the AUTHOR expresses it. Other
-                                    // targets have no row — their mov is
-                                    // already optimal. Exceptions are
-                                    // per-target opportunity, never an
-                                    // obligation.
+    target {
+        Move r0, 0
+        x86_64: xorq r0, r0
+    }
     StoreOffset r0, r1, Guest.happiness
     Move r0, TICKET_PRICE
     StoreOffset r0, r1, Guest.wallet
@@ -85,13 +83,15 @@ defn ChargeGuest g
 .store:
     StoreOffset r0, g, Guest.wallet
 
-// SumSales(n: r0) -> r0 — 1+2+...+n. Sequence shape with an inline
+// SumSales(n: r0) -> r0 — 1+2+...+n. Sequence shape with an explicit
 // x86_64 exception: xor-self zeroing over mov-imm (shorter encode).
 // No Return: control falls through post-expansion. The .loop/.done
 // labels rename per expansion — call it twice, no collisions.
 defn SumSales n
-    Move r1, 0
-    x86_64 => Xor r1, r1        // same WYSIWYG idiom as the entry
+    target {
+        Move r1, 0
+        x86_64: xorq r1, r1
+    }
     Move r3, n
 .loop:
     JumpIfZero r3, .done
@@ -101,14 +101,14 @@ defn SumSales n
     Move r0, r1
 
 // ── defn, branch shape: default = core syntax, rows = whole-defn ──────
-// TripleSales(n): n x= 3. imul has ~3c latency; x86_64 wins with ONE
-// lea (1c), aarch64 with two shifted adds (2c), riscv64 has no win —
-// so it has NO row and rides the default. Rows are raw target-owned
-// text; portable registers inside still map per target.
+// TripleSales(n): n *= 3. Both specialized rows use one instruction.
+// The RISC-V build takes the portable fallback.
 defn TripleSales n
-    default => Move r9, GUEST_CAP; Multiply n, n, r9
-    x86_64 => lea (n, n, 2), n
-    aarch64 => add n, n, n, lsl #1; add n, n, n
+    target
+        default: Move r9, GUEST_CAP; Multiply n, n, r9
+        x86_64: leaq (n, n, 2), n
+        aarch64: add n, n, n, lsl #1
+    end target
 
 // ── C-ABI export: six register args + stack args via loadoff ──────────
 // price_ticket(base, discount, guest_fee, tax, a5, a6, extra1, extra2)

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Try 12 instead of 40. Only the larger shipment gets two extra units.
+MOV cargo, 40
+JLE cargo, 20, price
+pin cargo = R5
+ADD cargo, 2
+price:
+unpin cargo
+MUL cargo, 3
+endprogram cargo

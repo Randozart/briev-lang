@@ -96,3 +96,12 @@ exact partitions with the reference union. Retrying accounts for only
 3.3–3.4% of client wide time but 18.5–19.7% on the application. The two
 experiments have different expected beneficiaries. Neither event counts
 nor these clocks establish a production speedup. No cache changes here.
+
+## 02:38 CET · Integration amendment
+
+Upstream advanced 42 commits to 79c68db86 while the first gates ran.
+Merge both bug records and retain both roadmap tracks. Preserve the
+30 unstaged run entries separately from 38 upstream additions, check
+byte equality and leave local entries unstaged. Preserve the fuzz lock.
+Repeat build, links, Praetor delta against the integrated base, quick,
+conformance and workspace checks before pushing the merge.

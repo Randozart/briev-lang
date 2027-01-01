@@ -13,13 +13,15 @@
 //   `defn ident params`     → defn head
 //   `section/global/.x ...` → top-level directive
 //   `alias x = r0`          → register alias
-//   `targ` / `targ {`       → inline target block
-//   `target => ...`         → target block or branch-defn row
+//   `target` / `target {`       → inline target block
+//   `target: ...`         → target block or branch-defn row
 //   `[preds]`               → inline contract for the NEXT instruction
 //   anything else           → instruction owned by the nearest label/defn
 //
 // To undo: remove this file and src/ast/bad.rs, revert the ast/mod.rs
 // `pub mod bad;` line, and drop the backend (src/backend/bad/).
+
+pub(crate) mod script;
 
 use crate::ast::bad::*;
 use crate::errors::Span;
@@ -54,22 +56,72 @@ struct Parser<'s> {
     saw_bootstrap: bool,
 }
 
-/// Identification of the line being pushed — bundles the diagnostic
-/// triple so the push helpers stay at ≤4 params.
-struct LineCtx<'a> {
-    content: &'a str,
-    line: usize,
-    span: Span,
-}
-
 /// Who currently owns instruction lines.
 enum Owner {
     Label(usize),
-    Defn {
-        idx: usize,
-        branch_rows: bool,
-        seq_body: bool,
-    },
+    Defn(usize),
+}
+
+impl Owner {
+    fn body<'a>(&self, items: &'a mut [BadTopLevel]) -> &'a mut Vec<BadBodyItem> {
+        let idx = match *self {
+            Self::Label(i) | Self::Defn(i) => i,
+        };
+        match &mut items[idx] {
+            BadTopLevel::Label(l) => &mut l.body,
+            BadTopLevel::Defn(BadDefn {
+                shape: BadDefnShape::Sequence(body),
+                ..
+            }) => body,
+            _ => unreachable!("only labels and open definitions own instructions"),
+        }
+    }
+}
+
+fn normalize_definition(item: &mut BadTopLevel) {
+    let BadTopLevel::Defn(defn) = item else {
+        return;
+    };
+    let BadDefnShape::Sequence(items) = &mut defn.shape else {
+        return;
+    };
+    if let [BadBodyItem::Site(site)] = items.as_mut_slice() {
+        defn.shape = BadDefnShape::Branch(std::mem::take(&mut site.rows));
+    }
+}
+
+// A colon in an operand or quoted literal never starts a new row.
+fn selector_row(text: &str) -> Option<(&str, &str)> {
+    text.split_once(':')
+        .filter(|(head, _)| is_ident(head.trim()))
+}
+
+fn reject_orphan(text: &str, line: usize, span: Span) -> Result<(), BadParseError> {
+    let arrow = text
+        .split_once("=>")
+        .is_some_and(|(head, _)| is_ident(head.trim()));
+    let selector = selector_row(text).is_some_and(|(head, _)| {
+        matches!(
+            head.trim(),
+            "default"
+                | "x86_64"
+                | "aarch64"
+                | "riscv64"
+                | "ptx"
+                | "thumb"
+                | "arm"
+                | "wasm"
+                | "wasm32"
+        )
+    });
+    let retired = matches!(
+        split_ws(text).0,
+        "targ" | "targ{" | "trg" | "trg{" | "site" | "site{"
+    );
+    if arrow || selector || retired {
+        return Err(parse_error("attached selectors and arrows are retired. Put target rows on the next line inside target { ... } using family:, or specialize a width in parentheses".into(),line,span));
+    }
+    Ok(())
 }
 
 impl<'s> Parser<'s> {
@@ -115,12 +167,7 @@ impl<'s> Parser<'s> {
                 continue;
             }
 
-            // `targ [target =>] ... end targ` — anonymous branch site
-            // (2026-10-01, plan 2026-10-01-bad-site-blocks.md). A body
-            // item: the owner STAYS open (unlike raw blocks). The head
-            // may carry the first row header (`targ ptx => ...`) — the
-            // `raw <target>` head convention. Unconditional call: the
-            // fn early-returns for non-site lines.
+            // A target block belongs to the current body and keeps it open.
             if self
                 .try_site(content, line, span.clone(), &owner)?
                 .is_some()
@@ -128,79 +175,13 @@ impl<'s> Parser<'s> {
                 continue;
             }
 
-            // `bootstrap Name { … }` — authored machine entry. Top-level
-            // only; expands to `global Name` + `Name:` + body.
-            if let Some(item) = self.try_declarations(content, line, span.clone())? {
-                self.items.push(item);
-                owner = None;
-                continue;
-            }
-
-            if let Some(item) = self.try_fn(content, line, span.clone())? {
-                self.items.push(item);
-                owner = None;
-                continue;
-            }
-
-            if let Some((dir, label)) = self.try_bootstrap(content, line, span.clone())? {
-                self.items.push(BadTopLevel::Directive(dir));
-                let idx = self.items.len();
-                self.items.push(BadTopLevel::Label(label));
-                owner = Some(Owner::Label(idx));
-                continue;
-            }
-
-            // `data { … }` — data block with section inference. A
-            // top-level block closes the current owner.
-            if let Some(items) = self.try_data_block(content, line, span.clone())? {
-                self.items.extend(items);
-                owner = None;
-                continue;
-            }
-
-            // Top-level shapes always close the current owner.
-            if let Some(item) = self.try_top_level(content, line, span)? {
-                match &item {
-                    BadTopLevel::Label(_) => {
-                        owner = Some(Owner::Label(self.items.len()));
-                    }
-                    BadTopLevel::Defn(_) => {
-                        owner = Some(Owner::Defn {
-                            idx: self.items.len(),
-                            branch_rows: false,
-                            seq_body: false,
-                        });
-                    }
-                    _ => owner = None,
-                }
-                self.items.push(item);
-                self.pos += 1;
+            if self.try_declaration_or_label(&mut owner, content, line, span)? {
                 continue;
             }
 
             // Symbolic body items: let / assignment / when / loop / while /
             // break / continue. These belong to the nearest label/defn.
             if self.try_symbolic_item(&mut owner, content, line, span.clone())? {
-                continue;
-            }
-
-            // `target => ...` / `default => ...`
-            if let Some(branch) = self.try_branch_row(content, line, span)? {
-                let owner = owner.as_mut().ok_or_else(|| BadParseError {
-                    message: format!(
-                        "`{content}` is a target row but nothing is open - target rows \
-                         belong in branch defns or `targ ... end targ` blocks"
-                    ),
-                    line,
-                    span,
-                })?;
-                let lctx = LineCtx {
-                    content,
-                    line,
-                    span,
-                };
-                self.push_branch_row(owner, branch, &lctx)?;
-                self.pos += 1;
                 continue;
             }
 
@@ -222,19 +203,77 @@ impl<'s> Parser<'s> {
                 line,
                 span,
             })?;
-            let lctx = LineCtx {
-                content,
-                line,
-                span,
-            };
-            self.push_instruction(owner, instrs, &lctx)?;
+            let body = owner.body(&mut self.items);
+            push_with_contract(instrs, &mut self.pending_contract, |i| {
+                body.push(BadBodyItem::Instr(i))
+            });
             self.pos += 1;
         }
+        // A whole-definition switch keeps the branch IR used by engine
+        // verbs and branch-path stack checks. Other sites stay in sequence.
+        self.items.iter_mut().for_each(normalize_definition);
         let end = self.lines.last().map(|(o, c, _)| o + c.len()).unwrap_or(0);
         Ok(BadProgram {
             items: self.items,
             span: Span::new(0, end, 0, 0),
         })
+    }
+
+    // Keep ownership transitions for top-level declarations together.
+    fn try_declaration_or_label(
+        &mut self,
+        owner: &mut Option<Owner>,
+        content: &'s str,
+        line: usize,
+        span: Span,
+    ) -> Result<bool, BadParseError> {
+        if let Some(item) = self.try_declarations(content, line, span)? {
+            self.items.push(item);
+            *owner = None;
+            return Ok(true);
+        }
+
+        if let Some(item) = self.try_fn(content, line, span)? {
+            self.items.push(item);
+            *owner = None;
+            return Ok(true);
+        }
+
+        // A bootstrap emits a global directive and opens its label.
+        if let Some((dir, label)) = self.try_bootstrap(content, line, span)? {
+            self.items.push(BadTopLevel::Directive(dir));
+            let idx = self.items.len();
+            self.items.push(BadTopLevel::Label(label));
+            *owner = Some(Owner::Label(idx));
+            return Ok(true);
+        }
+
+        // `data { … }` — data block with section inference. A
+        // top-level block closes the current owner.
+        if let Some(items) = self.try_data_block(content, line, span)? {
+            self.items.extend(items);
+            *owner = None;
+            return Ok(true);
+        }
+
+        reject_orphan(content, line, span)?;
+        // Top-level shapes always close the current owner.
+        if let Some(item) = self.try_top_level(content, line, span)? {
+            match &item {
+                BadTopLevel::Label(_) => {
+                    *owner = Some(Owner::Label(self.items.len()));
+                }
+                BadTopLevel::Defn(_) => {
+                    *owner = Some(Owner::Defn(self.items.len()));
+                }
+                _ => *owner = None,
+            }
+            self.items.push(item);
+            self.pos += 1;
+            return Ok(true);
+        }
+
+        Ok(false)
     }
 
     fn try_declarations(
@@ -528,11 +567,15 @@ impl<'s> Parser<'s> {
                 let i = *i;
                 self.append_local(i, source, span);
             }
-            Some(Owner::Defn {
-                idx, branch_rows, ..
-            }) => {
-                let (idx, branch_rows) = (*idx, *branch_rows);
-                self.append_defn_local(idx, branch_rows, source, span)?;
+            Some(owner @ Owner::Defn(_)) => {
+                let name = split_label(source)
+                    .unwrap()
+                    .0
+                    .trim_start_matches('.')
+                    .into();
+                owner
+                    .body(&mut self.items)
+                    .push(BadBodyItem::Local(BadLocal { name, span }));
             }
             _ => {
                 return Err(BadParseError {
@@ -730,6 +773,7 @@ impl<'s> Parser<'s> {
                     span: sp,
                 });
             }
+            reject_orphan(content, lno, sp)?;
             if let Some(item) = self.parse_symbolic_item(content, lno, sp.clone())? {
                 items.push(item);
                 continue;
@@ -762,12 +806,24 @@ impl<'s> Parser<'s> {
         }
         self.pos += 1;
         let mut lines: Vec<String> = Vec::new();
+        // A braced target owns its closing line inside the physical region.
+        let mut in_target = false;
         while self.pos < self.lines.len() {
             let (_, content, lno) = self.lines[self.pos];
-            if content == "}" {
+            if content == "}" && !in_target {
                 self.pos += 1;
                 return Ok(lines.join("\n"));
             }
+            in_target = match content {
+                "}" => false,
+                _ if content
+                    .strip_prefix("target")
+                    .is_some_and(|tail| tail.trim() == "{") =>
+                {
+                    true
+                }
+                _ => in_target,
+            };
             if content.is_empty() {
                 self.pos += 1;
                 continue;
@@ -836,32 +892,7 @@ impl<'s> Parser<'s> {
             });
         }
         match owner.as_mut() {
-            Some(Owner::Label(i)) => {
-                if let Some(BadTopLevel::Label(l)) = self.items.get_mut(*i) {
-                    l.body.push(item);
-                }
-            }
-            Some(Owner::Defn {
-                idx, branch_rows, ..
-            }) => {
-                if *branch_rows {
-                    return Err(BadParseError {
-                        message: "defn mixes branch rows with a symbolic body - branch \
-                                  defns contain only `target =>` rows"
-                            .to_string(),
-                        line,
-                        span,
-                    });
-                }
-                if let Some(BadTopLevel::Defn(d)) = self.items.get_mut(*idx) {
-                    if matches!(d.shape, BadDefnShape::Branch(_)) {
-                        d.shape = BadDefnShape::Sequence(Vec::new());
-                    }
-                    if let BadDefnShape::Sequence(body) = &mut d.shape {
-                        body.push(item);
-                    }
-                }
-            }
+            Some(owner) => owner.body(&mut self.items).push(item),
             _ => {
                 return Err(BadParseError {
                     message: "symbolic statement is outside any label or defn - put it \
@@ -884,122 +915,6 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `.name:` inside a defn body — hygienically renamed per expansion
-    /// at lowering. Illegal in branch shapes (rows are one line each).
-    fn defn_name_hint(&self) -> String {
-        match self.items.last() {
-            Some(BadTopLevel::Defn(d)) => d.name.clone(),
-            _ => "?".to_string(),
-        }
-    }
-
-    fn append_defn_local(
-        &mut self,
-        idx: usize,
-        branch_rows: bool,
-        content: &str,
-        span: Span,
-    ) -> Result<(), BadParseError> {
-        let name = split_label(content)
-            .map(|(n, _)| n.trim_start_matches('.').to_string())
-            .unwrap_or_default();
-        if let Some(BadTopLevel::Defn(d)) = self.items.get_mut(idx) {
-            match &mut d.shape {
-                BadDefnShape::Sequence(items) => {
-                    items.push(BadBodyItem::Local(BadLocal { name, span }));
-                    return Ok(());
-                }
-                BadDefnShape::Branch(rows) => {
-                    // A provisional Branch shape with no rows yet is an
-                    // unwritten sequence (the local came first) — convert
-                    // it; real branch rows make locals an error.
-                    if rows.is_empty() && !branch_rows {
-                        d.shape = BadDefnShape::Sequence(vec![BadBodyItem::Local(BadLocal {
-                            name,
-                            span,
-                        })]);
-                        return Ok(());
-                    }
-                    return Err(BadParseError {
-                        message: format!(
-                            "local label `{content}` inside a branch defn - branch defns \
-                             contain only `default => ...` / `target => ...` rows"
-                        ),
-                        line: span.line,
-                        span,
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Route a `target => ...` row to its owner. 2026-10-01
-    /// (plan `2026-10-01-bad-site-blocks.md`): the inline-exception
-    /// attachment was retired — target rows now belong ONLY in branch
-    /// defns; everywhere else the parser points at `targ`.
-    fn push_branch_row(
-        &mut self,
-        owner: &mut Owner,
-        branch: BadBranch,
-        lc: &LineCtx,
-    ) -> Result<(), BadParseError> {
-        let (content, line, span) = (lc.content, lc.line, lc.span);
-        match owner {
-            Owner::Defn {
-                branch_rows,
-                seq_body,
-                ..
-            } => {
-                if *seq_body {
-                    let why = if branch.is_default {
-                        "the sequence body of a defn already lowers universally"
-                    } else {
-                        "attached exceptions were retired - write a `targ ... end targ` block"
-                    };
-                    return Err(BadParseError {
-                        message: format!("`{content}` in a defn sequence body - {why}"),
-                        line,
-                        span,
-                    });
-                }
-                // A site already pushed turned the defn into a Sequence —
-                // a branch row after it would silently drop.
-                if let Some(BadTopLevel::Defn(d)) = self.items.last_mut() {
-                    match &mut d.shape {
-                        BadDefnShape::Branch(rows) => {
-                            *branch_rows = true;
-                            rows.push(branch);
-                        }
-                        BadDefnShape::Sequence(_) => {
-                            return Err(BadParseError {
-                                message: format!(
-                                    "`{content}` mixes a branch row into the sequence body \
-                                     of `{}` - a defn is either a sequence (with sites) or \
-                                     a branch table",
-                                    d.name
-                                ),
-                                line,
-                                span,
-                            });
-                        }
-                    }
-                }
-            }
-            Owner::Label(_) => {
-                return Err(BadParseError {
-                    message: format!(
-                        "`{content}` - attached exceptions were retired; a target row now \
-                         belongs in a branch defn or a `targ ... end targ` block"
-                    ),
-                    line,
-                    span,
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// Pair each opener with its own terminator before parsing any raw operands.
     fn target_header(
         content: &str,
@@ -1007,22 +922,27 @@ impl<'s> Parser<'s> {
         line: usize,
     ) -> Result<Option<(&'static str, Option<&str>)>, BadParseError> {
         let (head, head_rest) = match content.split_once(char::is_whitespace) {
-            Some((h, r)) => (h, Some(r)),
+            Some((h, r)) => (h, Some(r.trim())),
             None => (content, None),
         };
         let (close, row) = match head {
-            "targ" if head_rest.map(str::trim) == Some("{") => ("}", None),
-            "targ{" if head_rest.is_none() => ("}", None),
-            "targ" => ("end targ", head_rest),
-            "site" => {
+            "target" if head_rest.map(str::trim) == Some("{") => ("}", None),
+            "target{" if head_rest.is_none() => ("}", None),
+            "target" => ("end target", head_rest),
+            "site" | "site{" | "targ" | "targ{" | "trg" | "trg{" => {
                 return Err(BadParseError {
-                    message: "replace `site … end site` with `targ … end targ` or `targ { … }`"
-                        .into(),
+                    message:
+                        "replace the retired opener with `target … end target` or `target { … }`"
+                            .into(),
                     line,
                     span,
                 });
             }
-            _ if matches!(content, "end targ" | "end site" | "}") => {
+            _ if matches!(
+                content,
+                "end target" | "end targ" | "end trg" | "end site" | "}"
+            ) =>
+            {
                 return Err(BadParseError {
                     message: format!(
                         "unexpected `{content}` on line {line} - remove the extra closing delimiter"
@@ -1036,10 +956,9 @@ impl<'s> Parser<'s> {
         Ok(Some((close, row)))
     }
 
-    /// Target blocks (`targ` and the original `site` form from
-    /// `2026-10-01-bad-site-blocks.md`). Rows dispatch by target
+    /// Rows dispatch by target
     /// header in any order; leading bare instruction lines are the
-    /// default row; `default =>` is the explicit spelling. Duplicate
+    /// default row; `default:` is the explicit spelling. Duplicate
     /// rows and nesting are loud. Consumes its own lines.
     fn try_site(
         &mut self,
@@ -1052,12 +971,7 @@ impl<'s> Parser<'s> {
             return Ok(None);
         };
         // Owner check BEFORE consuming: a site is a body item.
-        let owner_ok = match owner {
-            Some(Owner::Label(_)) => true,
-            Some(Owner::Defn { branch_rows, .. }) => !*branch_rows,
-            None => false,
-        };
-        if !owner_ok {
+        let Some(owner) = owner else {
             return Err(BadParseError {
                 message: "target block needs an owner - place it in a label body or \
                           a defn sequence body"
@@ -1065,13 +979,13 @@ impl<'s> Parser<'s> {
                 line,
                 span,
             });
-        }
-        // `targ <target> => instr; instr` — the head may open the first
+        };
+        // `target <target>: instr; instr` — the head may open the first
         // row (the `raw <target>` head convention). Parsed BEFORE
         // consuming the head line — `parse_row_body` reads the current
         // line's offset.
         let mut open = self.parse_site_head_row(content, row, line, &span)?;
-        self.pos += 1; // consume the `targ` head (after its row parsed)
+        self.pos += 1; // consume the `target` head (after its row parsed)
         let mut rows: Vec<BadBranch> = Vec::new();
         loop {
             let Some((off, row_content, lno)) = self.lines.get(self.pos).cloned() else {
@@ -1088,7 +1002,10 @@ impl<'s> Parser<'s> {
                 self.pos += 1;
                 break;
             }
-            if matches!(trimmed, "end" | "end site" | "end targ" | "}") {
+            if matches!(
+                trimmed,
+                "end" | "end site" | "end targ" | "end trg" | "end target" | "}"
+            ) {
                 return Err(BadParseError {
                     message: format!(
                         "unexpected `{trimmed}` on line {lno} - close the block from line {line} with `{close}`"
@@ -1120,8 +1037,8 @@ impl<'s> Parser<'s> {
         if rows.is_empty() {
             return Err(BadParseError {
                 message: format!(
-                    "`{content}` (line {line}) has no rows - write a `default =>` \
-                                  row, a `target =>` row, or leading default lines"
+                    "`{content}` (line {line}) has no rows - write a `default:` \
+                                  row, a `target:` row, or leading default lines"
                 ),
                 line,
                 span,
@@ -1129,13 +1046,13 @@ impl<'s> Parser<'s> {
         }
         site_check_dups(&rows, line, span)?;
         let site = BadSite { rows, span };
-        self.push_site(site, owner);
+        owner.body(&mut self.items).push(BadBodyItem::Site(site));
         Ok(Some(()))
     }
 
-    /// The `targ <target> => instr; instr` head row (the `raw <target>`
+    /// The `target <target>: instr; instr` head row (the `raw <target>`
     /// head convention). Bare default lines belong on their own lines —
-    /// a head rest without `=>` is an error.
+    /// a head rest without a colon is an error.
     fn parse_site_head_row(
         &mut self,
         content: &str,
@@ -1146,11 +1063,11 @@ impl<'s> Parser<'s> {
         let Some(rest) = head_rest else {
             return Ok(None);
         };
-        let Some((target, instrs)) = rest.split_once("=>") else {
+        let Some((target, instrs)) = selector_row(rest) else {
             return Err(BadParseError {
                 message: format!(
-                    "`{content}` - the targ head takes no arguments; write `targ`, or \
-                     `targ <target> =>` to open the first row"
+                    "`{content}` - the target head takes no arguments; write `target`, or \
+                     `target <target>:` to open the first row"
                 ),
                 line,
                 span: span.clone(),
@@ -1183,7 +1100,7 @@ impl<'s> Parser<'s> {
         if let Some(err) = site_line_error(line.trimmed, line.lno, line.off) {
             return Err(err);
         }
-        let Some((target, rest)) = line.trimmed.split_once("=>") else {
+        let Some((target, rest)) = selector_row(line.trimmed) else {
             if open.is_none() {
                 let sp = Span::new(line.off, line.off + line.raw_content.len(), line.lno, 0);
                 *open = Some(BadBranch {
@@ -1213,88 +1130,6 @@ impl<'s> Parser<'s> {
         });
         self.pos += 1;
         Ok(Some(()))
-    }
-
-    /// Push a parsed site into its owner's body (label body, or a defn
-    /// sequence body — converting the provisional Branch shape).
-    fn push_site(&mut self, site: BadSite, owner: &Option<Owner>) {
-        match owner {
-            Some(Owner::Label(i)) => {
-                if let Some(BadTopLevel::Label(l)) = self.items.get_mut(*i) {
-                    l.body.push(BadBodyItem::Site(site));
-                }
-            }
-            Some(Owner::Defn { .. }) => {
-                if let Some(BadTopLevel::Defn(d)) = self.items.last_mut() {
-                    match &mut d.shape {
-                        BadDefnShape::Branch(rows) if rows.is_empty() => {
-                            d.shape = BadDefnShape::Sequence(vec![BadBodyItem::Site(site)]);
-                        }
-                        BadDefnShape::Sequence(items) => {
-                            items.push(BadBodyItem::Site(site));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            None => {}
-        }
-    }
-
-    /// Route an instruction line to its owner (label body or defn
-    /// sequence body).
-    fn push_instruction(
-        &mut self,
-        owner: &mut Owner,
-        instrs: Vec<BadInstr>,
-        lc: &LineCtx,
-    ) -> Result<(), BadParseError> {
-        match owner {
-            Owner::Label(i) => {
-                if let Some(BadTopLevel::Label(l)) = self.items.get_mut(*i) {
-                    push_with_contract(instrs, &mut self.pending_contract, |i| {
-                        l.body.push(BadBodyItem::Instr(i))
-                    });
-                }
-            }
-            Owner::Defn {
-                seq_body,
-                branch_rows,
-                ..
-            } => {
-                if *branch_rows {
-                    return Err(BadParseError {
-                        message: format!(
-                            "defn mixes branch rows with sequence body lines - \
-                             a branch defn contains only `default => ...` / \
-                             `target => ...` rows ('{}')",
-                            lc.content
-                        ),
-                        line: lc.line,
-                        span: lc.span,
-                    });
-                }
-                *seq_body = true;
-                let mut defn = match self.items.last_mut() {
-                    Some(BadTopLevel::Defn(d)) => d.clone(),
-                    _ => return Ok(()),
-                };
-                // First sequence line converts the provisional Branch
-                // shape (see parse_defn) to Sequence.
-                if matches!(defn.shape, BadDefnShape::Branch(_)) {
-                    defn.shape = BadDefnShape::Sequence(Vec::new());
-                }
-                if let BadDefnShape::Sequence(body) = &mut defn.shape {
-                    push_with_contract(instrs, &mut self.pending_contract, |i| {
-                        body.push(BadBodyItem::Instr(i))
-                    });
-                }
-                if let Some(BadTopLevel::Defn(d)) = self.items.last_mut() {
-                    d.shape = defn.shape;
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Try the top-level shapes; `Ok(None)` = not top-level.
@@ -1355,11 +1190,7 @@ impl<'s> Parser<'s> {
         if rest.starts_with('.') || rest.starts_with("section ") || rest.starts_with("global ") {
             return Ok(Some(self.parse_data_label(name, rest, span)?));
         }
-        let contracts = if rest.starts_with('[') {
-            self.parse_contract_list(rest, line, span)?
-        } else {
-            Vec::new()
-        };
+        let contracts = self.parse_contract_list(rest, line, span)?;
         Ok(Some(BadTopLevel::Label(BadLabel {
             reserved_regs: Vec::new(),
             symbolic: false,
@@ -1430,8 +1261,7 @@ impl<'s> Parser<'s> {
         Ok(BadTopLevel::Defn(BadDefn {
             name,
             params,
-            // Shape resolves as lines arrive: branch rows → Branch, else Sequence.
-            shape: BadDefnShape::Branch(Vec::new()),
+            shape: BadDefnShape::Sequence(Vec::new()),
             span,
         }))
     }
@@ -1518,31 +1348,7 @@ impl<'s> Parser<'s> {
         }))
     }
 
-    /// `x86_64 => instr; instr` / `default => ...`
-    fn try_branch_row(
-        &mut self,
-        content: &str,
-        line: usize,
-        span: Span,
-    ) -> Result<Option<BadBranch>, BadParseError> {
-        let Some((target, rest)) = content.split_once("=>") else {
-            return Ok(None);
-        };
-        let target = target.trim();
-        let is_default = target == "default";
-        if !is_default {
-            validate_ident(target, line, span)?;
-        }
-        let body = self.parse_row_body(rest, line, span.clone())?;
-        Ok(Some(BadBranch {
-            target: target.to_string(),
-            is_default,
-            body,
-            span,
-        }))
-    }
-
-    /// The instruction text after a `target =>` on the same line —
+    /// The instruction text after a `target:` on the same line —
     /// `;`-separated segments, ack-prefixed. Shared by branch rows and
     /// site rows.
     fn parse_row_body(
@@ -1622,6 +1428,7 @@ impl<'s> Parser<'s> {
         off: usize,
         line: usize,
     ) -> Result<BadInstr, BadParseError> {
+        reject_orphan(text, line, Span::new(off, off + text.len(), line, 0))?;
         let (mnemonic, rest) = split_ws(text);
         let mut operands = Vec::new();
         for piece in split_operands(rest) {
@@ -1660,7 +1467,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `[pre: ...] [post: ...]` trailing a label line.
+    /// Consume the entire label tail so an instruction cannot disappear as trailing text.
     /// Positional label contracts: one group = postcondition (implied),
     /// two groups = precondition then postcondition. `[frame: N]` keeps
     /// its keyword (a different proof kind). No `pre:`/`post:` keywords —
@@ -1673,13 +1480,29 @@ impl<'s> Parser<'s> {
     ) -> Result<Vec<BadContract>, BadParseError> {
         let mut out = Vec::new();
         let mut rest = content.trim();
-        while let Some((start, end_rel)) = next_group(rest) {
-            let inner = rest[start + 1..start + 1 + end_rel].trim();
+        while !rest.is_empty() {
+            let group = rest.strip_prefix('[').ok_or_else(|| {
+                parse_error(
+                    format!(
+                        "unexpected `{rest}` after a code label: only contracts may follow \
+                         the colon. Move instructions to the next line or use a `target` block"
+                    ),
+                    line,
+                    span,
+                )
+            })?;
+            let (inner, tail) = group.split_once(']').ok_or_else(|| {
+                parse_error(
+                    format!("unclosed label contract `{rest}`: add a closing `]`"),
+                    line,
+                    span,
+                )
+            })?;
             out.push(BadContract {
-                preds: parse_pred_group(inner, line, span)?,
+                preds: parse_pred_group(inner.trim(), line, span)?,
                 span,
             });
-            rest = rest[start + 1 + end_rel + 1..].trim();
+            rest = tail.trim_start();
         }
         match out.len() {
             1 => Ok(out), // single = post
@@ -1733,6 +1556,7 @@ fn strip_comment(line: &str) -> &str {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
+            b'\\' if in_str => i += 1,
             b'"' => in_str = !in_str,
             b'/' if !in_str && i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
                 return &line[..i];
@@ -1974,11 +1798,14 @@ fn site_line_error(trimmed: &str, lno: usize, off: usize) -> Option<BadParseErro
     };
     if matches!(
         trimmed.split_whitespace().next(),
-        Some("site" | "targ" | "targ{")
+        Some("site" | "target" | "target{" | "targ" | "targ{" | "trg" | "trg{")
     ) {
         return Some(err(format!(
             "nested target block on line {lno} - target blocks do not nest. Close the outer block first"
         )));
+    }
+    if trimmed.starts_with('.') && selector_row(trimmed).is_some() {
+        return Some(err("move the local label outside the target block".into()));
     }
     if trimmed.starts_with('[') {
         return Some(err(format!(
@@ -1997,7 +1824,7 @@ fn site_check_dups(rows: &[BadBranch], line: usize, span: Span) -> Result<(), Ba
         if seen.contains(&key) {
             return Err(BadParseError {
                 message: format!(
-                    "duplicate `{key} =>` row in target block (line {line}) - remove one"
+                    "duplicate `{key}:` row in target block (line {line}) - remove one"
                 ),
                 line,
                 span,
@@ -2635,9 +2462,9 @@ mod tests {
     #[test]
     fn parses_sequence_defn_and_branch_defn() {
         let p = parse_ok(
-            "defn push2 a, b\n    push a\n    push b\n\ndefn store_pair x, addr\n    \
-             default => store x, addr; store x, addr + 8\n    \
-             x86_64 => movq [addr], x\n",
+            "defn push2 a, b\n    push a\n    push b\n\ndefn store_pair x, addr\n    target {\n    \
+             default: store x, addr; store x, addr + 8\n    \
+             x86_64: movq [addr], x\n    }\n",
         );
         let BadTopLevel::Defn(d1) = &p.items[0] else {
             panic!("expected defn")
@@ -2664,10 +2491,10 @@ mod tests {
     #[test]
     fn parses_site_with_implicit_default_and_override() {
         // 2026-10-01 (bad-site-blocks plan): leading bare lines are the
-        // default row; `ptx =>` opens a target row; `end targ` closes.
+        // default row; `ptx:` opens a target row; `end target` closes.
         let p = parse_ok(
-            "_start:\n    targ\n    mov r2, 8\n    ptx => mov.u64 %rd2, 8\n    \
-             st.global.u64 [%rd2], %rd3\n    end targ\n    ret\n",
+            "_start:\n    target\n    mov r2, 8\n    ptx: mov.u64 %rd2, 8\n    \
+             st.global.u64 [%rd2], %rd3\n    end target\n    ret\n",
         );
         let BadTopLevel::Label(l) = &p.items[0] else {
             panic!("expected label")
@@ -2690,8 +2517,8 @@ mod tests {
     #[test]
     fn parses_site_with_explicit_default_and_no_default() {
         let p = parse_ok(
-            "f:\n    targ\n    default => mov r2, 0\n    x86_64 => movq $0, %r2\n    \
-             end targ\n",
+            "f:\n    target\n    default: mov r2, 0\n    x86_64: movq $0, %r2\n    \
+             end target\n",
         );
         let BadTopLevel::Label(l) = &p.items[0] else {
             panic!("label")
@@ -2699,11 +2526,11 @@ mod tests {
         let BadBodyItem::Site(site) = &l.body[0] else {
             panic!("site")
         };
-        assert!(site.rows[0].is_default, "explicit `default =>` row");
+        assert!(site.rows[0].is_default, "explicit `default:` row");
         assert_eq!(site.rows[1].target, "x86_64");
         // No default at all is legal — the capability error fires at the
         // lowerer only when an unmatched family actually reaches it.
-        let only = parse_ok("f:\n    targ\n    ptx => bar.sync 0\n    end targ\n");
+        let only = parse_ok("f:\n    target\n    ptx: bar.sync 0\n    end target\n");
         let BadTopLevel::Label(l2) = &only.items[0] else {
             panic!("label")
         };
@@ -2716,11 +2543,11 @@ mod tests {
 
     #[test]
     fn site_head_may_open_the_first_row() {
-        // `targ ptx =>` — the `raw <target>` head convention: the head
+        // `target ptx:` — the `raw <target>` head convention: the head
         // line carries the first row header (2026-10-01 design session).
         let p = parse_ok(
-            "f:\n    targ ptx =>\n    ld.global.f32 %fs1, [%rd6]\n    \
-             st.global.f32 [%rd5], %fs1\n    end targ\n",
+            "f:\n    target ptx:\n    ld.global.f32 %fs1, [%rd6]\n    \
+             st.global.f32 [%rd5], %fs1\n    end target\n",
         );
         let BadTopLevel::Label(l) = &p.items[0] else {
             panic!("label")
@@ -2732,7 +2559,7 @@ mod tests {
         assert_eq!(site.rows[0].target, "ptx");
         assert_eq!(site.rows[0].body.len(), 2);
         // Same-line instructions after the head arrow, too.
-        let one = parse_ok("f:\n    targ ptx => bar.sync 0\n    end targ\n");
+        let one = parse_ok("f:\n    target ptx: bar.sync 0\n    end target\n");
         let BadTopLevel::Label(l2) = &one.items[0] else {
             panic!("label")
         };
@@ -2740,8 +2567,8 @@ mod tests {
             panic!("site")
         };
         assert_eq!(s2.rows[0].body.len(), 1);
-        // `default =>` on the head is legal.
-        let d = parse_ok("f:\n    targ default => nop\n    ptx => bar.sync 0\n    end targ\n");
+        // `default:` on the head is legal.
+        let d = parse_ok("f:\n    target default: nop\n    ptx: bar.sync 0\n    end target\n");
         let BadTopLevel::Label(l3) = &d.items[0] else {
             panic!("label")
         };
@@ -2751,19 +2578,23 @@ mod tests {
         assert!(s3.rows[0].is_default);
         assert_eq!(s3.rows[1].target, "ptx");
         // Head rest that is not a row header is an error.
-        let err = parse_bad("f:\n    targ mov r2, 8\n    end targ\n").unwrap_err();
+        let err = parse_bad("f:\n    target mov r2, 8\n    end target\n").unwrap_err();
         assert!(
-            err.message.contains("targ head takes no arguments"),
+            err.message.contains("target head takes no arguments"),
             "{}",
             err.message
         );
     }
 
     #[test]
-    fn targ_selects_rows_and_preserves_the_owner() {
-        for (start, end) in [("targ", "end targ"), ("targ {", "}"), ("targ{", "}")] {
+    fn target_selects_rows_and_preserves_the_owner() {
+        for (start, end) in [
+            ("target", "end target"),
+            ("target {", "}"),
+            ("target{", "}"),
+        ] {
             let program = parse_ok(&format!(
-                "f:\n {start}\n add r0, r0, r1\n x86_64 => nop\n {end} // done\n ret\n"
+                "f:\n {start}\n add r0, r0, r1\n x86_64: nop\n {end} // done\n ret\n"
             ));
             let BadTopLevel::Label(label) = &program.items[0] else {
                 panic!("label")
@@ -2781,56 +2612,98 @@ mod tests {
             );
             assert_eq!(ret.mnemonic, "ret");
         }
-        parse_ok("defn twice v\n targ default => add v, v, v\n end targ\n");
+        parse_ok("defn twice v\n target default: add v, v, v\n end target\n");
     }
 
     #[test]
-    fn targ_requires_matching_delimiters_and_distinct_rows() {
+    fn target_requires_matching_delimiters_and_distinct_rows() {
         for bad in [
-            "targ\n nop\n }",
-            "targ {\n nop\n end targ",
+            "target\n nop\n }",
+            "target {\n nop\n end target",
             "site\n nop\n end site",
-            "site ptx => nop\n end site",
-            "targ\n nop\n end site",
-            "targ {\n nop",
-            "targ {\n }",
-            "end targ",
+            "site ptx: nop\n end site",
+            "target\n nop\n end site",
+            "target {\n nop",
+            "target {\n }",
+            "end target",
             "}",
-            "targ {\n targ ptx => nop\n }",
-            "targ\n targ {\n end targ",
-            "targ\n nop\n default => nop\n end targ",
+            "target {\n target ptx: nop\n }",
+            "target\n target {\n end target",
+            "target\n nop\n default: nop\n end target",
         ] {
             assert!(parse_bad(&format!("f:\n{bad}\n")).is_err(), "{bad}");
         }
     }
 
     #[test]
+    fn target_rows_need_explicit_ownership() {
+        for text in [
+            "f:\n targ {\n nop\n }",
+            "f:\n trg\n nop\n end trg",
+            "f:\n target {\n x86_64 => nop\n }",
+            "f:\n target {\n nop\n x86_64 => mov r0, 0\n }",
+            "defn f x\n default => nop",
+            "defn f x\n default: nop",
+            "f:\n nop\n // comment\n x86_64:\n nop",
+            "f:\n nop; riscv64: nop",
+            "f:\n nop; ptx => nop",
+            "f:\n target {\n default: nop; aarch64: nop\n }",
+            "f:\n target {\n default: nop\n end targ",
+        ] {
+            assert!(parse_bad(text).is_err(), "{text}");
+        }
+        parse_ok("retry:\n mov r0, 1\nmsg: .asciz \"x86_64: a => b\"\n");
+        parse_ok("raw x86_64\nx86_64: nop\nend raw\n");
+    }
+
+    #[test]
     fn site_error_rows() {
-        // Attached exceptions are retired — the parser points at targ.
-        let err = parse_bad("l:\n    add r0, r0, 1\n    x86_64 => nop\n").unwrap_err();
+        // Attached exceptions are retired — the parser points at target.
+        let err = parse_bad("l:\n    add r0, r0, 1\n    x86_64: nop\n").unwrap_err();
         assert!(err.message.contains("retired"), "{}", err.message);
         // Orphan target row: same pointer.
-        let err = parse_bad("x86_64 => lea r0, [r1]\n").unwrap_err();
+        let err = parse_bad("x86_64: lea r0, [r1]\n").unwrap_err();
         assert!(err.message.contains("target rows"), "{}", err.message);
         // Sequence body of a defn: same pointer.
-        let err = parse_bad("defn f a\n    push a\n    x86_64 => pop a\n").unwrap_err();
+        let err = parse_bad("defn f a\n    push a\n    x86_64: pop a\n").unwrap_err();
         assert!(err.message.contains("retired"), "{}", err.message);
         // Duplicate rows are loud.
         let err =
-            parse_bad("l:\n    targ\n    ptx => nop\n    ptx => nop\n    end targ\n").unwrap_err();
+            parse_bad("l:\n    target\n    ptx: nop\n    ptx: nop\n    end target\n").unwrap_err();
         assert!(err.message.contains("duplicate"), "{}", err.message);
-        // Bare `end` inside a site points at `end targ`.
-        let err = parse_bad("l:\n    targ\n    nop\n    end\n").unwrap_err();
-        assert!(err.message.contains("end targ"), "{}", err.message);
+        // Bare `end` inside a site points at `end target`.
+        let err = parse_bad("l:\n    target\n    nop\n    end\n").unwrap_err();
+        assert!(err.message.contains("end target"), "{}", err.message);
         // Nesting is loud.
-        let err = parse_bad("l:\n    targ\n    targ\n    end targ\n    end targ\n").unwrap_err();
+        let err =
+            parse_bad("l:\n    target\n    target\n    end target\n    end target\n").unwrap_err();
         assert!(err.message.contains("do not nest"), "{}", err.message);
         // Contract lines carry no meaning in site rows (v1) — loud.
-        let err = parse_bad("l:\n    targ\n    [r0 valid]\n    nop\n    end targ\n").unwrap_err();
+        let err =
+            parse_bad("l:\n    target\n    [r0 valid]\n    nop\n    end target\n").unwrap_err();
         assert!(err.message.contains("target rows"), "{}", err.message);
         // Unterminated site.
-        let err = parse_bad("l:\n    targ\n    nop\n").unwrap_err();
+        let err = parse_bad("l:\n    target\n    nop\n").unwrap_err();
         assert!(err.message.contains("not terminated"), "{}", err.message);
+    }
+
+    #[test]
+    fn label_tails_cannot_discard_instructions_or_partial_contracts() {
+        for tail in [
+            "retry: mov r0, 42",
+            "x86_64: nop",
+            "retry: [r0 valid] mov r0, 42",
+            "retry: [r0 valid] ignored [r1 valid]",
+        ] {
+            let err = parse_bad(&format!("entry:\n{tail}\n    ret\n")).unwrap_err();
+            assert_eq!(err.line, 2);
+            assert!(err.message.contains("next line"), "{tail}: {err}");
+        }
+        for tail in ["retry: [r0 valid", "retry: [r0 valid] [r1 valid"] {
+            let err = parse_bad(tail).unwrap_err();
+            assert!(err.message.contains("closing"), "{tail}: {err}");
+        }
+        parse_ok("retry: [r0 valid] // postcondition\n    ret\nmsg: .asciz \"a: b\"\n");
     }
 
     #[test]
@@ -2876,8 +2749,8 @@ mod tests {
         // A site is a body item — legal inside defn sequence bodies, and
         // it converts the provisional Branch shape like any sequence line.
         let p = parse_ok(
-            "defn f a\n    push a\n    targ\n    x86_64 => pop a\n    \
-             riscv64 => pop a\n    end targ\n",
+            "defn f a\n    push a\n    target\n    x86_64: pop a\n    \
+             riscv64: pop a\n    end target\n",
         );
         let BadTopLevel::Defn(d) = &p.items[0] else {
             panic!("defn")
@@ -2896,23 +2769,12 @@ mod tests {
     #[test]
     fn branch_row_after_site_in_defn_is_a_shape_mix_error() {
         let err = parse_bad(
-            "defn f a\n    targ\n    x86_64 => pop a\n    end targ\n    \
-             aarch64 => pop a\n",
+            "defn f a\n    target\n    x86_64: pop a\n    end target\n    \
+             aarch64: pop a\n",
         )
         .unwrap_err();
-        assert!(
-            err.message.contains("branch row into the sequence"),
-            "{}",
-            err.message
-        );
+        assert!(err.message.contains("target rows"), "{}", err.message);
     }
-}
-
-/// `..[...]..` → (start of `[`, relative end of `]`).
-fn next_group(s: &str) -> Option<(usize, usize)> {
-    let start = s.find('[')?;
-    let end_rel = s[start + 1..].find(']')?;
-    Some((start, end_rel))
 }
 
 /// `pre: r0 valid` / `post: ...` / bare preds → one contract's preds.
@@ -2964,7 +2826,7 @@ mod semicolon_tests {
         // same packed line — one rule everywhere.
         let p = parse_ok(
             "t:\n    mov r0, 1; mov r1, 2; ret\n\ndefn f x\n    push x; pop x\n\n\
-             defn g x\n    default => mov r0, x; ret\n",
+             defn g x\n    target {\n    default: mov r0, x; ret\n    }\n",
         );
         let BadTopLevel::Label(t) = &p.items[0] else {
             panic!("label")

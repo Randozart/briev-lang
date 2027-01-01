@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Add two crates to the three on hand, pack eight items per crate,
+// then toggle bit one in the resulting code.
+MOV crates, 3
+code = crates
+    |> ADD 2
+    |> MUL 8
+    |> XOR 2
+endprogram code

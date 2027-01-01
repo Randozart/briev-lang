@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Double each crate weight, then sum the charges.
+defn charge(weight) {
+    MUL weight, 2
+    RET weight
+}
+defn invoice(count) {
+    MOV total, 0
+next:
+    JZ count, paid
+    MOV amount, CALL charge(count)
+    ADD total, amount
+    SUB count, 1
+    JMP next
+paid:
+    RET total
+}
+MOV bill, CALL invoice(6)
+endprogram bill

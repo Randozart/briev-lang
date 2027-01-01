@@ -11,7 +11,7 @@
 // A multiboot2 kernel runs in 32-bit protected mode with paging off —
 // the entry stub must be `.code32`. The .bad x86_64 rows emit 64-bit
 // GAS text; a multiboot entry needs a 32-bit prologue. For a pure-32-bit
-// entry write the body in raw `x86_64 => ...` exception rows with .code32.
+// entry write the body in raw `x86_64: ...` exception rows with .code32.
 
 // The multiboot2 header as a data block. Emit it with:
 //   import "boot.bad"

@@ -57,6 +57,7 @@ use crate::ast::bad::{
     BadBodyItem, BadBranch, BadInstr, BadLabel, BadOperand, BadProgram, BadSite, BadTopLevel,
 };
 use crate::backend::bad::registry::{BadIsa, BadRegisters, RegProp};
+use crate::parser::bad::script::PinRanges;
 use counsel::{post, pre}; // The counsel contract layer: inert identity attributes, checked by counsel-check.
 use std::collections::HashMap;
 
@@ -93,6 +94,15 @@ pub(crate) struct ScanValue {
 /// with no admissible free slot returns None (spill). The output vector
 /// is in the INPUT order.
 pub(crate) fn scan(values: &[ScanValue], caller: usize, callee: usize) -> Vec<Option<usize>> {
+    scan_available(values, caller, callee, |_, _| true)
+}
+
+fn scan_available(
+    values: &[ScanValue],
+    caller: usize,
+    callee: usize,
+    available: impl Fn(usize, &ScanValue) -> bool,
+) -> Vec<Option<usize>> {
     let total = caller + callee;
     let mut order: Vec<usize> = (0..values.len()).collect();
     order.sort_by_key(|&i| (values[i].start, i));
@@ -102,7 +112,7 @@ pub(crate) fn scan(values: &[ScanValue], caller: usize, callee: usize) -> Vec<Op
     for &i in &order {
         let v = &values[i];
         expire(&mut active, &mut free, v.start);
-        let pick = pick_slot(&free, v.crossing, caller);
+        let pick = pick_slot(&free, v.crossing, caller, |s| available(s, v));
         if let Some(p) = pick {
             let slot = free.remove(p);
             active.push((v.end, slot));
@@ -128,13 +138,16 @@ fn expire(active: &mut Vec<(u32, usize)>, free: &mut Vec<usize>, start: u32) {
 
 /// Crossing values may only take callee slots (`>= caller`); local
 /// values prefer caller slots and fall back to any free slot.
-fn pick_slot(free: &[usize], crossing: bool, caller: usize) -> Option<usize> {
-    if crossing {
-        return free.iter().position(|s| *s >= caller);
+fn pick_slot(
+    free: &[usize],
+    crossing: bool,
+    caller: usize,
+    allowed: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if !crossing && let Some(p) = free.iter().position(|&s| s < caller && allowed(s)) {
+        return Some(p);
     }
-    free.iter()
-        .position(|s| *s < caller)
-        .or_else(|| free.first().map(|_| 0))
+    free.iter().position(|&s| s >= caller && allowed(s))
 }
 
 /// The whole-program pass: allocate every label independently.
@@ -144,10 +157,22 @@ pub fn allocate(
     regs: &BadRegisters,
     family: &str,
 ) -> Result<BadProgram, String> {
+    allocate_script(prog, isa, regs, family, None)
+}
+
+pub(crate) fn allocate_script(
+    prog: BadProgram,
+    isa: &BadIsa,
+    regs: &BadRegisters,
+    family: &str,
+    pins: Option<&PinRanges>,
+) -> Result<BadProgram, String> {
     let mut items = Vec::with_capacity(prog.items.len());
     for item in prog.items {
         items.push(match item {
-            BadTopLevel::Label(l) => BadTopLevel::Label(allocate_label(l, isa, regs, family)?),
+            BadTopLevel::Label(l) => {
+                BadTopLevel::Label(allocate_label(l, isa, regs, family, pins)?)
+            }
             other => other,
         });
     }
@@ -162,12 +187,17 @@ fn allocate_label(
     isa: &BadIsa,
     regs: &BadRegisters,
     family: &str,
+    pins: Option<&PinRanges>,
 ) -> Result<BadLabel, String> {
     let analysis = analyze(&l.body, isa)?;
-    if analysis.order.is_empty() {
+    if analysis.order.is_empty() && !(pins.is_some() && l.name.starts_with("__bad_fn_")) {
         return Ok(l); // no virtuals — physical recipe, untouched
     }
-    let plan = Plan::build(&analysis, regs, family, &l.name, &l.reserved_regs)?;
+    // Private script functions share the full CPU bank. Their pin
+    // locations are reserved locally and entry intervals do not apply.
+    let empty = PinRanges::new();
+    let local = pins.map(|ranges| if l.name == "_start" { ranges } else { &empty });
+    let plan = Plan::build(&analysis, regs, family, &l, local)?;
     let body = rewrite(&l.body, &plan, isa, l.span)?;
     Ok(BadLabel { body, ..l })
 }
@@ -347,7 +377,6 @@ fn jmp_target(ins: &BadInstr) -> Option<&str> {
 
 struct Plan {
     homes: HashMap<String, Home>,
-    slots: usize,
     callee_used: Vec<String>,
     scratches_int: [String; SPILL_SCRATCHES],
     scratches_float: [String; SPILL_SCRATCHES],
@@ -360,18 +389,26 @@ impl Plan {
         a: &Analysis,
         regs: &BadRegisters,
         family: &str,
-        label: &str,
-        reserved: &[String],
+        recipe: &BadLabel,
+        pins: Option<&PinRanges>,
     ) -> Result<Plan, String> {
-        let pools = Pools::load(regs, family, reserved, &a.clobbers);
+        let label = &recipe.name;
+        let pools = Pools::load(regs, family, &recipe.reserved_regs, &a.clobbers, pins);
         let intervals = build_intervals(a)?;
-        let homes = assign_homes(&intervals, &pools)?;
+        let homes = assign_homes(&intervals, &pools, pins)?;
         // Deterministic lists: intervals carry first-appearance order —
         // never iterate the homes map for output (HashMap order varies).
         let spilled = spilled_names(&intervals, &homes);
-        let callee_used = callee_names(&intervals, &homes, &pools);
+        let mut callee_used = callee_names(&intervals, &homes, &pools);
         let slots = spilled.len();
-        let frame_needed = slots > 0 || !callee_used.is_empty();
+        let callable = pins.is_some() && label.starts_with("__bad_fn_");
+        if callable {
+            let scratch = pools.scratch_int.iter().filter(|_| slots != 0);
+            let fixed = recipe.reserved_regs.iter().chain(scratch);
+            include_fixed_saves(&mut callee_used, fixed, regs, family);
+        }
+        let calls = pins.is_some() && !a.calls.is_empty();
+        let frame_needed = slots > 0 || !callee_used.is_empty() || calls;
         // Callee-saved SAVES also touch sp (push/pop), so ANY frame
         // collides with a recipe that manages sp itself.
         if frame_needed && a.sp_touched {
@@ -383,17 +420,11 @@ impl Plan {
             ));
         }
         guard_scratches(&intervals, &homes, &pools, label, family)?;
-        let frame_size = match frame_needed {
-            false => 0,
-            true => {
-                let w = regs.push_width(family);
-                let raw = slots as i64 * 8 + w * callee_used.len() as i64;
-                align16(raw) - w * callee_used.len() as i64
-            }
-        };
+        let incoming = if callable && family == "x86_64" { 8 } else { 0 };
+        let saved = regs.push_width(family) * callee_used.len() as i64 + incoming;
+        let frame_size = spill_area(slots, calls, saved);
         Ok(Plan {
             homes,
-            slots,
             callee_used,
             scratches_int: pools.scratch_int,
             scratches_float: pools.scratch_float,
@@ -401,6 +432,30 @@ impl Plan {
             frame_size,
         })
     }
+}
+
+// All fixed saves precede the spill area so its SP-relative offsets
+// remain valid across nested calls and explicit pin changes.
+fn include_fixed_saves<'a>(
+    used: &mut Vec<String>,
+    fixed: impl Iterator<Item = &'a String>,
+    regs: &BadRegisters,
+    family: &str,
+) {
+    for r in fixed {
+        if regs.property(r, family) == Some(RegProp::Callee) && !used.contains(r) {
+            used.push(r.clone());
+        }
+    }
+}
+
+// Saved bytes include the SysV return address. ARM and RV link slots
+// are 16-byte multiples outside the allocator frame.
+fn spill_area(slots: usize, calls: bool, saved: i64) -> i64 {
+    if slots == 0 && !calls {
+        return 0;
+    }
+    align16(slots as i64 * 8 + saved) - saved
 }
 
 /// A spill with no scratch register cannot reload (the class's pool
@@ -482,6 +537,7 @@ impl Pools {
         family: &str,
         reserved: &[String],
         clobbers: &std::collections::HashSet<String>,
+        pins: Option<&PinRanges>,
     ) -> Pools {
         // ABI argument registers are usable as temporaries unless a
         // parameter actually lives there (`reserved`). Call walls force
@@ -489,7 +545,8 @@ impl Pools {
         // Immediate expansion runs after allocation. A value live across
         // the instruction need not be one of its visible operands.
         let materialization = [regs.scratch_int(family), regs.scratch_int2(family)];
-        let mut int_pool: Vec<String> = (0..=15)
+        let last = if pins.is_some() { 25 } else { 15 };
+        let mut int_pool: Vec<String> = (0..=last)
             .map(|i| format!("r{i}"))
             .filter(|r| {
                 regs.resolve(r, family).is_some()
@@ -508,19 +565,11 @@ impl Pools {
                     && !clobbers.contains(r)
             })
             .collect();
-        let scratch_int = take_scratches(&mut int_pool, regs, family);
+        let scratch_int = integer_scratches(&mut int_pool, regs, family, pins);
         let scratch_float = take_scratches(&mut float_pool, regs, family);
         let split = |pool: Vec<String>| -> (Vec<String>, Vec<String>) {
-            let mut caller = Vec::new();
-            let mut callee = Vec::new();
-            for r in pool {
-                if matches!(regs.property(&r, family), Some(RegProp::Callee)) {
-                    callee.push(r);
-                } else {
-                    caller.push(r);
-                }
-            }
-            (caller, callee)
+            pool.into_iter()
+                .partition(|r| !matches!(regs.property(r, family), Some(RegProp::Callee)))
         };
         let (caller_int, callee_int) = split(int_pool);
         let (caller_float, callee_float) = split(float_pool);
@@ -543,10 +592,31 @@ impl Pools {
     }
 }
 
+// Reload scratch registers have no tracked interval. Never take
+// one from the set of locations that a pin may occupy.
+fn integer_scratches(
+    pool: &mut Vec<String>,
+    regs: &BadRegisters,
+    family: &str,
+    pins: Option<&PinRanges>,
+) -> [String; SPILL_SCRATCHES] {
+    let Some(pins) = pins.filter(|p| !p.is_empty()) else {
+        return take_scratches(pool, regs, family);
+    };
+    let mut candidates = pool
+        .iter()
+        .filter(|r| !pins.contains_key(*r))
+        .cloned()
+        .collect();
+    let scratch = take_scratches(&mut candidates, regs, family);
+    pool.retain(|r| !scratch.contains(r));
+    scratch
+}
+
 /// Reserve up to two scratch registers per class, taken from the
 /// callee-saved tail first. Scratches are never live across anything —
-/// a spill reload feeds the very next instruction — so their
-/// caller/callee property is irrelevant; taking them from the callee
+/// a spill reload feeds the very next instruction. Callable scripts
+/// save callee-saved scratch registers. Taking them from the callee
 /// tail keeps the caller-saved registers available for short-lived
 /// temps (the common recipe allocates with no frame at all).
 fn take_scratches(
@@ -648,10 +718,11 @@ fn extend_over_loops(start: u32, end: u32, uses: &[u32], spans: &[(u32, u32)]) -
 fn assign_homes(
     intervals: &[(String, ScanValue, bool)],
     pools: &Pools,
+    pins: Option<&PinRanges>,
 ) -> Result<HashMap<String, Home>, String> {
     let mut homes = HashMap::new();
-    assign_class(intervals, pools, false, &mut homes)?;
-    assign_class(intervals, pools, true, &mut homes)?;
+    assign_class(intervals, pools, false, &mut homes, pins)?;
+    assign_class(intervals, pools, true, &mut homes, None)?;
     // Number spill slots deterministically in first-appearance order.
     let mut next = 0usize;
     for name in intervals.iter().map(|(n, _, _)| n) {
@@ -663,12 +734,20 @@ fn assign_homes(
     Ok(homes)
 }
 
+// Ranges are appended in source order. Skip pins that end strictly
+// before this virtual, then check the first possible intersection.
+fn available(ranges: &[(u32, u32)], value: &ScanValue) -> bool {
+    let next = ranges.partition_point(|&(_, end)| end < value.start);
+    ranges.get(next).is_none_or(|&(start, _)| start > value.end)
+}
+
 /// Scan one class's values against that class's pools.
 fn assign_class(
     intervals: &[(String, ScanValue, bool)],
     pools: &Pools,
     is_float: bool,
     homes: &mut HashMap<String, Home>,
+    pins: Option<&PinRanges>,
 ) -> Result<(), String> {
     let class_vals: Vec<ScanValue> = intervals
         .iter()
@@ -679,7 +758,19 @@ fn assign_class(
         return Ok(());
     }
     let (caller, callee) = pools.pool_names(is_float);
-    let assigned = scan(&class_vals, caller.len(), callee.len());
+    let assigned = match pins.filter(|p| !p.is_empty()) {
+        None => scan(&class_vals, caller.len(), callee.len()),
+        Some(pins) => {
+            let blocks: Vec<_> = caller
+                .iter()
+                .chain(callee)
+                .map(|name| pins.get(name))
+                .collect();
+            scan_available(&class_vals, caller.len(), callee.len(), |slot, value| {
+                blocks[slot].is_none_or(|ranges| available(ranges, value))
+            })
+        }
+    };
     let mut vals = intervals.iter().filter(|(_, _, f)| *f == is_float);
     for slot in assigned {
         let (name, _, _) = vals.next().ok_or_else(|| {
@@ -708,7 +799,7 @@ fn rewrite(
         for r in &plan.callee_used {
             out.push(instr("push", vec![BadOperand::Name(r.clone())], span));
         }
-        if plan.slots > 0 {
+        if plan.frame_size > 0 {
             out.push(instr(
                 "sub",
                 vec![
@@ -757,7 +848,7 @@ fn rewrite(
 }
 
 fn push_epilogue(plan: &Plan, out: &mut Vec<BadBodyItem>, span: crate::errors::Span) {
-    if plan.slots > 0 {
+    if plan.frame_size > 0 {
         out.push(instr(
             "add",
             vec![
@@ -872,9 +963,8 @@ fn rewrite_instr(
     };
     let mut ops = ins.operands.clone();
     // Per-instruction scratch assignment: distinct spilled slots load
-    // into distinct scratches; a def reuses scratch 0 (a destination
-    // may overlap a source — the instruction reads its sources before
-    // writing the destination).
+    // into distinct scratches. Tie the destination to the left input
+    // when both sources spill. A destructive op may overwrite only that input.
     let mut ctx = SpillCtx {
         homes: &plan.homes,
         scratches,
@@ -886,9 +976,17 @@ fn rewrite_instr(
         ctx.resolve_operand(op, roles.defs.contains(&idx), span, out);
     }
     let dst_spill = ctx.dst_spill;
+    // If only the right input reloaded, scratch 0 holds its live value.
+    // Keep it intact until the instruction consumes both sources.
+    let mut output = &scratches[0];
+    let right_reloaded = matches!(ops.as_slice(), [_, _, BadOperand::Name(r)] if r == output);
+    if dst_spill.is_some() && roles.defs == [0] && ctx.scratch_next == 1 && right_reloaded {
+        output = &scratches[1];
+        ops[0] = BadOperand::Name(output.clone());
+    }
     // A spilled `mov dst, src_reg` folds to a direct store.
     let folded = match (dst_spill, ops.as_slice()) {
-        (Some(slot), [src @ BadOperand::Name(_), _])
+        (Some(slot), [_, src @ BadOperand::Name(_)])
             if ins.mnemonic == "mov" || ins.mnemonic == "fmov" =>
         {
             out.push(instr(
@@ -916,7 +1014,7 @@ fn rewrite_instr(
             out.push(instr(
                 "storeoff",
                 vec![
-                    BadOperand::Name(scratches[0].clone()),
+                    BadOperand::Name(output.clone()),
                     BadOperand::Name("sp".to_string()),
                     BadOperand::Int(slot as i64 * 8),
                 ],
@@ -941,10 +1039,42 @@ mod tests {
     }
 
     #[test]
+    fn pin_ranges_exclude_both_transfers_and_future_collisions() {
+        let pins = [(2, 4), (7, 9)];
+        for (start, end, free) in [
+            (0, 1, true),
+            (1, 2, false),
+            (4, 4, false),
+            (5, 6, true),
+            (5, 8, false),
+            (1, 11, false),
+            (10, 11, true),
+        ] {
+            let value = ScanValue {
+                start,
+                end,
+                crossing: false,
+            };
+            assert_eq!(available(&pins, &value), free, "{start}..={end}");
+        }
+    }
+
+    #[test]
+    fn scan_reuses_a_pin_without_crossing_either_boundary() {
+        let values = [(0, 1), (2, 4), (5, 6), (7, 8)].map(|(start, end)| ScanValue {
+            start,
+            end,
+            crossing: false,
+        });
+        let assigned = scan_available(&values, 1, 0, |_, value| available(&[(3, 5)], value));
+        assert_eq!(assigned, [Some(0), None, None, Some(0)]);
+    }
+
+    #[test]
     fn materialization_registers_are_neither_homes_nor_spill_scratches() {
         let regs = BadRegisters::load();
         for family in ["riscv64", "aarch64", "thumb", "x86_64"] {
-            let pools = Pools::load(&regs, family, &[], &Default::default());
+            let pools = Pools::load(&regs, family, &[], &Default::default(), None);
             let primary = regs.scratch_int(family).unwrap();
             let secondary = regs.scratch_int2(family).unwrap();
             let available = all(&pools);
@@ -961,12 +1091,12 @@ mod tests {
     fn pools_exclude_clobbered_registers() {
         let regs = BadRegisters::load();
         let empty = std::collections::HashSet::new();
-        let base = Pools::load(&regs, "x86_64", &[], &empty);
+        let base = Pools::load(&regs, "x86_64", &[], &empty, None);
         assert!(all(&base).iter().any(|r| r.as_str() == "r2"));
 
         let mut clob = std::collections::HashSet::new();
         clob.insert("r2".to_string());
-        let excl = Pools::load(&regs, "x86_64", &[], &clob);
+        let excl = Pools::load(&regs, "x86_64", &[], &clob, None);
         assert!(!all(&excl).iter().any(|r| r.as_str() == "r2"));
     }
 }

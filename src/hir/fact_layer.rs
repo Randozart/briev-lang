@@ -9,14 +9,18 @@
 
 use super::expr::{HirExpr, HirExprKind, HirLiteral};
 use super::ids::{DefId, NodeId};
+#[cfg(not(target_arch = "wasm32"))]
 use super::loop_shape::build_loop_shapes;
 use super::ownership::{HirOwnershipClass, HirValueKey};
 use super::pattern::{HirPattern, HirPatternKind};
 use super::program::{HirCallable, HirCallableKind, HirProgram};
 use super::range::Interval;
 use super::stmt::{HirStmt, HirStmtKind};
+#[cfg(not(target_arch = "wasm32"))]
 use super::transition_graph::HirReactorTransitionGraph;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::analysis::loop_shape::Bound;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::analysis::transition_graph::ConvergeDirection;
 use crate::ast::{BinaryOpKind, UnaryOpKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -718,6 +722,7 @@ fn push_stable_line<T>(lines: &mut Vec<String>, record: &FactRecord<T>) {
     lines.push(format!("{} {}", record.id, status));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_fact_layer(program: &HirProgram, context: FactContext) -> HirFactLayer {
     build_fact_layer_with_universe(program, context, None)
 }
@@ -728,6 +733,7 @@ pub fn build_fact_layer(program: &HirProgram, context: FactContext) -> HirFactLa
 /// primordial universe proves bootstrap types and leaves every user-defined
 /// type conservative rather than guessing whether an operation lowered to a
 /// runtime helper.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_fact_layer_with_universe(
     program: &HirProgram,
     context: FactContext,
@@ -747,6 +753,7 @@ pub fn build_fact_layer_with_universe(
     layer
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn revision_id(program: &HirProgram, context: &FactContext) -> RevisionId {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"briev-hir-fact-layer-v1|");
@@ -3703,6 +3710,9 @@ fn fact_provenance(
     }
 }
 
+// The browser uses the checked body projection only. Loop facts and
+// revision identities belong to the native optimization pipeline.
+#[cfg(not(target_arch = "wasm32"))]
 fn build_loop_domain(program: &HirProgram, layer: &mut HirFactLayer) {
     let graph = HirReactorTransitionGraph::build(program, None, &[]);
     let shapes = build_loop_shapes(program, &graph, 1);
@@ -3747,6 +3757,7 @@ fn build_loop_domain(program: &HirProgram, layer: &mut HirFactLayer) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn loop_callables_by_name(program: &HirProgram) -> BTreeMap<&str, Vec<&HirCallable>> {
     let mut by_name: BTreeMap<&str, Vec<&HirCallable>> = BTreeMap::new();
     for callable in program
@@ -3762,6 +3773,7 @@ fn loop_callables_by_name(program: &HirProgram) -> BTreeMap<&str, Vec<&HirCallab
     by_name
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn unique_loop_callable<'a>(
     by_name: &BTreeMap<&str, Vec<&'a HirCallable>>,
     name: &str,
@@ -3773,6 +3785,7 @@ fn unique_loop_callable<'a>(
     Some(*callable)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn build_loop_status(
     program: &HirProgram,
     globals: &BTreeMap<String, NodeId>,
@@ -3842,6 +3855,7 @@ fn build_loop_status(
 // 2026-12-27: transition analysis identifies candidates by spelling.
 // 2026-12-28: require the actual guard and RHS occurrences as well as
 // the target to resolve to the entry binding. Missing evidence defeats it.
+#[cfg(not(target_arch = "wasm32"))]
 fn reads_binding(
     expr: &HirExpr,
     name: &str,
@@ -3859,6 +3873,7 @@ fn reads_binding(
     found && valid
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn guard_reads_binding(
     callable: &HirCallable,
     name: &str,
@@ -3871,6 +3886,7 @@ fn guard_reads_binding(
         .is_some_and(|c| reads_binding(&c.pre, name, key, versions))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn counter_writes_match(
     callable: &HirCallable,
     name: &str,
@@ -3902,6 +3918,7 @@ fn counter_writes_match(
     found
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn check_loop_bound_effects(
     callable: DefId,
     bound: &LoopBound,
@@ -3922,6 +3939,7 @@ fn check_loop_bound_effects(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn defeated_loop_terms(
     node: &super::transition_graph::HirReactorNode,
     callable: DefId,
@@ -3936,6 +3954,7 @@ fn defeated_loop_terms(
     BTreeSet::from([term])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn check_loop_bound_write(
     node: &super::transition_graph::HirReactorNode,
     callable: DefId,
@@ -3949,6 +3968,7 @@ fn check_loop_bound_write(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn loop_direction(direction: ConvergeDirection) -> LoopDirection {
     match direction {
         ConvergeDirection::Increasing => LoopDirection::Increasing,
@@ -3956,6 +3976,7 @@ fn loop_direction(direction: ConvergeDirection) -> LoopDirection {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_loop_fields<'a>(
     fields: impl IntoIterator<Item = &'a String>,
     program: &HirProgram,
@@ -3977,6 +3998,7 @@ fn resolve_loop_fields<'a>(
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_loop_value(
     name: &str,
     program: &HirProgram,
@@ -3997,12 +4019,14 @@ fn resolve_loop_value(
     find_local_binding(&callable.body.statements, name)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn find_local_binding(stmts: &[HirStmt], name: &str) -> Option<HirValueKey> {
     stmts
         .iter()
         .find_map(|stmt| find_binding_in_stmt(stmt, name))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn find_binding_in_stmt(stmt: &HirStmt, name: &str) -> Option<HirValueKey> {
     match &stmt.kind {
         HirStmtKind::Let {
@@ -4028,6 +4052,7 @@ fn find_binding_in_stmt(stmt: &HirStmt, name: &str) -> Option<HirValueKey> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn let_binding_key(
     statement: NodeId,
     binding: &str,
@@ -4045,6 +4070,7 @@ fn let_binding_key(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_loop_bound(
     bound: &Bound,
     program: &HirProgram,

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Accelerate every cart, then brake only those over the limit.
+import std.simd
+data {
+    speed.32[7] = [8, 12, 19, 20, 7, 4, 43]
+    fast.32[7]
+}
+ADD.nx32 [speed.addr], [speed.addr], 2, speed.units
+CMP.GT.nx32 [fast.addr], [speed.addr], 42, speed.units
+MASK.SUB.nx32 [speed.addr], [speed.addr], 3, [fast.addr], speed.units
+LOAD.32 last, speed[6]
+endprogram last

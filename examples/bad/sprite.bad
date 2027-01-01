@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Each byte is one row of an eight-pixel arrow.
+data {
+    align 8 const arrow = embed "assets/arrow.sprite"
+}
+MOV row, 2
+LOAD.8 pixels, arrow[row]
+endprogram pixels

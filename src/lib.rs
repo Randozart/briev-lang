@@ -62,7 +62,7 @@ pub mod vocab;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod analysis;
 #[cfg(target_arch = "wasm32")]
-#[path = "kernel/analysis_shim.rs"]
+#[path = "analysis/kernel.rs"]
 pub mod analysis;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod backend;
@@ -136,6 +136,9 @@ pub mod hardware;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hardware_validator;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod hir;
+#[cfg(target_arch = "wasm32")]
+#[path = "hir/kernel.rs"]
 pub mod hir;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod import_names;

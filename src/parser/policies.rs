@@ -118,7 +118,7 @@ impl Prefixes {
             ));
         }
         let mut item = parser.parse_top_level()?;
-        if !crate::policy::require_local(&mut item) {
+        if !require_local(&mut item) {
             return Err(invalid(
                 parser,
                 "Apply the contract policy to a defn, txn, node, object or cell with callable members.",
@@ -139,4 +139,76 @@ pub(crate) fn modifiers(item: &mut TopLevel) -> Option<&mut Vec<Annotation>> {
         TopLevel::Export(e) => modifiers(&mut e.inner),
         _ => None,
     }
+}
+
+// Keep AST marker handling available without the native policy registry.
+pub(crate) fn visit_requirements(item: &mut TopLevel, visit: fn(&mut Vec<Annotation>)) {
+    match item {
+        TopLevel::Export(e) => visit_requirements(&mut e.inner, visit),
+        TopLevel::TypeDef(t) => t
+            .body
+            .members
+            .iter_mut()
+            .for_each(|member| visit_requirements(member, visit)),
+        TopLevel::Cell(c) => {
+            for d in &mut c.definitions {
+                visit(&mut d.modifiers);
+            }
+            for t in &mut c.transactions {
+                visit(&mut t.modifiers);
+            }
+        }
+        TopLevel::Trait(t) => t.functions.iter_mut().for_each(|d| visit(&mut d.modifiers)),
+        TopLevel::TypeDefOperator(d) => visit(&mut d.modifiers),
+        _ => {
+            if let Some(modifiers) = modifiers(item) {
+                visit(modifiers)
+            }
+        }
+    }
+}
+
+// 2026-12-31: a local requirement covers the same cell members as
+// inheritance. Reject an empty scope until a non-callable consumer exists.
+pub(crate) fn require_local(item: &mut TopLevel) -> bool {
+    match item {
+        TopLevel::TypeDef(t)
+            if t.body.members.iter().any(|m| {
+                matches!(
+                    m,
+                    TopLevel::Definition(_)
+                        | TopLevel::Transaction(_)
+                        | TopLevel::TypeDefOperator(_)
+                )
+            }) =>
+        {
+            visit_requirements(item, require);
+            true
+        }
+        TopLevel::Cell(c) if !c.definitions.is_empty() || !c.transactions.is_empty() => {
+            visit_requirements(item, require);
+            true
+        }
+        _ => modifiers_for_local(item),
+    }
+}
+
+fn modifiers_for_local(item: &mut TopLevel) -> bool {
+    let Some(target) = modifiers(item) else {
+        return false;
+    };
+    require(target);
+    true
+}
+
+pub(crate) fn require(modifiers: &mut Vec<Annotation>) {
+    // 2026-12-31: a local policy and an inherited policy can select the
+    // same obligation. Keep one marker until normalized settings replace it.
+    if modifiers.iter().any(|a| a.name == CONTRACT_REQUIREMENT) {
+        return;
+    }
+    modifiers.push(Annotation {
+        name: CONTRACT_REQUIREMENT.into(),
+        value: None,
+    });
 }

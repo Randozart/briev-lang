@@ -14,6 +14,8 @@
 // To undo: delete src/backend/bad/ + the two config files, revert
 // `BackendKind::Bad`, the targets.dbvl row, and the parser/AST modules.
 
+mod call_frames;
+pub mod call_selection;
 pub mod comptime;
 pub mod contracts;
 pub mod lint;
@@ -31,6 +33,21 @@ use crate::parser::bad::parse_bad;
 /// Load both registries once per compilation.
 pub fn registries() -> (registry::BadIsa, registry::BadRegisters) {
     (registry::BadIsa::load(), registry::BadRegisters::load())
+}
+
+/// Allocate script temporaries before the ordinary assembler sees the program.
+/// Authored labels keep the strict parser and existing symbolic lowering.
+fn standalone(
+    source: &str,
+    target: &str,
+    isa: &mut registry::BadIsa,
+    regs: &mut registry::BadRegisters,
+    inputs: call_selection::Inputs,
+) -> Result<BadProgram, String> {
+    if let Some(selected) = call_selection::select(source, target, isa, regs, inputs)? {
+        return Ok(selected.program);
+    }
+    parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))
 }
 
 /// Lower a .bad source to target assembly text.
@@ -65,9 +82,17 @@ pub fn generate_with_notices(
     base_dir: Option<&std::path::Path>,
     friendly: bool,
 ) -> Result<(String, Vec<notices::Notice>), String> {
-    let program: BadProgram =
-        parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))?;
-    let (isa, regs) = registries();
+    let (mut isa, mut regs) = registries();
+    let program = standalone(
+        source,
+        target_triple,
+        &mut isa,
+        &mut regs,
+        call_selection::Inputs {
+            scratch: ("auto", None),
+            base_dir,
+        },
+    )?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)
@@ -126,9 +151,17 @@ pub fn generate_configured(
         scratch,
         reserve,
     } = options;
-    let program: BadProgram =
-        parse_bad(source).map_err(|e| format!("bad: line {}: {}", e.line, e.message))?;
-    let (isa, regs) = registries();
+    let (mut isa, mut regs) = registries();
+    let program = standalone(
+        source,
+        target_triple,
+        &mut isa,
+        &mut regs,
+        call_selection::Inputs {
+            scratch: (scratch, reserve),
+            base_dir,
+        },
+    )?;
     let family = target_triple.split('-').next().unwrap_or(target_triple);
     let mut lowerer = lower::Lowerer::new(&isa, &regs, family)
         .with_trace(trace)
@@ -506,14 +539,14 @@ mod tests {
     /// pointer, `briev_dev_cuda.c:414`), entry name hardcoded `main`
     /// (the drivers' pName), family-reserved temps declared. Core ops
     /// lower through the `ptx:` ISA rows with the per-line `;` suffix
-    /// the generic splitter does not emit; `ptx =>` exception rows flow
+    /// the generic splitter does not emit; `ptx:` exception rows flow
     /// the same pipeline. Registers land through the bad-registers
     /// tokens (`%rd<N>`); immediates carry the (empty) ptx prefix.
     #[test]
     fn ptx_kernel_lowers_core_ops_abi_and_exceptions() {
         let k = kernel(
-            "start:\n    mov r2, 8\n    rdtid r3\n    add r2, r2, r3\n    targ\n    \
-             ptx => mul.lo.u64 %rd2, %rd2, 4\n    end targ\n    store r2, r1\n    jmp start\n",
+            "start:\n    mov r2, 8\n    rdtid r3\n    add r2, r2, r3\n    target\n    \
+             ptx: mul.lo.u64 %rd2, %rd2, 4\n    end target\n    store r2, r1\n    jmp start\n",
         );
         let x = &k.ptx_text;
         assert!(
@@ -1008,11 +1041,13 @@ mod tests {
 
     #[test]
     fn raw_clobbers_check_the_selected_portable_site_row() {
-        let src = "_start:\n    raw clobbers r3 {\n        targ\n        mov r1, 42\n\
-                   x86_64 => nop\n        end targ\n    }\n    halt\n";
+        let src = "_start:\n    raw clobbers r3 {\n        target\n        mov r1, 42\n\
+                   x86_64: nop\n        end target\n    }\n    halt\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("nop") && !x86.contains("$42"), "{x86}");
 
+        let braced = src.replace("target\n", "target {\n").replace("end target {", "}");
+        assert_eq!(lower_ok(&braced, "x86_64"), x86);
         let err = generate(src, "aarch64").expect_err("undeclared destination in fallback row");
         assert!(err.contains("writes `r1`"), "{err}");
     }
@@ -1354,8 +1389,8 @@ mod tests {
         // 2026-10-01 (bad-site-blocks plan): the retired attached
         // exception, rewritten as a site — one row lowers per family,
         // and the default row validates through the core pipeline.
-        let src = "_start:\n    targ\n    add r0, r0, 1\n    \
-                   x86_64 => lea r0, [r1 + 1]\n    end targ\n    ret\n";
+        let src = "_start:\n    target\n    add r0, r0, 1\n    \
+                   x86_64: lea r0, [r1 + 1]\n    end target\n    ret\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("leal") || x86.contains("lea"), "{}", x86);
         assert!(!x86.contains("addl") && !x86.contains("addq"), "{}", x86);
@@ -1366,10 +1401,10 @@ mod tests {
 
     #[test]
     fn site_without_default_is_a_loud_capability_error() {
-        let src = "_start:\n    targ\n    ptx => bar.sync 0\n    end targ\n    ret\n";
+        let src = "_start:\n    target\n    ptx: bar.sync 0\n    end target\n    ret\n";
         let err = generate(src, "x86_64").unwrap_err();
         assert!(
-            err.contains("no `x86_64 =>` row and no default") && err.contains("ptx"),
+            err.contains("no `x86_64:` row and no default") && err.contains("ptx"),
             "{err}"
         );
         // The matching family lowers it.
@@ -1379,7 +1414,7 @@ mod tests {
 
     #[test]
     fn site_inside_a_defn_sequence_lowers_with_param_binding() {
-        let src = "defn poke v\n    targ\n    x86_64 => movq $7, v\n    end targ\n\n\
+        let src = "defn poke v\n    target\n    x86_64: movq $7, v\n    end target\n\n\
                    _start:\n    poke r2\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("movq $7,"), "{x86}");
@@ -1398,8 +1433,8 @@ mod tests {
     fn branch_defn_picks_target_row_then_default() {
         // Offset access composes through add (core load/store take register
         // addresses; see bad-dialect.md "MVP scope").
-        let src = "defn store_pair x, addr\n    default => store x, addr; add r2, addr, 8; \
-                   store x, r2\n    x86_64 => movq [addr], x\n\n_start:\n    store_pair r0, \
+        let src = "defn store_pair x, addr\n    target {\n    default: store x, addr; add r2, addr, 8; \
+                   store x, r2\n    x86_64: movq [addr], x\n    }\n\n_start:\n    store_pair r0, \
                    r1\n    ret\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(
@@ -1757,7 +1792,7 @@ mod appgrade_tests {
         let src = "f:\n    mul r0, r1, 5\n    call consume\n    ret\nconsume:\n    mov r0, r10\n    ret\n";
         assert!(lower_ok(src, "riscv64").contains("li t3, 5"));
         let src =
-            "f:\n    mul r0, r1, 5\n    targ\n    nop\n    riscv64 => nop\n    end targ\n    ret\n";
+            "f:\n    mul r0, r1, 5\n    target\n    nop\n    riscv64: nop\n    end target\n    ret\n";
         let err = generate(src, "riscv64").unwrap_err();
         assert!(err.contains("no free materialization"), "{err}");
         assert!(lower_ok(src, "aarch64").contains("ldr x10, =5"));
@@ -2314,7 +2349,7 @@ mod phase_c_tests {
     #[test]
     fn body_contract_checks_the_selected_site_row() {
         let source =
-            "f: [frame: 0]\n    targ\n    nop\n    x86_64 => subq $8, rsp\n    end targ\n    ret\n";
+            "f: [frame: 0]\n    target\n    nop\n    x86_64: subq $8, rsp\n    end target\n    ret\n";
         let err = generate(source, "x86_64").expect_err("raw stack effects are unknown");
         assert!(
             err.contains("unproven") && err.contains("unknown register and stack effects"),
@@ -2327,7 +2362,7 @@ mod phase_c_tests {
         assert!(err.contains("stacks up to 16 bytes"), "{err}");
         let balanced = portable
             .replace("[frame: 0]", "[frame: 16]")
-            .replace("    end targ\n", "    end targ\n    add sp, sp, 16\n");
+            .replace("    end target\n", "    end target\n    add sp, sp, 16\n");
         lower_ok(&balanced, "aarch64");
 
         let validity = source.replace("[frame: 0]", "[r0 valid]");
@@ -2766,8 +2801,8 @@ mod hygiene_tests {
 
     #[test]
     fn local_labels_are_illegal_in_branch_defns() {
-        let err = generate("defn f x\n    default => nop\n.name:\n", "x86_64").unwrap_err();
-        assert!(err.contains("branch defn"), "{}", err);
+        let err = generate("defn f x\n    target {\n    default: nop\n.name:\n}\n", "x86_64").unwrap_err();
+        assert!(err.contains("local label"), "{}", err);
     }
 }
 
@@ -2829,7 +2864,7 @@ _start:
 
     #[test]
     fn branch_exception_bodies_use_friendly_names() {
-        let src = "defn f x\n    default => Move x, 0\n    x86_64 => Xor x, x, x\n\n\
+        let src = "defn f x\n    target {\n    default: Move x, 0\n    x86_64: Xor x, x, x\n    }\n\n\
                    _start:\n    f r3\n    ret\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("xor %rbx, %rbx, %rbx"), "{}", x86);
@@ -2934,8 +2969,10 @@ mod notices_tests {
     fn w2_fires_on_branch_path_imbalance() {
         let c = codes(
             "defn f x
-    default => push r0
-    x86_64 => pop r0
+    target {
+    default: push r0
+    x86_64: pop r0
+    }
 
 t:\n    call f
 ",
