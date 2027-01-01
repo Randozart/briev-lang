@@ -148,7 +148,7 @@ fn nested_reads_follow_child_edges_and_reject_shadowing() {
             ),
             true,
         ),
-        (choose(Pattern::Wildcard), true),
+        (choose(Pattern::Wildcard), false),
         (choose(Pattern::Binding("a".into())), false),
         (Expr::Identifier("a".into()), false),
         (Expr::Identifier("projection#a".into()), false),
@@ -204,6 +204,19 @@ fn scoped_reads_refuse_unchecked_bindings_and_control_effects() {
         ("match a.value { a => term == a }", false),
         ("match a.value { x when x > 0 => term == x }", false),
         ("match a.value { 1 => term == 1 }", false),
+        ("match a.value { x => term == x, _ => false }", false),
+        (
+            "match a.value { x when x > 0 => true, _ when true => false }",
+            false,
+        ),
+        ("match a.value { a when true => true, _ => false }", false),
+        (
+            "match a.value { x when x + 1 > 0 => true, _ => false }",
+            false,
+        ),
+        ("match a.value { x when true => x, _ => 1 }", false),
+        ("match a.value { x when true => true, y => false }", false),
+        ("match a.value { x when true => true, _ => false }", true),
         ("match a.value + 1 { x => term == x }", false),
     ] {
         let items = parse_raw_items(&source.replace("term == a.value", post));
@@ -219,37 +232,42 @@ fn scoped_reads_refuse_unchecked_bindings_and_control_effects() {
 
 #[test]
 fn erased_alias_requires_an_occurrence_witness() {
-    let items = parse_raw_items(
-        "obj Sample { value: Int; };
-        defn get(a: Sample) [true][match a.value { x => term == x }] -> Int { term a.value; };",
-    );
-    let universe = TypeUniverse::new();
-    let model = BodyTypeModel::new(&items, &universe, 64);
-    let (program, origins) =
-        crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
-    let projections = Projections::new(&items, &program, &origins, &model);
-    let callable = &program.callables[origins[1].start];
-    let post = &callable.contract.as_ref().unwrap().post;
-    let TopLevel::Definition(d) = &items[1] else {
-        panic!()
-    };
-    let mut bindings = projections.targets.entry_bindings(callable, post);
-    let rewrite = |bindings: &BodyBindings| {
-        let mut expr = d.contract.post_condition.clone();
-        ContractRead {
-            projections: &projections,
-            callable,
-            bindings,
-            atom: "projection#a",
-            aliases: Vec::new(),
-        }
-        .rewrite(&mut expr, post)
-    };
-    assert!(rewrite(&bindings).is_some());
-    let before = bindings.uses.len();
-    bindings
-        .uses
-        .retain(|_, key| !matches!(key, HirValueKey::PatternBinding { .. }));
-    assert_eq!(before, bindings.uses.len() + 1);
-    assert!(rewrite(&bindings).is_none());
+    for predicate in [
+        "match a.value { x => term == x }",
+        "match a.value { x when x > 0 => true, _ => false }",
+    ] {
+        let items = parse_raw_items(&format!(
+            "obj Sample {{ value: Int; }};
+        defn get(a: Sample) [true][{predicate}] -> Int {{ term a.value; }};"
+        ));
+        let universe = TypeUniverse::new();
+        let model = BodyTypeModel::new(&items, &universe, 64);
+        let (program, origins) =
+            crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
+        let projections = Projections::new(&items, &program, &origins, &model);
+        let callable = &program.callables[origins[1].start];
+        let post = &callable.contract.as_ref().unwrap().post;
+        let TopLevel::Definition(d) = &items[1] else {
+            panic!()
+        };
+        let mut bindings = projections.targets.entry_bindings(callable, post);
+        let rewrite = |bindings: &BodyBindings| {
+            let mut expr = d.contract.post_condition.clone();
+            ContractRead {
+                projections: &projections,
+                callable,
+                bindings,
+                atom: "projection#a",
+                aliases: Vec::new(),
+            }
+            .rewrite(&mut expr, post)
+        };
+        assert!(rewrite(&bindings).is_some());
+        let before = bindings.uses.len();
+        bindings
+            .uses
+            .retain(|_, key| !matches!(key, HirValueKey::PatternBinding { .. }));
+        assert_eq!(before, bindings.uses.len() + 1);
+        assert!(rewrite(&bindings).is_none());
+    }
 }

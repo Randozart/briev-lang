@@ -1,3 +1,10 @@
+## 2027-01-01 — Guarded getter contracts skipped every arm
+
+A getter returning its field skipped even `match a.value { x when true =>
+term != x, _ => true }`. [Ordered projection](docs/plans/2027-01-01-090616-guarded-arms-and-presence.md)
+now rejects this contradiction. A counterexample at just one input
+remains advisory under the existing verifier policy.
+
 ## 2027-01-01 — False field postcondition hidden by a lexical scope
 
 A getter returning `a.value` passed verification with a skipped

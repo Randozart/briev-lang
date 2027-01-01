@@ -678,4 +678,8 @@ A new alias enters scope only after its initializer resolves to the same
 field. Remove it when leaving the block or arm. No assignment or
 refutable pattern can participate. This limited proof does not authorize
 substitution across mutable generations. See [scope evidence](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).
+For [ordered guarded reads](../plans/2027-01-01-090616-guarded-arms-and-presence.md)
+the guard and result share one checked pattern identity. A sibling can
+reuse the spelling but cannot supply that witness. The private Boolean
+term preserves the first matching arm and requires a total fallback.
 See the [admission matrix](verifier-arithmetic.md#body-proof-evidence-and-checked-projections).

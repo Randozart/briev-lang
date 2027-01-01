@@ -5,7 +5,8 @@
 //! read the same immutable field. Keep writes, conversions and refutable
 //! patterns out until the prover models their effects and control flow.
 use super::{ContractRead, E, Expr, HirExpr, HirStmt, HirValueKey, S, Statement, ident};
-use crate::ast::Pattern;
+use crate::ast::{BinaryOpKind as Op, MatchArm, Pattern, UnaryOpKind};
+use crate::hir::expr::HirMatchArm;
 use crate::hir::pattern::HirPatternKind;
 
 impl ContractRead<'_, '_> {
@@ -97,7 +98,7 @@ impl ContractRead<'_, '_> {
         Some(())
     }
 
-    pub(super) fn single_match(&mut self, source: &mut Expr, checked: &HirExpr) -> Option<()> {
+    pub(super) fn match_read(&mut self, source: &mut Expr, checked: &HirExpr) -> Option<()> {
         let Expr::Match(subject, arms) = source else {
             return None;
         };
@@ -108,14 +109,45 @@ impl ContractRead<'_, '_> {
         else {
             return None;
         };
-        let ([branch], 1) = (branches.as_slice(), arms.len()) else {
-            return None;
-        };
-        let mut arm = arms.pop()?;
-        if arm.guard.is_some() || branch.guard.is_some() {
+        // 2027-01-01: a flat arm list becomes a nested verifier term.
+        // Bound its depth until the verifier can consume HIR branches directly.
+        if arms.len() != branches.len() || arms.len() > 64 {
             return None;
         }
         self.field_alias(subject, scrutinee)?;
+        let (last, guarded) = branches.split_last()?;
+        let mut fallback = arms.pop()?;
+        if fallback.guard.is_some()
+            || (!guarded.is_empty() && !matches!(fallback.pattern, Pattern::Wildcard))
+        {
+            return None;
+        }
+        self.arm(&mut fallback, last)?;
+        *source = *self.ordered(arms, guarded, fallback.body)?;
+        Some(())
+    }
+
+    fn ordered(
+        &mut self,
+        arms: &mut Vec<MatchArm>,
+        guarded: &[HirMatchArm],
+        mut result: Box<Expr>,
+    ) -> Option<Box<Expr>> {
+        if !guarded.is_empty() && !self.predicate(&result) {
+            return None;
+        }
+        for (mut arm, branch) in arms.drain(..).zip(guarded).rev() {
+            self.arm(&mut arm, branch)?;
+            let guard = arm.guard?;
+            if !self.predicate(&guard) || !self.predicate(&arm.body) {
+                return None;
+            }
+            result = select(guard, arm.body, result);
+        }
+        Some(result)
+    }
+
+    fn arm(&mut self, arm: &mut MatchArm, branch: &HirMatchArm) -> Option<()> {
         let depth = self.aliases.len();
         match (&arm.pattern, &branch.pattern.kind) {
             (Pattern::Wildcard, HirPatternKind::Wildcard) => {}
@@ -130,9 +162,28 @@ impl ContractRead<'_, '_> {
             }
             _ => return None,
         }
+        self.optional(arm.guard.as_mut(), branch.guard.as_ref())?;
         self.rewrite(&mut arm.body, &branch.body)?;
         self.aliases.truncate(depth);
-        *source = *arm.body;
         Some(())
     }
+
+    fn predicate(&self, expr: &Expr) -> bool {
+        let scalar =
+            |v: &Expr| matches!(v, Expr::Decimal(_)) || ident(v, self.atom) || ident(v, "term");
+        match expr {
+            Expr::Bool(_) => true,
+            Expr::BinaryOp(op, a, b) => op.is_comparison() && scalar(a) && scalar(b),
+            _ => false,
+        }
+    }
+}
+
+// 2027-01-01: only pure scalar predicates may be duplicated. A later
+// arm contributes exclusively when this guard fails, even on overlap.
+fn select(guard: Expr, yes: Box<Expr>, no: Box<Expr>) -> Box<Expr> {
+    let hit = Expr::BinaryOp(Op::And, Box::new(guard.clone()), yes);
+    let inverse = Expr::UnaryOp(UnaryOpKind::Not, Box::new(guard));
+    let miss = Expr::BinaryOp(Op::And, Box::new(inverse), no);
+    Box::new(Expr::BinaryOp(Op::Or, Box::new(hit), Box::new(miss)))
 }

@@ -339,10 +339,8 @@ impl ContractRead<'_, '_> {
         if let (Expr::Block(_), E::Block(stmts)) = (&*source, &checked.kind) {
             return self.block(source, stmts);
         }
-        if let Expr::Match(_, arms) = source
-            && matches!(arms.as_slice(),[a] if a.guard.is_none())
-        {
-            return self.single_match(source, checked);
+        if matches!(source, Expr::Match(..)) {
+            return self.match_read(source, checked);
         }
         match (source, &checked.kind) {
             (slot @ Expr::Field(..), E::Field { receiver, name }) => {
@@ -398,27 +396,6 @@ impl ContractRead<'_, '_> {
                 self.rewrite(a, condition)?;
                 self.rewrite(b, then_branch)?;
                 self.optional(c.as_deref_mut(), else_branch.as_deref())
-            }
-            (
-                Expr::Match(subject, arms),
-                E::Match {
-                    scrutinee,
-                    arms: branches,
-                },
-            ) if arms.len() == branches.len() => {
-                self.rewrite(subject, scrutinee)?;
-                arms.iter_mut().zip(branches).try_for_each(|(a, b)| {
-                    if !matches!(a.pattern, crate::ast::Pattern::Wildcard)
-                        || !matches!(
-                            b.pattern.kind,
-                            crate::hir::pattern::HirPatternKind::Wildcard
-                        )
-                    {
-                        return None;
-                    }
-                    self.optional(a.guard.as_mut(), b.guard.as_ref())?;
-                    self.rewrite(&mut a.body, &b.body)
-                })
             }
             (Expr::Identifier(n), E::Identifier(other))
                 if n == other && n != param && n != self.atom =>

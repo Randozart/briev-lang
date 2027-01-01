@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Default)]
 pub(crate) struct Memory {
     roots: Vec<RootMemory<NodeSet>>,
+    // 2027-01-01: field facts only grow. Index nonempty slots once, never
+    // absent pairs. Keep with the roots across clones and identity resets.
+    // Remove this index if fields cease to be monotone.
+    presence: BTreeMap<String, NodeSet>,
     cache: Option<Box<ReadCache>>,
 }
 
@@ -20,6 +24,7 @@ impl Clone for Memory {
     fn clone(&self) -> Self {
         Self {
             roots: self.roots.clone(),
+            presence: self.presence.clone(),
             cache: None,
         }
     }
@@ -71,17 +76,23 @@ impl Memory {
         mut notify: impl FnMut(Node),
     ) -> bool {
         let mut changed = false;
+        let mut present = self.presence.get_mut(name);
+        let mut fresh = NodeSet::new();
         for root in points.iter() {
             let slot = &mut self.roots[root];
             if !slot.store_field(name, values) {
                 continue;
             }
             slot.modified = epoch;
+            present.as_deref_mut().unwrap_or(&mut fresh).insert(root);
             if let Some(cache) = &mut self.cache {
                 cache.invalidate(root, Some(name));
             }
             notify(root);
             changed = true;
+        }
+        if fresh.len() != 0 {
+            self.presence.insert(name.to_owned(), fresh);
         }
         changed
     }
@@ -101,9 +112,15 @@ impl Memory {
         pool.begin(roots.len());
         let mut column = field.and_then(|name| fields.get_mut(name));
         let mut fresh = Column::default();
+        let present = field.and_then(|name| self.presence.get(name));
         let mut selected_inputs = selected_slots(selected_roots(points, roots, after), field);
         let inputs = std::iter::from_fn(|| {
             for (root, slot) in selected_inputs.by_ref() {
+                if matches!(slot, Slot::Field(_)) && !present.is_some_and(|set| set.contains(&root))
+                {
+                    debug_assert!(roots[root].slot(slot).is_none_or(|s| s.len() == 0));
+                    continue;
+                }
                 let ids = column.as_deref_mut().unwrap_or(&mut fresh);
                 if let Some(value) = pool.contribution(root, slot, &roots[root], ids) {
                     return Some(value);
@@ -115,7 +132,7 @@ impl Memory {
             None
         });
         let result = points.read_union(roots.len(), inputs);
-        if let Some(name) = field.filter(|_| fresh.shared != 0) {
+        if let Some(name) = field.filter(|_| !fresh.is_empty()) {
             fields.insert(name.to_owned(), fresh);
         }
         if pool.bypass {
@@ -134,21 +151,9 @@ struct ReadCache {
     fields: BTreeMap<String, Column>,
 }
 
-// 2027-01-01: an empty contribution lasts until the first growing
-// field write, even if an empty map entry appears in the meantime.
-// Only retain misses beside live identities. Charge them separately
-// because they consume no pages. Drop this cache with the column.
-#[derive(Default)]
-struct Column {
-    entries: HashMap<Node, FieldFact>,
-    shared: usize,
-}
-
-#[derive(Clone, Copy)]
-enum FieldFact {
-    Empty,
-    Shared(usize),
-}
+// An empty map entry may precede the first growing write. Only shared
+// identities belong here. The presence index handles missing values.
+type Column = HashMap<Node, usize>;
 
 impl ReadCache {
     fn invalidate(&mut self, root: Node, field: Option<&str>) {
@@ -157,18 +162,11 @@ impl ReadCache {
         let Some(column) = self.fields.get_mut(name) else {
             return;
         };
-        let Some(fact) = column.entries.remove(&root) else {
+        let Some(id) = column.remove(&root) else {
             return;
         };
-        match fact {
-            FieldFact::Empty => self.pool.empty -= 1,
-            FieldFact::Shared(id) => {
-                column.shared -= 1;
-                self.pool.release(id);
-            }
-        }
-        if column.shared == 0 {
-            self.pool.empty -= column.entries.len();
+        self.pool.release(id);
+        if column.is_empty() {
             self.fields.remove(name);
         }
     }
@@ -191,7 +189,6 @@ struct Representative {
 struct Identities {
     slots: Vec<Slots>,
     buckets: HashMap<(usize, usize, Option<Node>), Vec<usize>>,
-    empty: usize,
     reps: Vec<Representative>,
     free: Vec<usize>,
     pages: usize,
@@ -295,14 +292,7 @@ impl Identities {
         let cached = match slot {
             Slot::Raw => slots.raw,
             Slot::All => slots.all,
-            Slot::Field(_) => match fields.entries.get(&root) {
-                Some(FieldFact::Shared(id)) => Some(*id),
-                Some(FieldFact::Empty) => {
-                    debug_assert!(source.slot(slot).is_none_or(|s| s.len() == 0));
-                    return None;
-                }
-                None => None,
-            },
+            Slot::Field(_) => fields.get(&root).copied(),
         };
         if let Some(id) = cached {
             debug_assert_eq!(
@@ -312,13 +302,7 @@ impl Identities {
             );
             return self.visit(id).then(|| source.slot(slot)).flatten();
         }
-        let Some(value) = source.slot(slot) else {
-            if fields.shared != 0 && self.empty < self.slots.len() {
-                fields.entries.insert(root, FieldFact::Empty);
-                self.empty += 1;
-            }
-            return None;
-        };
+        let value = source.slot(slot)?;
         self.admit(root, slot, value, fields).then_some(value)
     }
 
@@ -343,8 +327,7 @@ impl Identities {
             Slot::Raw => self.slots[root].raw = Some(id),
             Slot::All => self.slots[root].all = Some(id),
             Slot::Field(_) => {
-                fields.entries.insert(root, FieldFact::Shared(id));
-                fields.shared += 1;
+                fields.insert(root, id);
             }
         }
         self.visit(id)
@@ -562,7 +545,7 @@ mod tests {
         assert_eq!(m.read(&roots, Some("shared"), None), nodes([1, 256]));
         let cache = m.cache.as_ref().unwrap();
         assert_eq!(cache.fields.len(), 1);
-        assert_eq!(cache.fields["shared"].entries.len(), 2);
+        assert_eq!(cache.fields["shared"].len(), 2);
         m.store_field((&roots, "shared"), &nodes([511]), 3, |_| {});
         let cache = m.cache.as_ref().unwrap();
         assert!(cache.fields.is_empty());
@@ -589,6 +572,32 @@ mod tests {
     }
 
     #[test]
+    fn field_presence_follows_facts_across_clone_and_reset() {
+        let mut m = memory(1024);
+        let roots = nodes(0..1024);
+        let high = nodes([1023]);
+        assert!(!m.store_field((&high, "x"), &NodeSet::new(), 1, |_| {}));
+        assert!(m.presence.is_empty());
+        assert!(m.store_field((&high, "x"), &nodes([7]), 2, |_| {}));
+        assert_eq!(m.read(&roots, Some("x"), None), nodes([7]));
+        let mut copy = m.clone();
+        assert_eq!(copy.read(&roots, Some("x"), None), nodes([7]));
+        assert!(copy.store_field((&nodes([1]), "x"), &nodes([8]), 3, |_| {}));
+        copy.clear_identities();
+        assert_eq!(copy.read(&roots, Some("x"), None), nodes([7, 8]));
+        assert_eq!(copy.read(&roots, Some("x"), Some(2)), nodes([8]));
+        assert_eq!(m.read(&roots, Some("x"), None), nodes([7]));
+        for n in 0..64 {
+            assert_eq!(
+                m.read(&roots, Some(&format!("absent{n}")), None),
+                NodeSet::new()
+            );
+        }
+        assert_eq!(m.presence.len(), 1);
+        assert_eq!(m.presence["x"].page_count(), 1);
+    }
+
+    #[test]
     fn missing_fields_are_bounded_and_invalidated_on_growth() {
         let mut m = memory(512);
         let roots = nodes(0..512);
@@ -597,7 +606,11 @@ mod tests {
             m.store_field((&nodes([0]), name), &shared, 1, |_| {});
             assert_eq!(m.read(&roots, Some(name), None), shared);
         }
-        assert_eq!(m.cache.as_ref().unwrap().pool.empty, 512);
+        assert_eq!(m.presence.len(), 2);
+        for name in ["x", "y"] {
+            assert_eq!(m.presence[name], nodes([0]));
+            assert_eq!(m.cache.as_ref().unwrap().fields[name].len(), 1);
+        }
         let one = nodes([1]);
         assert!(!m.store_field((&one, "x"), &NodeSet::new(), 1, |_| {}));
         assert_eq!(m.read(&roots, Some("x"), None), shared);
@@ -610,7 +623,8 @@ mod tests {
             m.store_field((&nodes([0]), name), &nodes([5]), 4, |_| {});
         }
         let cache = m.cache.as_ref().unwrap();
-        assert_eq!(cache.pool.empty, 0);
+        assert_eq!(m.presence["x"], nodes([0, 1]));
+        assert_eq!(m.presence["y"], nodes([0]));
         assert!(cache.fields.is_empty());
         assert_eq!(cache.pool.pages, 0);
     }

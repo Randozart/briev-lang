@@ -1268,13 +1268,19 @@ On 1 January 2027 the [field lookup experiment](../plans/2026-12-31-233751-wide-
 moved named identities into sparse columns. One wide read asks for at
 most one field name. Resolve that name once, then look up each root
 in its column. A column requires at least one live shared identity.
-It may also retain an empty contribution for an absent field. The global
-number of these entries cannot exceed the number of roots. Removing the
-last shared identity drops the column and releases its empty entries.
-An empty insertion can create a map entry without changing any facts.
-A growing field write invalidates the empty contribution before notifying
-readers. Raw writes always contribute through a separate slot.
-See the [bounded cache experiments](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md). Raw and aggregate identities
+The [bounded miss cache](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md)
+retained empty contributions only beside live shared identities. This
+left many repeated misses when the budget filled or a field lacked a
+shared representative. The [presence experiment](../plans/2027-01-01-090616-guarded-arms-and-presence.md)
+replaces those negatives with a sparse set of roots per populated field.
+Each page witnesses at least one nonempty root and field pair. Neither
+an empty write nor an absent read allocates a page. Growth marks the
+root permanently because ownership facts only grow. Clones copy the
+index with the facts. Clearing identities leaves it intact. An absent
+bit skips only the named slot. Raw writes still contribute separately,
+and the reference retry reads the underlying maps directly.
+
+Raw and aggregate identities
 stay directly indexed by root. A cached identity can skip loading the
 source value only if its exact representative already contributed during
 this read. Debug builds recheck equality. Never use hash iteration order

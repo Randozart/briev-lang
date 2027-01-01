@@ -542,3 +542,35 @@ fn scoped_contract_reads_preserve_the_field_and_detect_false_claims() {
     );
     assert_ne!(code, 0);
 }
+
+#[test]
+fn guarded_field_contracts_select_the_first_true_arm() {
+    let (code, json) = run(
+        "obj Sample { value: Int; };
+         defn ordered(a: Sample) [true][match a.value { x when x > 0 => term > 0, x when x >= 0 => term == x, _ => term < 0 }] -> Int { term a.value; };
+         defn overlap(a: Sample) [true][match a.value { _ when a.value >= 0 => term >= 0, y when y == 1 => false, _ => term < 0 }] -> Int { term a.value; };
+         defn always_wrong(a: Sample) [true][match a.value { x when true => term != x, _ => true }] -> Int { term a.value; };
+         defn wrong(a: Sample) [true][match a.value { x when x >= 0 => term > 0, _ => term < 0 }] -> Int { term a.value; };
+         defn fall(a: Sample) [true][match a.value { x when x > 0 => term > 0, _ => term < 0 }] -> Int { term a.value; };
+         defn second(a: Sample) [true][match a.value { x when x > 0 => term > 0, x when x >= 0 => term != x, _ => term < 0 }] -> Int { term a.value; };",
+    );
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    assert_eq!(
+        declaration(&report, "always_wrong")["obligations"][0]["verdict"],
+        "violated"
+    );
+    if briev_verify::smt::is_z3_available() {
+        for name in ["ordered", "overlap"] {
+            assert_eq!(declaration(&report, name)["proof"], "independent", "{name}");
+        }
+    }
+    // A counterexample at zero is input-dependent and remains advisory.
+    for name in ["wrong", "fall", "second"] {
+        assert_eq!(
+            declaration(&report, name)["obligations"][0]["verdict"],
+            "unproven",
+            "{name}"
+        );
+    }
+}

@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Ordered field contracts and sparse presence](plans/2027-01-01-090616-guarded-arms-and-presence.md).**
+Checked scalar predicates now respect the first true arm of a total
+guarded field match. The ownership solver indexes populated slots.
+Across six interleaved pairs per Codebender root, median check time
+fell from 5.106 to 4.056 seconds on the client and 8.049 to 6.602
+on the application. Median peak RSS fell slightly on both.
+
 **[Scoped proofs and bounded ownership reads](plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).**
 The verifier now handles lexical aliases and single irrefutable matches
 of a checked field. A previously skipped contradiction fails. On six
@@ -354,14 +361,14 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Carry checked branch facts into guarded match arms
-before admitting multi-arm contracts. Keep refutable patterns, writes
-and shadowed values conservative until the proof covers those paths.
+**Verification.** Extend checked arm predicates to compound Boolean
+conditions without duplicating effects or losing binding identity.
+Keep refutable patterns, writes and shadowed values conservative.
 
-**Compilation speed.** Measure how often the bounded miss budget fills
-and how many repeated misses lack a live column. Compare compact presence
-storage against the current cap before allocating more memory. Keep
-persistent graph caching deferred.
+**Compilation speed.** Reprofile wide reads after filtering absent
+fields. Measure positive-index overhead on sparse graphs with many
+distinct names before changing storage again. Keep persistent graph
+caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against
