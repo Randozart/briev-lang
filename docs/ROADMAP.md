@@ -468,6 +468,7 @@ The [decision guide](architecture/hir-authority.md) records producers, bypasses 
 
 **Proposed experiment for C1–C5.** [BIRD — Briev Intermediate Representation Dialect](architecture/bird.md)
 would lower checked HIR into typed SSA shared by LLVM and portable assembly.
+The [proposed textual dialect](architecture/bird-syntax.md) covers compact and expanded SSA, proof inspection and target lowering.
 Start with pure integer functions and compare both paths with an independent
 evaluator. LLVM remains the production path during qualification. This
 [design record](plans/2027-01-01-030647-bird-lowering-dialect.md) leaves the delivery queue unchanged.

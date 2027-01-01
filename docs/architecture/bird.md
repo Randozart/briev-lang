@@ -13,6 +13,10 @@ At `c5fe21719` this is a proposal. There is no BIRD parser, compiler flag,
 file extension or supported input format. The existing [LLVM backend](../../src/backend/llvm/mod.rs)
 and [Briev Assembly backend](../../src/backend/bad/mod.rs) remain in place.
 
+See [Writing BIRD](bird-syntax.md) for the proposed `defn` and `term`
+syntax, parameterized blocks, arithmetic and effect contracts, and the
+four inspection views. Its examples refine the early spelling below.
+
 ## Naming and scope
 
 The [November decision](ir-layers-and-naming.md#4-bird-naming-decision)
