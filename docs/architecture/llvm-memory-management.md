@@ -1264,6 +1264,17 @@ and its aggregate before notifying readers. Seeding invalidates raw and
 aggregate identities. Cloning copies only facts, and solving starts and
 ends with no retained identities.
 
+On 1 January 2027 the [field lookup experiment](../plans/2026-12-31-233751-wide-ownership-attribution.md)
+moved named identities into sparse columns. One wide read asks for at
+most one field name. Resolve that name once, then look up each root
+in its column. Only admitted root and field pairs occupy entries.
+The final invalidation removes the column. Raw and aggregate identities
+stay directly indexed by root. A cached identity can skip loading the
+source value only if its exact representative already contributed during
+this read. Debug builds recheck equality. Never use hash iteration order
+to select facts. A miss consults the original storage, including when
+the field does not exist.
+
 On wide reads, a slot containing multiple pages may share an immutable
 representative with another slot after exact equality of the ordered pages
 and population. Cardinality only selects a bucket. Each representative

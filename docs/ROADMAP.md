@@ -1,11 +1,18 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 31 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
+**Current delivery status and priorities · 1 January 2027 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
 Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
 
 ## Current position
+
+**[Sparse ownership field lookups](plans/2026-12-31-233751-wide-ownership-attribution.md).**
+Both solvers now resolve a field name once per wide cache lookup.
+Median Codebender check time fell 27% for the client and 24% for the
+application across six paired runs each against 1cad93b9f. All 42
+raw and optimized runtime modules matched. A one-node check incurred
+0.3–0.4 ms more median paired wall time over two 100-pair runs.
 
 **[Checked body projections and compiler profile](plans/2026-12-31-225307-checked-projection-batch.md).**
 A getter call with a precondition can no longer yield an independent
@@ -227,10 +234,10 @@ on either edge. No elapsed-time improvement has been established.
 and replay getter preconditions on the actual caller path. Require a
 positive guarded case and an unproved caller before extending admission.
 
-**Compilation speed.** Separate field lookup and selection from union
-and retry cost. Measure field metadata alongside representative pages.
-Repeat small controls on a fully idle host. Keep persistent graph
-caching deferred.
+**Compilation speed.** Separate startup from narrow ownership reads on
+small inputs using in-process checks. Reprofile the two large roots
+after sparse column integration before changing cache capacity or
+retry behavior. Keep persistent graph caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

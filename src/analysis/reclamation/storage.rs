@@ -95,26 +95,44 @@ enum Slot<'a> {
 // 2026-12-31: keep epoch filtering and slot selection identical for both
 // solvers, the uncached control and the sparse retry. A changed root
 // contributes both raw and matching field facts even if only one grew.
+fn selected_roots<'a, S: Facts>(
+    points: &'a S,
+    memory: &'a [RootMemory<S>],
+    after: Option<u64>,
+) -> impl Iterator<Item = Node> + 'a {
+    points
+        .iter()
+        .filter(move |&i| after.is_none_or(|epoch| memory[i].modified > epoch))
+}
+
+fn selected_slots<'a>(
+    roots: impl Iterator<Item = Node> + 'a,
+    field: Option<&'a str>,
+) -> impl Iterator<Item = (Node, Slot<'a>)> {
+    roots.flat_map(move |i| match field {
+        Some(name) => std::iter::once((i, Slot::Raw)).chain(Some((i, Slot::Field(name)))),
+        None => std::iter::once((i, Slot::All)).chain(None),
+    })
+}
+
+impl<S: Facts> RootMemory<S> {
+    fn slot(&self, slot: Slot<'_>) -> Option<&S> {
+        match slot {
+            Slot::Raw => Some(&self.raw),
+            Slot::All => Some(self.contents()),
+            Slot::Field(name) => self.fields.get(name),
+        }
+    }
+}
+
 fn selected<'a, S: Facts>(
     points: &'a S,
     memory: &'a [RootMemory<S>],
     field: Option<&'a str>,
     after: Option<u64>,
 ) -> impl Iterator<Item = (Node, Slot<'a>, &'a S)> {
-    points
-        .iter()
-        .filter(move |&i| after.is_none_or(|epoch| memory[i].modified > epoch))
-        .flat_map(move |i| {
-            let root = &memory[i];
-            let (first, second) = match field {
-                Some(name) => (
-                    (i, Slot::Raw, &root.raw),
-                    root.fields.get(name).map(|v| (i, Slot::Field(name), v)),
-                ),
-                None => ((i, Slot::All, root.contents()), None),
-            };
-            std::iter::once(first).chain(second)
-        })
+    selected_slots(selected_roots(points, memory, after), field)
+        .filter_map(move |(i, slot)| memory[i].slot(slot).map(|value| (i, slot, value)))
 }
 
 // Earlier facts already reached the destination. A read may skip an older

@@ -5,14 +5,15 @@
 //! mutated slots. Share only exact set identities within a solve. Removing
 //! this cache leaves contents_since as the complete reference operation.
 use super::{
-    Node, NodeSet, RootMemory, Slot, contents_since, seed_external, selected, store_and_notify,
+    Node, NodeSet, RootMemory, Slot, contents_since, seed_external, selected_roots, selected_slots,
+    store_and_notify,
 };
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
 pub(crate) struct Memory {
     roots: Vec<RootMemory<NodeSet>>,
-    cache: Option<Box<Identities>>,
+    cache: Option<Box<ReadCache>>,
 }
 
 impl Clone for Memory {
@@ -96,21 +97,28 @@ impl Memory {
             return contents_since(points, roots, field, after);
         }
         let cache = self.cache.get_or_insert_with(Default::default);
-        cache.begin(roots.len());
-        let mut selected_inputs = selected(points, roots, field, after);
+        let ReadCache { pool, fields } = cache.as_mut();
+        pool.begin(roots.len());
+        let mut column = field.and_then(|name| fields.get_mut(name));
+        let mut fresh = HashMap::new();
+        let mut selected_inputs = selected_slots(selected_roots(points, roots, after), field);
         let inputs = std::iter::from_fn(|| {
-            for (root, slot, value) in selected_inputs.by_ref() {
-                if cache.first(root, slot, value) {
+            for (root, slot) in selected_inputs.by_ref() {
+                let ids = column.as_deref_mut().unwrap_or(&mut fresh);
+                if let Some(value) = pool.contribution(root, slot, &roots[root], ids) {
                     return Some(value);
                 }
-                if cache.bypass {
+                if pool.bypass {
                     break;
                 }
             }
             None
         });
         let result = points.read_union(roots.len(), inputs);
-        if cache.bypass {
+        if let Some(name) = field.filter(|_| !fresh.is_empty()) {
+            fields.insert(name.to_owned(), fresh);
+        }
+        if pool.bypass {
             return contents_since(points, roots, field, after);
         }
         result.unwrap_or_else(|| contents_since(points, roots, field, after))
@@ -118,10 +126,34 @@ impl Memory {
 }
 
 #[derive(Default)]
+struct ReadCache {
+    pool: Identities,
+    // 2027-01-01: each wide read requests at most one name. Resolve
+    // it once and store only actual admissions. Never allocate a dense
+    // root vector per field. No iteration order affects a union.
+    fields: BTreeMap<String, HashMap<Node, usize>>,
+}
+
+impl ReadCache {
+    fn invalidate(&mut self, root: Node, field: Option<&str>) {
+        self.pool.invalidate(root, field);
+        let Some(name) = field else { return };
+        let Some(column) = self.fields.get_mut(name) else {
+            return;
+        };
+        if let Some(id) = column.remove(&root) {
+            self.pool.release(id);
+        }
+        if column.is_empty() {
+            self.fields.remove(name);
+        }
+    }
+}
+
+#[derive(Default)]
 struct Slots {
     raw: Option<usize>,
     all: Option<usize>,
-    fields: BTreeMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -160,7 +192,7 @@ impl Identities {
             return;
         };
         let changed = match field {
-            Some(name) => slots.fields.remove(name),
+            Some(_) => None,
             None => slots.raw.take(),
         };
         let all = slots.all.take();
@@ -217,40 +249,65 @@ impl Identities {
         Some(id)
     }
 
-    fn first(&mut self, root: Node, slot: Slot<'_>, value: &NodeSet) -> bool {
-        if self.bypass || value.page_count() < 2 {
-            return true;
-        }
+    // 2027-01-01: skip the original map lookup only after exact
+    // equality, invalidation on every write and a visit in this read.
+    // A sparse retry starts over without consulting the cache.
+    fn contribution<'a>(
+        &mut self,
+        root: Node,
+        slot: Slot<'_>,
+        source: &'a RootMemory<NodeSet>,
+        fields: &mut HashMap<Node, usize>,
+    ) -> Option<&'a NodeSet> {
         let slots = &self.slots[root];
         let cached = match slot {
             Slot::Raw => slots.raw,
             Slot::All => slots.all,
-            Slot::Field(name) => slots.fields.get(name).copied(),
+            Slot::Field(_) => fields.get(&root).copied(),
         };
-        let Some(id) = cached.or_else(|| self.register(root, slot, value)) else {
-            // 2026-12-31: repeated probes of a saturated bucket cost more
-            // than dense OR on unique inputs. Retry admission next read.
-            self.bypass = true;
-            return false;
-        };
+        if let Some(id) = cached {
+            debug_assert_eq!(
+                Some(&self.reps[id].value),
+                source.slot(slot),
+                "stale ownership read identity"
+            );
+            return self.visit(id).then(|| source.slot(slot)).flatten();
+        }
+        let value = source.slot(slot)?;
+        self.admit(root, slot, value, fields).then_some(value)
+    }
+
+    fn visit(&mut self, id: usize) -> bool {
         let rep = &mut self.reps[id];
-        debug_assert_eq!(&rep.value, value, "stale ownership read identity");
         let first = rep.seen != self.serial;
         rep.seen = self.serial;
         first
     }
 
-    fn register(&mut self, root: Node, slot: Slot<'_>, value: &NodeSet) -> Option<usize> {
-        let id = self.intern(value)?;
-        let slots = &mut self.slots[root];
+    fn admit(
+        &mut self,
+        root: Node,
+        slot: Slot<'_>,
+        value: &NodeSet,
+        fields: &mut HashMap<Node, usize>,
+    ) -> bool {
+        if self.bypass || value.page_count() < 2 {
+            return true;
+        }
+        let Some(id) = self.intern(value) else {
+            // 2026-12-31: repeated probes of a saturated bucket cost more
+            // than dense OR on unique inputs. Retry admission next read.
+            self.bypass = true;
+            return false;
+        };
         match slot {
-            Slot::Raw => slots.raw = Some(id),
-            Slot::All => slots.all = Some(id),
-            Slot::Field(name) => {
-                slots.fields.insert(name.to_owned(), id);
+            Slot::Raw => self.slots[root].raw = Some(id),
+            Slot::All => self.slots[root].all = Some(id),
+            Slot::Field(_) => {
+                fields.insert(root, id);
             }
         }
-        Some(id)
+        self.visit(id)
     }
 }
 
@@ -321,7 +378,7 @@ mod tests {
                 contents_since(&roots, &m, None, None)
             );
         }
-        let cache = m.cache.as_mut().unwrap();
+        let cache = &mut m.cache.as_mut().unwrap().pool;
         assert_eq!(cache.pages, 4);
         assert_eq!(cache.reps.len(), 2);
         cache.serial = usize::MAX;
@@ -347,7 +404,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(m.read(&roots, None, None), nodes(0..512));
         }
-        let cache = m.cache.as_ref().unwrap();
+        let cache = &m.cache.as_ref().unwrap().pool;
         assert!(cache.pages > 0 && cache.pages < 512);
         m.store(&nodes([255]), &nodes([usize::MAX]), 2, |_| {});
         let mut expected = nodes(0..512);
@@ -359,17 +416,41 @@ mod tests {
     #[test]
     fn full_page_budget_declines_new_values_but_keeps_equal_slots() {
         let mut ids = Identities::default();
-        ids.begin(2);
+        let mut fields = HashMap::new();
         let value = nodes([0, 256]);
-        assert!(ids.first(0, Slot::All, &value));
-        assert!(!ids.first(1, Slot::Raw, &nodes([1, 257])));
-        assert!(ids.bypass);
-        assert!(ids.first(1, Slot::All, &value));
+        let source = RootMemory {
+            raw: nodes([1, 257]),
+            all: value.clone(),
+            ..Default::default()
+        };
         ids.begin(2);
-        assert!(ids.first(0, Slot::All, &value));
-        assert!(!ids.first(1, Slot::All, &value));
+        assert!(
+            ids.contribution(0, Slot::All, &source, &mut fields)
+                .is_some()
+        );
+        assert!(
+            ids.contribution(1, Slot::Raw, &source, &mut fields)
+                .is_none()
+        );
+        assert!(ids.bypass);
+        assert!(
+            ids.contribution(1, Slot::All, &source, &mut fields)
+                .is_some()
+        );
+        ids.begin(2);
+        assert!(
+            ids.contribution(0, Slot::All, &source, &mut fields)
+                .is_some()
+        );
+        assert!(
+            ids.contribution(1, Slot::All, &source, &mut fields)
+                .is_none()
+        );
         assert_eq!(ids.pages, 2);
-        assert!(!ids.first(1, Slot::Raw, &nodes([1, 257])));
+        assert!(
+            ids.contribution(1, Slot::Raw, &source, &mut fields)
+                .is_none()
+        );
         assert!(
             ids.bypass,
             "a prior duplicate cannot excuse repeated failed probes"
@@ -379,5 +460,68 @@ mod tests {
         ids.invalidate(1, None);
         assert_eq!(ids.pages, 0);
         assert!(ids.buckets.is_empty());
+    }
+
+    #[test]
+    fn field_identity_follows_insertion_across_reordering_and_reuse() {
+        let mut m = memory(512);
+        let roots = nodes([0, 1]);
+        for (root, name) in [(0, "β"), (0, ""), (0, "a"), (1, "a"), (1, "β"), (1, "")] {
+            let offset = name.len();
+            let facts = nodes([offset, 256 + offset]);
+            assert!(m.store_field((&nodes([root]), name), &facts, 1, |_| {}));
+            assert_eq!(m.read(&roots, Some(name), None), facts);
+        }
+        let mut copy = m.clone();
+        assert!(m.store_field((&nodes([1]), "β"), &nodes([511]), 2, |_| {}));
+        assert_eq!(m.read(&roots, Some("β"), Some(1)), nodes([2, 258, 511]));
+        assert_eq!(copy.read(&roots, Some("β"), None), nodes([2, 258]));
+        for field in [Some("β"), Some("a"), Some(""), Some("absent"), None] {
+            let expected = contents_since(&roots, &m, field, None);
+            assert_eq!(m.read(&roots, field, None), expected);
+        }
+        m.clear_identities();
+        assert_eq!(m.read(&roots, Some("β"), None), nodes([2, 258, 511]));
+    }
+
+    #[test]
+    fn sparse_high_field_and_outlying_page_survive_retry() {
+        let mut m = memory(512);
+        let roots = nodes([0, 1]);
+        for i in 0..1024 {
+            m.store_field((&nodes([0]), &i.to_string()), &nodes([1]), 1, |_| {});
+        }
+        m.store_field((&nodes([0]), "last"), &nodes([63, 256]), 2, |_| {});
+        m.store_field((&nodes([1]), "last"), &nodes([1, usize::MAX]), 3, |_| {});
+        for _ in 0..2 {
+            assert_eq!(
+                m.read(&roots, Some("last"), None),
+                nodes([1, 63, 256, usize::MAX])
+            );
+        }
+        assert!(m.store_field((&roots, "last"), &nodes([510]), 4, |_| {}));
+        assert_eq!(
+            m.read(&roots, Some("last"), None),
+            nodes([1, 63, 256, 510, usize::MAX])
+        );
+    }
+
+    #[test]
+    fn only_live_multi_page_fields_retain_columns() {
+        let mut m = memory(512);
+        let roots = nodes([0, 1]);
+        m.store_field((&roots, "tiny"), &nodes([10]), 1, |_| {});
+        assert_eq!(m.read(&roots, Some("absent"), None), NodeSet::new());
+        assert_eq!(m.read(&roots, Some("tiny"), None), nodes([10]));
+        assert!(m.cache.as_ref().unwrap().fields.is_empty());
+        m.store_field((&roots, "shared"), &nodes([1, 256]), 2, |_| {});
+        assert_eq!(m.read(&roots, Some("shared"), None), nodes([1, 256]));
+        let cache = m.cache.as_ref().unwrap();
+        assert_eq!(cache.fields.len(), 1);
+        assert_eq!(cache.fields["shared"].len(), 2);
+        m.store_field((&roots, "shared"), &nodes([511]), 3, |_| {});
+        let cache = m.cache.as_ref().unwrap();
+        assert!(cache.fields.is_empty());
+        assert_eq!(cache.pool.pages, 0);
     }
 }
