@@ -99,3 +99,45 @@ defn below_zero() [true][term == 2] -> Int {
     negative_slot(a);
     term a.Count#();
 };
+defn compose(a: List<Int>) -> Int { put(a); a[0] = 8; relay(a); term a.Count#(); };
+defn finish(a: List<Int>) -> Int { compose(a); term put(a); };
+defn hidden(a: List<Int>) -> Int { observe(a); bad_effect(a); term 0; };
+defn recursive(a: List<Int>) -> Int { recursive(a); term 0; };
+defn old_slot() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    a = [5];
+    finish(b);
+    term b.Count#();
+};
+defn new_slot() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    a = [5];
+    observe(b);
+    finish(a);
+    term a.Count#();
+};
+defn copied_again() [true][term == 3] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    a = [7,8,9];
+    b = a;
+    a = [5];
+    term b.Count#();
+};
+defn nested_wrong() [true][term == 1] -> Int {
+    let a: List<Int> = [2,3];
+    finish(a);
+    term a.Count#();
+};
+defn nested_effect() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    hidden(a);
+    term a.Count#();
+};
+defn nested_cycle() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    recursive(a);
+    term a.Count#();
+};

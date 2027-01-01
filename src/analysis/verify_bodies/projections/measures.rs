@@ -61,7 +61,6 @@ impl Projections<'_> {
         let (bindings, calls) = self.targets.resolve(c);
         let mut flow = MeasureFlow {
             projections: self,
-            last_uses: last_uses(c, &bindings),
             bindings,
             calls,
             sequences: BTreeMap::from([(
@@ -69,15 +68,14 @@ impl Projections<'_> {
                 Sequence {
                     literal: expr,
                     count,
-                    shared: false,
                 },
             )]),
             ty,
             result: value,
             scalars: Default::default(),
         };
-        for (index, stmt) in middle.iter().enumerate() {
-            flow.step(stmt, index + 1)?;
+        for stmt in middle {
+            flow.step(stmt)?;
         }
         i64::try_from(flow.sequence(receiver)?.count).ok()
     }
@@ -141,50 +139,94 @@ impl Projections<'_> {
         }
     }
 
-    // Follow only closed, acyclic, unconstrained forwarding chains. A
-    // summary alone does not establish termination or discharge a precondition.
-    // The returned value is never substituted for a call or used as a fact.
-    fn preserves(&self, mut target: DefId, ty: &Type, sequence: Sequence<'_>) -> bool {
-        let mut seen = HashSet::new();
-        while seen.insert(target) {
-            let Some(c) = self.helpers.get(&target) else {
-                return false;
+    // 2027-01-02 #351. For one actual version, check each reachable
+    // helper once. Finish markers distinguish a shared callee from a
+    // cycle without relying on host recursion. Retire when general
+    // effects prove both termination and measure preservation.
+    fn preserves(&self, root: DefId, ty: &Type, sequence: Sequence<'_>) -> bool {
+        enum Visit {
+            Enter(DefId),
+            Finish(DefId),
+        }
+        let mut work = vec![Visit::Enter(root)];
+        let mut active = HashSet::new();
+        let mut proved = HashSet::new();
+        while let Some(visit) = work.pop() {
+            let target = match visit {
+                Visit::Finish(id) => {
+                    active.remove(&id);
+                    proved.insert(id);
+                    continue;
+                }
+                Visit::Enter(id) if proved.contains(&id) => continue,
+                Visit::Enter(id) => id,
             };
-            if !simple_helper(c, ty) {
+            if !active.insert(target) {
                 return false;
             }
-            let Some(value) = returned(c) else {
-                return self.store_helper(c, ty, sequence);
+            let Some(children) = self.measure_dependencies(target, ty, sequence) else {
+                return false;
             };
-            // The general effects pass treats method dispatch as opaque.
-            // Admit only the same checked terminal read as the caller,
-            // on its sole forwarded parameter, with no other operations.
-            if let Some((receiver, _)) = self.measure(ty, sequence.literal, value) {
-                return forwarded(c, &body_bindings(c), std::slice::from_ref(receiver));
+            work.push(Visit::Finish(target));
+            work.extend(children.into_iter().map(Visit::Enter));
+        }
+        true
+    }
+
+    // A summary alone cannot discharge a precondition. Admit only
+    // checked stores and calls on this exact formal. No returned value
+    // is substituted for a call or used as a fact.
+    fn measure_dependencies(
+        &self,
+        target: DefId,
+        ty: &Type,
+        sequence: Sequence<'_>,
+    ) -> Option<Vec<DefId>> {
+        let c = self.helpers.get(&target)?;
+        simple_helper(c, ty).then_some(())?;
+        let (last, prefix) = c.body.statements.split_last()?;
+        let (S::Term(Some(value)) | S::Tail(value)) = &last.kind else {
+            return None;
+        };
+        let (bindings, calls) = self.targets.resolve(c);
+        let callee = |expr: &HirExpr| {
+            let E::Call { args, .. } = &expr.kind else {
+                return None;
+            };
+            let CallTarget::Callable(id) = calls.get(&expr.id)? else {
+                return None;
+            };
+            forwarded(c, &bindings, args).then_some(*id)
+        };
+        let mut children = Vec::new();
+        for stmt in prefix {
+            match &stmt.kind {
+                S::Assign(lhs, rhs) => {
+                    let (key, slot) = self.checked_store(&bindings, ty, lhs, rhs)?;
+                    (key == &body_parameter(c, 0) && slot < sequence.count).then_some(())?;
+                }
+                S::Expression(call) => children.push(callee(call)?),
+                _ => return None,
             }
-            if !self
+        }
+        // The general effects pass treats method dispatch as opaque.
+        // Require the same checked terminal read as the caller.
+        if let Some((receiver, _)) = self.measure(ty, sequence.literal, value) {
+            return forwarded(c, &bindings, std::slice::from_ref(receiver)).then_some(children);
+        }
+        if prefix.is_empty()
+            && !self
                 .targets
                 .local_effects_allow_read(c, self.model.universe)
-            {
-                return false;
-            }
-            if inert_literal(value) {
-                return true;
-            }
-            let E::Call { args, .. } = &value.kind else {
-                return false;
-            };
-            let (bindings, calls) = self.targets.resolve(c);
-            if !forwarded(c, &bindings, args) {
-                return false;
-            }
-            let Some(CallTarget::Callable(next)) = calls.get(&value.id) else {
-                return false;
-            };
-            target = *next;
+        {
+            return None;
         }
-        false
+        if !inert_literal(value) {
+            children.push(callee(value)?);
+        }
+        Some(children)
     }
+
     // Only the checked growable scaffold writes one existing slot.
     // No contents, address, capacity or allocation fact survives.
     fn checked_store<'b>(
@@ -231,34 +273,6 @@ impl Projections<'_> {
                 ) | (ScalarModel::Bool, E::Literal(HirLiteral::Bool(_)))
             )
     }
-
-    // 2027-01-01 #351: prove only measure preservation. Each preceding
-    // statement must be a checked store on this exact formal. No calls
-    // in the prefix and no inference about the returned element value.
-    fn store_helper(&self, c: &HirCallable, ty: &Type, sequence: Sequence<'_>) -> bool {
-        let Some((last, writes)) = c.body.statements.split_last() else {
-            return false;
-        };
-        let (S::Term(Some(value)) | S::Tail(value)) = &last.kind else {
-            return false;
-        };
-        let bindings = body_bindings(c);
-        let formal = body_parameter(c, 0);
-        let valid = writes.iter().all(|stmt| {
-            let S::Assign(lhs, rhs) = &stmt.kind else {
-                return false;
-            };
-            self.checked_store(&bindings, ty, lhs, rhs)
-                .is_some_and(|(key, index)| key == &formal && index < sequence.count)
-        });
-        valid
-            && (inert_literal(value)
-                || self
-                    .measure(ty, sequence.literal, value)
-                    .is_some_and(|(receiver, _)| {
-                        forwarded(c, &bindings, std::slice::from_ref(receiver))
-                    }))
-    }
 }
 
 fn forwarded(c: &HirCallable, bindings: &BodyBindings, args: &[HirExpr]) -> bool {
@@ -293,40 +307,23 @@ fn simple_helper(c: &HirCallable, ty: &Type) -> bool {
             .all(|e| matches!(e.kind, E::Literal(HirLiteral::Bool(true))))
 }
 
-// 2027-01-01 #351. Copies share a measure witness until a possible
-// rebind. This tracks logical values, never physical storage. Retire
-// when the general loop analysis supplies checked sequence versions.
+// 2027-01-02 #351. Copy the logical version on each binding. Replacing
+// one local cannot change another's measure, even with shared storage.
+// Retire when general HIR flow supplies checked sequence versions.
 #[derive(Clone, Copy)]
 struct Sequence<'a> {
     literal: &'a HirExpr,
     count: usize,
-    shared: bool,
 }
 
 struct MeasureFlow<'a, 'p> {
     projections: &'a Projections<'p>,
-    last_uses: BTreeMap<HirValueKey, usize>,
     bindings: BodyBindings,
     calls: BTreeMap<crate::hir::ids::NodeId, CallTarget>,
     ty: &'a Type,
     result: &'a HirExpr,
     sequences: BTreeMap<HirValueKey, Sequence<'a>>,
     scalars: BTreeMap<HirValueKey, &'a Type>,
-}
-
-// 2027-01-01: use outer statement order, never numeric expression IDs.
-// Loops count as one whole use. No replacement is admitted inside them.
-// Include assignment targets conservatively until HIR distinguishes kills.
-fn last_uses(c: &HirCallable, bindings: &BodyBindings) -> BTreeMap<HirValueKey, usize> {
-    let mut last = BTreeMap::new();
-    for (i, stmt) in c.body.statements.iter().enumerate() {
-        crate::hir::walk::walk_stmt(stmt, &mut |e| {
-            if let Some(key) = bindings.uses.get(&e.id) {
-                last.insert(key.clone(), i);
-            }
-        });
-    }
-    last
 }
 
 fn local_key(stmt: &HirStmt) -> HirValueKey {
@@ -348,12 +345,14 @@ impl<'a> MeasureFlow<'a, '_> {
         self.sequences.get(self.key(v)?).copied()
     }
 
-    fn fresh(&self, expr: &'a HirExpr) -> Option<Sequence<'a>> {
+    fn version(&self, expr: &'a HirExpr) -> Option<Sequence<'a>> {
+        if let Some(seq) = self.sequence(expr) {
+            return Some(seq);
+        }
         let (_, count) = self.projections.measure(self.ty, expr, self.result)?;
         Some(Sequence {
             literal: expr,
             count,
-            shared: false,
         })
     }
 
@@ -378,38 +377,17 @@ impl<'a> MeasureFlow<'a, '_> {
         if ty != self.ty {
             return None;
         }
-        let sequence = if let Some(source) = self.key(expr).cloned() {
-            let prior = self.sequences.get_mut(&source)?;
-            prior.shared = true;
-            *prior
-        } else {
-            self.fresh(expr)?
-        };
+        let sequence = self.version(expr)?;
         self.sequences.insert(local_key(stmt), sequence);
         Some(())
     }
 
-    fn live_copy(&self, key: &HirValueKey, index: usize) -> Option<bool> {
-        let old = self.sequences.get(key)?;
-        Some(
-            old.shared
-                && self.sequences.iter().any(|(other, seq)| {
-                    other != key
-                        && seq.literal.id == old.literal.id
-                        && self.last_uses.get(other).is_some_and(|last| *last > index)
-                }),
-        )
-    }
-
-    fn step(&mut self, stmt: &'a HirStmt, index: usize) -> Option<()> {
+    fn step(&mut self, stmt: &'a HirStmt) -> Option<()> {
         match &stmt.kind {
             S::Let { .. } => self.declare(stmt),
             S::Assign(target, rhs) if self.sequence(target).is_some() => {
                 let key = self.key(target)?.clone();
-                if self.live_copy(&key, index)? {
-                    return None;
-                }
-                let next = self.fresh(rhs)?;
+                let next = self.version(rhs)?;
                 self.sequences.insert(key, next);
                 Some(())
             }

@@ -1,11 +1,18 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 1 January 2027 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
+**Current delivery status and priorities · 2 January 2027 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
 Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
 
 ## Current position
+
+**[Live versions and nested helpers](plans/2027-01-02-001927-live-versions-and-helper-effects.md).**
+#351 now follows simultaneous live copies through straight-line
+replacement and reassignment. Discarded helpers may combine checked
+stores and calls. Seven previously skipped obligations yield four
+proofs and three violations. Unknown effects, cycles and invalid
+slots still block the proof.
 
 **[Alias lifetimes and helper writes](plans/2027-01-01-230940-alias-lifetimes-and-grouped-reads.md).**
 #351 now permits literal replacement after the last use of other
@@ -411,9 +418,10 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Track distinct live versions across replacements and
-derive helper effects beyond straight-line literal writes. Keep
-unknown effects and loop-carried replacements unresolved until proved. Require a decreasing measure before accepting recursive proofs.
+**Verification.** Extend #351 to checked effects on multiple arguments.
+Track which formal each write reaches and require every possible
+alias to preserve the measured property. Keep loop-carried replacements
+unresolved until the loop invariant accounts for every version. Require a decreasing measure before accepting recursive proofs.
 Never replay a bound to prove it.
 Prove additional unguarded coverage across alternatives and guards only
 when effects cannot invalidate the facts. Support nested ranges after

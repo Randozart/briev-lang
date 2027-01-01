@@ -439,17 +439,14 @@ same-type literals. Each write must resolve to the recorded local
 declaration.
 
 Track each same-type sequence local by its HIR declaration key. A
-fresh literal gets its own measure. A direct copy inherits the source
-measure and marks both bindings as potentially shared, including copies
-of copies. Within a checked body, the initializing literal's HIR node
-identifies this version. Record the last outer statement that uses each
-binding, including the final return and all nested loop uses. A later
-assignment target also counts as a use. A straight-line literal replacement
-is eligible only after the last use of every other copy of the old version.
-Only the target receives the new literal. Select the
-final measure from the actual return receiver, even when another local
-was declared first. This rule assumes no physical layout or aliasing
-strategy.
+fresh literal gives the binding a version with a checked measure. Copy
+the source version on declaration or straight-line assignment. Read the
+right-hand side before updating only the target. For example, after
+copying a pair from `a` into `b`, replacing `a` with a singleton leaves
+slot one valid on `b` and invalid on `a`. Both bindings may remain live.
+Select the final measure from the actual return receiver. This tracks
+logical values independently of whether storage is shared. It grants
+no facts about element contents or addresses.
 
 An indexed assignment through a tracked collection preserves its count
 when the compiler supplies the growable collection writer, the checked
@@ -459,13 +456,18 @@ or Boolean literal. The proof covers only the count. Custom writers,
 unknown indices and computed values stay outside the projection.
 See [aggregate controls](../../tests/fixtures/verification_aggregate_measures.bv).
 
-A discarded single-parameter helper may perform a sequence of these
-checked stores before returning an inert literal or its parameter's
-measure. Each store must resolve to that formal. Check every slot
-against the actual argument's current count, including through an acyclic
-chain of direct forwarders. No prefix call, rebinding, unknown right-hand
-side or early return qualifies. A helper returning seven after two
-writes says nothing about whether the collection has seven elements.
+A discarded single-parameter helper may mix these stores with
+discarded calls on its exact formal, then return an inert literal,
+the formal's measure or another direct call on that formal. Resolve
+each callee through checked HIR and require an unconstrained helper
+without a watchdog. Check every slot against the current actual
+argument, including through nested calls. An iterative traversal keeps
+active and completed helpers separate. A back edge refuses the proof.
+A shared callee needs checking once per traversal. Never reuse that
+result for another argument version. Rebinding inside the helper,
+unknown right-hand sides and early returns remain ineligible. A helper
+returning seven after two writes says nothing about whether the
+collection has seven elements.
 [Lifetime and helper controls](../../tests/fixtures/verification_alias_lifetimes.bv).
 
 A half-open range over nonnegative integer literals may also use a
