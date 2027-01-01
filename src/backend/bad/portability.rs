@@ -1110,7 +1110,7 @@ fn render_registers(out: &mut String, ledger: &PortabilityLedger) {
     let _ = writeln!(out, "## Portable register bindings\n");
     let _ = writeln!(
         out,
-        "Portable names `r0`–`r15`, `sp`, `pc` and `f0`–`f15` map through \
+        "Portable names `r0`–`r25`, `sp`, `pc` and `f0`–`f15` map through \
          `config/bad-registers.dbvl`. Width views (`.w8`, `.w16`, `.w32` and bare `.w`) are \
          template references; source-level target spellings resolve through the alias table. \
          Properties are `caller` (caller-saved), `callee` (callee-saved) and `ro` (read-only). \
@@ -1156,19 +1156,27 @@ fn render_addressing(out: &mut String, _ledger: &PortabilityLedger) {
     let _ = writeln!(out, "### Addressing\n");
     let _ = writeln!(
         out,
-        "The portable core does not synthesise x86-style base + index * scale addressing. \
+        "Strict core instructions use explicit addressing. \
          Addresses are integer values built with ordinary arithmetic, then consumed by \
          `load`/`store` (address in operand 2) or `loadoff`/`storeoff` (base plus an immediate \
          displacement). `addr` materialises the address of a symbol. Sub-word loads and stores \
-         (`ldb`, `ldub`, `ldh`, `lduh`, `stb`, `sth`) select their width from the operation row. \
+         (`ldb`, `ldub`, `ldh`, `lduh`, `lduw`, `stb`, `sth`, `stw`) select their width from the operation row. \
          Displacements and alignment are target-owned and unchecked; no allocator chooses an \
-         addressing mode.\n"
+         addressing mode for strict code.\n\n\
+         Linux scripts fold encodable constant byte offsets into loads and stores. \
+         x86_64 loads can combine base, index times 1/2/4/8 and signed 32-bit displacement. \
+         AArch64 loads accept an unscaled or element-scaled index without displacement. \
+         RV64 uses shifts and adds with signed 12-bit displacement. Indexed stores form \
+         the base separately to keep at most two register inputs per instruction. \
+         Inspect the emitted assembly for fallback arithmetic.\n"
     );
     let _ = writeln!(out, "### Symbolic allocator\n");
     let _ = writeln!(
         out,
         "The assembly+ allocator uses the portable register window only:\n\n\
          - Integer pool: portable `r0`–`r15` rows that exist on the target.\n\
+         - Linux scalar script entry also admits mapped r16–r25. Pinned locations are excluded \
+         for the entire transfer interval and never used as reload scratches.\n\
          - Float pool: portable `f0`–`f15` rows that exist on the target.\n\
          - `r0` and `f0` are excluded as return registers; parameters reserved by the recipe \
          and registers named in an operation's `clobbers` are excluded.\n\

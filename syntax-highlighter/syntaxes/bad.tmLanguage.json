@@ -9,6 +9,14 @@
       "include": "#strings"
     },
     {
+      "name": "keyword.operator.pipeline.bad",
+      "match": "\\|>"
+    },
+    {
+      "name": "keyword.other.mnemonic.bad",
+      "match": "(?<=\\|>)\\s*[a-zA-Z_][a-zA-Z0-9_.]*"
+    },
+    {
       "include": "#blocks"
     },
     {
@@ -66,8 +74,32 @@
     "top-level": {
       "patterns": [
         {
+          "name": "support.type.packed.bad",
+          "match": "\\.(?:4|8|[nN])[xX]32\\b"
+        },
+        {
+          "name": "support.type.storage.bad",
+          "match": "\\.(?:utf8z?|utf16le|ascii|8|16|32|64)\\b"
+        },
+        {
+          "name": "variable.other.property.bad",
+          "match": "\\.(?:addr|bytes|size|units|scalars|align|stride|offset)\\b"
+        },
+        {
+          "name": "keyword.control.hint.bad",
+          "match": "\\b(?:[Hh][Aa][Ss](?:\\.[Rr][Uu][Nn][Tt][Ii][Mm][Ee])?|[Dd][Ii][Ss][Pp][Aa][Tt][Cc][Hh]|[Rr][Ee][Qq][Uu][Ii][Rr][Ee]|[Pp][Rr][Ee][Ff][Ee][Tt][Cc][Hh](?:\\.?(?:[Ll][12]|[Ww][Rr][Ii][Tt][Ee]))?)\\b"
+        },
+        {
+          "name": "support.function.system.bad",
+          "match": "\\b(?:getpid|sched_yield|monotonic|fence)(?=\\()"
+        },
+        {
+          "name": "keyword.operator.embed.bad",
+          "match": "\\bembed\\b(?=\\s+\")"
+        },
+        {
           "name": "storage.type.bad",
-          "match": "^\\s*(defn|alias|import|export|declarations|data|bootstrap)\\b"
+          "match": "^\\s*(defn|alias|import|export|declarations|data|struct|align|const|bootstrap)\\b"
         },
         {
           "name": "storage.type.bad",
@@ -91,8 +123,20 @@
       "comment": "2026-10-20 (bad assembly+ plan): assembly+ statements and the declarations block's extern/stack forms. Line-head anchored so they win over the generic mnemonic rule.",
       "patterns": [
         {
+          "name": "keyword.control.call.bad",
+          "match": "\\b(?:[Cc][Aa][Ll][Ll]|[Ii][Nn][Ll][Ii][Nn][Ee])(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\()"
+        },
+        {
+          "name": "keyword.other.mnemonic.bad",
+          "match": "\\b(?:[Mm][Oo][Vv]|[Aa][Dd][Dd]|[Ss][Uu][Bb]|[Mm][Uu][Ll])(?=\\()"
+        },
+        {
+          "name": "entity.name.function.script.bad",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        },
+        {
           "name": "keyword.control.bad",
-          "match": "^\\s*(when|loop|while|break|continue|return|let|local)\\b"
+          "match": "^\\s*(beginprogram|endprogram|pin|unpin|when|loop|while|break|continue|return|let|local)\\b"
         },
         {
           "name": "keyword.other.declaration.bad",
@@ -103,12 +147,8 @@
     "exceptions": {
       "patterns": [
         {
-          "name": "keyword.operator.exception.bad",
-          "match": "=>"
-        },
-        {
           "name": "entity.name.tag.target.bad",
-          "match": "^\\s*(default|x86_64|aarch64|riscv64|arm|thumb|ptx)(?=\\s*=>)"
+          "match": "\\b(default|x86_64|aarch64|riscv64|arm|thumb|ptx)(?=\\s*:)"
         }
       ]
     },
@@ -123,7 +163,7 @@
     },
     "registers": {
       "name": "variable.other.register.bad",
-      "match": "\\b(r[0-9]|r1[0-5]|sp|pc)\\b"
+      "match": "\\b([Rr](?:[0-9]|1[0-9]|2[0-5])|sp|pc)\\b"
     },
     "numbers": {
       "patterns": [
@@ -133,7 +173,7 @@
         },
         {
           "name": "constant.numeric.bad",
-          "match": "\\b-?[0-9]+\\b"
+          "match": "\\b(?:0x[0-9a-fA-F]+|0b[01]+|-?[0-9]+)\\b"
         }
       ]
     },
@@ -150,7 +190,7 @@
       "match": "^\\s*[a-zA-Z_][a-zA-Z0-9_.]*"
     },
     "blocks": {
-      "comment": "2026-10-17: block keywords — targ/end targ and raw <target> [name]/end raw (§Raw blocks). Terminators are EXACT in the parser: src/parser/bad.rs rejects bare `end` with a fix; both are line-head anchored so they win over the generic mnemonic rule.",
+      "comment": "2026-10-17: block keywords — target/end target and raw <target> [name]/end raw (§Raw blocks). Terminators are EXACT in the parser: src/parser/bad.rs rejects bare `end` with a fix; both are line-head anchored so they win over the generic mnemonic rule.",
       "patterns": [
         {
           "match": "^\\s*(raw)\\s+(x86_64|aarch64|riscv64|arm|thumb|ptx)(\\s+[a-zA-Z_][a-zA-Z0-9_]*)?",
@@ -168,7 +208,7 @@
           }
         },
         {
-          "match": "^\\s*(end)\\s+(raw|targ)\\b",
+          "match": "^\\s*(end)\\s+(raw|target)\\b",
           "name": "meta.block.end.bad",
           "captures": {
             "1": {
@@ -180,7 +220,7 @@
           }
         },
         {
-          "match": "^\\s*(targ)\\b",
+          "match": "^\\s*(target)\\b",
           "name": "keyword.control.block.bad"
         }
       ]

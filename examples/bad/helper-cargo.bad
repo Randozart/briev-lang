@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Caller and helper can use the same physical register independently.
+defn weigh(units) {
+    pin units = R1
+    pin units(R3, aarch64:x19, riscv64:s2) {
+        MUL units, 2
+    }
+    RET units
+}
+pin cargo = R1
+MOV cargo, 14
+pin cargo = R2 {
+    MOV weight, CALL weigh(cargo)
+    ADD cargo, weight
+    JGE cargo, 40, ready
+    ADD cargo, 1
+}
+ready:
+endprogram R1

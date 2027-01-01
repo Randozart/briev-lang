@@ -1,0 +1,3 @@
+MOV cargo, 6
+MUL cargo, 3
+endprogram cargo

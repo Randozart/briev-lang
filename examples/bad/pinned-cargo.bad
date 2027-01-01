@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Expected Linux exit status on all three CPUs: 52.
+defn fee(n) {
+    ADD n, 4
+    RET n
+}
+MOV cargo, 42
+pin cargo = R0
+MOV extra, CALL fee(6)
+pin cargo(R5, x86_64:rsi, aarch64:x7, riscv64:a6)
+ADD cargo, extra
+unpin cargo
+endprogram cargo

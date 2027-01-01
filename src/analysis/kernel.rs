@@ -8,35 +8,16 @@
 //! instead of the native compiler's optimization/codegen analyses. The
 //! production definitions remain in `src/analysis/`.
 
-#[path = "../analysis/desugar.rs"]
-pub mod desugar;
-
-#[path = "../analysis/coll_storage.rs"]
-pub mod coll_storage;
-
-#[path = "../analysis/protocol_graph.rs"]
-pub mod protocol_graph;
-
-#[path = "../analysis/provenance.rs"]
-pub mod provenance;
-
-#[path = "../analysis/lifecycle.rs"]
-pub mod lifecycle;
-
-#[path = "../analysis/termination.rs"]
-pub mod termination;
-
-#[path = "../analysis/pointer_safety.rs"]
-pub mod pointer_safety;
-
-#[path = "../analysis/resource_effects.rs"]
-pub mod resource_effects;
-
-#[path = "../analysis/array_regions.rs"]
 pub mod array_regions;
-
-#[path = "../analysis/gemm_shape.rs"]
+pub mod coll_storage;
+pub mod defn_liveness;
+pub mod desugar;
 pub mod gemm_shape;
-
-#[path = "../analysis/task_segments.rs"]
+pub mod lifecycle;
+pub mod pointer_safety;
+pub mod protocol_graph;
+pub mod provenance;
+pub mod resource_effects;
 pub mod task_segments;
+pub mod termination;
+pub mod variadic_specialize;

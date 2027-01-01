@@ -1,0 +1,7 @@
+defn triple(value) {
+    MUL value, 3
+    RET value
+}
+
+MOV cargo, triple(6)
+endprogram cargo

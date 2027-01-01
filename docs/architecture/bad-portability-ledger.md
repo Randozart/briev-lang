@@ -66,7 +66,7 @@ CPU assemblers and linkers encode and relax the emitted machine assembly; they a
 
 ## Portable register bindings
 
-Portable names `r0`–`r15`, `sp`, `pc` and `f0`–`f15` map through `config/bad-registers.dbvl`. Width views (`.w8`, `.w16`, `.w32` and bare `.w`) are template references; source-level target spellings resolve through the alias table. Properties are `caller` (caller-saved), `callee` (callee-saved) and `ro` (read-only). A dash means the register does not exist on that target; referencing it there is a compile error, never a silent remap.
+Portable names `r0`–`r25`, `sp`, `pc` and `f0`–`f15` map through `config/bad-registers.dbvl`. Width views (`.w8`, `.w16`, `.w32` and bare `.w`) are template references; source-level target spellings resolve through the alias table. Properties are `caller` (caller-saved), `callee` (callee-saved) and `ro` (read-only). A dash means the register does not exist on that target; referencing it there is a compile error, never a silent remap.
 
 | Register | `x86_64` | `aarch64` | `riscv64` | `thumb` | `ptx` |
 |---|---|---|---|---|---|
@@ -141,7 +141,29 @@ Portable names `r0`–`r15`, `sp`, `pc` and `f0`–`f15` map through `config/bad
 | `r13.w32` | `%r15d` (callee) | `x13` (callee) | `at5` (callee) | — | — |
 | `r13.w` | — | `w13` (caller) | — | — | — |
 | `r14` | — | `x14` (caller) | `t6` (caller) | — | `%rd14` |
+| `r14.w` | — | `w14` (caller) | — | — | — |
 | `r15` | — | `x15` (caller) | `s1` (callee) | — | `%rd15` |
+| `r15.w` | — | `w15` (caller) | — | — | — |
+| `r16` | — | `x19` (callee) | `s2` (callee) | — | — |
+| `r16.w` | — | `w19` (callee) | — | — | — |
+| `r17` | — | `x20` (callee) | `s3` (callee) | — | — |
+| `r17.w` | — | `w20` (callee) | — | — | — |
+| `r18` | — | `x21` (callee) | `s4` (callee) | — | — |
+| `r18.w` | — | `w21` (callee) | — | — | — |
+| `r19` | — | `x22` (callee) | `s5` (callee) | — | — |
+| `r19.w` | — | `w22` (callee) | — | — | — |
+| `r20` | — | `x23` (callee) | `s6` (callee) | — | — |
+| `r20.w` | — | `w23` (callee) | — | — | — |
+| `r21` | — | `x24` (callee) | `s7` (callee) | — | — |
+| `r21.w` | — | `w24` (callee) | — | — | — |
+| `r22` | — | `x25` (callee) | `s8` (callee) | — | — |
+| `r22.w` | — | `w25` (callee) | — | — | — |
+| `r23` | — | `x26` (callee) | `s9` (callee) | — | — |
+| `r23.w` | — | `w26` (callee) | — | — | — |
+| `r24` | — | `x27` (callee) | `s10` (callee) | — | — |
+| `r24.w` | — | `w27` (callee) | — | — | — |
+| `r25` | — | `x28` (callee) | `s11` (callee) | — | — |
+| `r25.w` | — | `w28` (callee) | — | — | — |
 | `sp` | `%rsp` | `sp` | `sp` | `sp` | — |
 | `pc` | `%rip` (ro) | `pc` (ro) | `pc` (ro) | `pc` (ro) | — |
 | `f0` | `%xmm0` (caller) | `d0` (caller) | `fa0` (caller) | — | `%f0` |
@@ -165,13 +187,16 @@ Portable names `r0`–`r15`, `sp`, `pc` and `f0`–`f15` map through `config/bad
 
 ### Addressing
 
-The portable core does not synthesise x86-style base + index * scale addressing. Addresses are integer values built with ordinary arithmetic, then consumed by `load`/`store` (address in operand 2) or `loadoff`/`storeoff` (base plus an immediate displacement). `addr` materialises the address of a symbol. Sub-word loads and stores (`ldb`, `ldub`, `ldh`, `lduh`, `stb`, `sth`) select their width from the operation row. Displacements and alignment are target-owned and unchecked; no allocator chooses an addressing mode.
+Strict core instructions use explicit addressing. Addresses are integer values built with ordinary arithmetic, then consumed by `load`/`store` (address in operand 2) or `loadoff`/`storeoff` (base plus an immediate displacement). `addr` materialises the address of a symbol. Sub-word loads and stores (`ldb`, `ldub`, `ldh`, `lduh`, `lduw`, `stb`, `sth`, `stw`) select their width from the operation row. Displacements and alignment are target-owned and unchecked; no allocator chooses an addressing mode for strict code.
+
+Linux scripts fold encodable constant byte offsets into loads and stores. x86_64 loads can combine base, index times 1/2/4/8 and signed 32-bit displacement. AArch64 loads accept an unscaled or element-scaled index without displacement. RV64 uses shifts and adds with signed 12-bit displacement. Indexed stores form the base separately to keep at most two register inputs per instruction. Inspect the emitted assembly for fallback arithmetic.
 
 ### Symbolic allocator
 
 The assembly+ allocator uses the portable register window only:
 
 - Integer pool: portable `r0`–`r15` rows that exist on the target.
+- Linux scalar script entry also admits mapped r16–r25. Pinned locations are excluded for the entire transfer interval and never used as reload scratches.
 - Float pool: portable `f0`–`f15` rows that exist on the target.
 - `r0` and `f0` are excluded as return registers; parameters reserved by the recipe and registers named in an operation's `clobbers` are excluded.
 - Configured integer materialization registers are excluded from homes and spill scratches.
@@ -242,6 +267,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `ldh` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one target-order 16-bit halfword and sign-extend it to target word width. | none |
 | `ldub` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one byte at address and zero-extend it to target word width into destination. | none |
 | `lduh` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, u2 | none | Load one target-order 16-bit halfword and zero-extend it to target word width. | none |
+| `lduw` | memory | 2 | `x86_64`, `aarch64`, `riscv64` | d1, u2 | none | Load four target-order bytes and zero-extend to 64 bits. | none |
 | `lgdt` | system | 1 | `x86_64` | u1 | none | x86_64-only load GDTR from the memory operand address. | target-defined |
 | `ljmp` | control | 2 | `x86_64` | u1, u2, opaque | none | x86_64-only far jump to a constant segment:offset immediate pair. | none |
 | `load` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2 | none | Load one target-word value from the address in the second operand; no bounds or alignment check, target byte order. | none |
@@ -259,6 +285,9 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `outb` | io | 2 | `x86_64` | u1, u2 | `r0`, `r2` | x86_64-only byte port output; stages value and port through fixed hardware registers and clobbers r0 and r2. | target-defined |
 | `pop` | stack | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1 | none | Pop one target word from the target stack into destination; stack increment follows the target push_width. | none |
 | `pop2` | stack | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | d1, d2 | none | Pop two target words; first operand is the higher-address word; stack movement is target-specific. | none |
+| `prefetchl1` | memory | 1 | `x86_64`, `aarch64` | u1 | none | Read locality hint for reuse near L1. No guaranteed residency or memory ordering. | none |
+| `prefetchl2` | memory | 1 | `x86_64`, `aarch64` | u1 | none | Read locality hint for reuse near L2. Cache level is advisory. | none |
+| `prefetchwrite` | memory | 1 | `aarch64` | u1 | none | Hint that the addressed line will be written. No store or ownership guarantee. | none |
 | `push` | stack | 1 | `x86_64`, `aarch64`, `riscv64`, `thumb` | u1 | none | Push one target word onto the target stack; stack decrement follows the target push_width and memory effects are exact target behavior. | none |
 | `push2` | stack | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb` | u1, u2 | none | Push two target words; first operand is the higher-address word; stack movement is target-specific. | none |
 | `rdctaid` | gpu | 1 | `ptx` | d1 | none | ptx-only read of ctaid.x through the reserved temporary and convert to 64-bit destination. | none |
@@ -277,6 +306,7 @@ Every row below is a core `.bad` operation. `Targets` lists the target families 
 | `sti` | system | 0 | `x86_64` | none | none | x86_64-only set interrupt flag. | target-defined |
 | `store` | memory | 2 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2 | none | Store one target-word value to the address in the second operand; no bounds or alignment check, target byte order. | none |
 | `storeoff` | memory | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | u1, u2, u3 | none | Store one target-word value to base plus an immediate displacement; displacement range is target-owned and unchecked. | none |
+| `stw` | memory | 2 | `x86_64`, `aarch64`, `riscv64` | u1, u2 | none | Store the low 32 bits in target byte order at the supplied address. | none |
 | `sub` | arithmetic | 3 | `x86_64`, `aarch64`, `riscv64`, `thumb`, `ptx` | d1, u2, u3 | none | destination = lhs - rhs modulo target word width in authored operand order; both inputs are read before write. | no portable flag result; target rows may write incidental flags |
 | `syscall` | system | 4 | `x86_64`, `aarch64`, `riscv64` | u1, u2, u3, u4 | `r0`, `r1`, `r2`, `r4`, `r5`, `r7`, `r8`, `r9` | Named kernel call with three argument operands; the number resolves through syscall_nums and args route simultaneously into the target ABI. The clobber list is the union across targets. | target-defined |
 | `tlbflush` | system | 0 | `x86_64`, `aarch64`, `riscv64` | none | `r0` | Flush the TLB using the target sequence; x86_64 reloads CR3 and clobbers r0. | target-defined |
@@ -491,6 +521,9 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `lduh` | `aarch64` | `g base` | independent | `ldrh $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `lduh` | `riscv64` | `g base` | independent | `lhu $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `lduh` | `thumb` | `g base` | independent | `ldrh $1, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lduw` | `x86_64` | `g base` | independent | `movl ($2), $1.w32` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lduw` | `aarch64` | `g base` | independent | `ldr $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `lduw` | `riscv64` | `g base` | independent | `lwu $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `lgdt` | `x86_64` | `g` | independent | `lgdt ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `ljmp` | `x86_64` | `u16 u32` | independent | `ljmp $1, $2` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `load` | `x86_64` | `g base` | independent | `movq ($2), $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
@@ -552,6 +585,11 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `pop2` | `aarch64` | `g g` | independent | `ldp $2, $1, [sp], #16` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `pop2` | `riscv64` | `g g` | independent | `ld $2, 0(sp); ld $1, 8(sp); addi sp, sp, 16` | shared register/immediate form | same as register form | 3 instructions for both forms |
 | `pop2` | `thumb` | `g g` | independent | `pop { $2, $1 }` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl1` | `x86_64` | `g` | independent | `prefetcht0 ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl1` | `aarch64` | `g` | independent | `prfm pldl1keep, [$1]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl2` | `x86_64` | `g` | independent | `prefetcht1 ($1)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchl2` | `aarch64` | `g` | independent | `prfm pldl2keep, [$1]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `prefetchwrite` | `aarch64` | `g` | independent | `prfm pstl1keep, [$1]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `push` | `x86_64` | `g` | independent | `pushq $1` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `push` | `aarch64` | `g` | independent | `str $1, [sp, #-16]!` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `push` | `riscv64` | `g` | independent | `addi sp, sp, -16; sd $1, 0(sp)` | shared register/immediate form | same as register form | 2 instructions for both forms |
@@ -621,6 +659,9 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `storeoff` | `riscv64` | `g base s12` | independent | `sd $1, $3($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `storeoff` | `thumb` | `g base g/offset32` | independent | `str $1, [$2, $3]` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `storeoff` | `ptx` | `g base g/int` | independent | `st.global.u64 [$2+$3], $1` | no immediate form; scratch materialization | register form after materialization | register 1 instruction plus one materialization move per immediate operand |
+| `stw` | `x86_64` | `g base` | independent | `movl $1.w32, ($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `stw` | `aarch64` | `g base` | independent | `str $1.w, [$2]` | shared register/immediate form | same as register form | 1 instruction for both forms |
+| `stw` | `riscv64` | `g base` | independent | `sw $1, 0($2)` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `sub` | `x86_64` | `base base g/s32` | @ordered | `movq $2, $1; subq $3, $1` | shared register/immediate form | same as register form | 2 instructions for both forms |
 | `sub` | `aarch64` | `base base g/add12` | independent | `sub $1, $2, $3` | shared register/immediate form | same as register form | 1 instruction for both forms |
 | `sub` | `riscv64` | `base base g/neg12` | independent | `sub $1, $2, $3` | distinct immediate form | `addi $1, $2, -$3` | register 1 instruction, immediate 1 instruction |
@@ -695,6 +736,7 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `ldh` | `ptx` |
 | `ldub` | `ptx` |
 | `lduh` | `ptx` |
+| `lduw` | `thumb`, `ptx` |
 | `lgdt` | `aarch64`, `riscv64`, `thumb`, `ptx` |
 | `ljmp` | `aarch64`, `riscv64`, `thumb`, `ptx` |
 | `mod` | `ptx` |
@@ -707,6 +749,9 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `outb` | `aarch64`, `riscv64`, `thumb`, `ptx` |
 | `pop` | `ptx` |
 | `pop2` | `ptx` |
+| `prefetchl1` | `riscv64`, `thumb`, `ptx` |
+| `prefetchl2` | `riscv64`, `thumb`, `ptx` |
+| `prefetchwrite` | `x86_64`, `riscv64`, `thumb`, `ptx` |
 | `push` | `ptx` |
 | `push2` | `ptx` |
 | `rdctaid` | `x86_64`, `aarch64`, `riscv64`, `thumb` |
@@ -717,6 +762,7 @@ Operand slots follow source order. A slash separates alternatives. See SPEC §20
 | `stb` | `ptx` |
 | `sth` | `ptx` |
 | `sti` | `aarch64`, `riscv64`, `thumb`, `ptx` |
+| `stw` | `thumb`, `ptx` |
 | `syscall` | `thumb`, `ptx` |
 | `tlbflush` | `thumb`, `ptx` |
 | `wfi` | `thumb`, `ptx` |

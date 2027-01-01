@@ -13,7 +13,7 @@ output, measure it and remove the constraint if it made things worse.
 and [portability ledger](bad-portability-ledger.md) describe what ships.
 The [backend](../../src/backend/bad/mod.rs) already supports symbolic operands,
 portable registers, explicit bindings such as `let p = pin r5`, inline definitions,
-ABI calls, `bootstrap` and `targ` rows with `=>`. Today's strict recipes give
+ABI calls, bootstrap and target blocks with colon rows. Today's strict recipes give
 us a baseline. The optimizer, syntax and reports described here are design goals.
 
 ## One program, progressively more control
@@ -63,7 +63,7 @@ ADD R0, 6
 If only the final value matters, a single move of 12 suffices. If a later
 branch reads flags from the addition, the same substitution may be wrong.
 If nothing consumes the value, a symbolic calculation may disappear entirely.
-Decide whether numbered registers are observable at program exit. Our working
+The staged entry profile lists observable outputs. Our working
 proposal separates placement from instruction selection. Pinning fixes *where*
 a live value resides. A forced instruction fixes *what executes*. Neither alone
 promises exact bytes, layout or a debug stop after every source line.
@@ -87,8 +87,8 @@ change results. Show it as a semantic difference in the ledger. A request to
 use a wider physical instruction for the *same* result belongs to lowering.
 
 For 255 plus one, wrapping eight-bit arithmetic gives zero and 32-bit arithmetic
-gives 256. Settle the portable default width and inference rules before enabling
-optimization. Never infer a different observable result from convenient hardware.
+gives 256. The staged candidate uses a portable 64-bit default and zero-extends
+narrow results. Review this before enabling optimization. Never infer a different observable result from convenient hardware.
 Define the upper bits after narrow writes and give authors explicit zero and
 sign extension, for example `ZEXT.64` and `SEXT.64` from a known narrower value.
 
@@ -175,8 +175,8 @@ pin cargo = R0 {
 ```
 
 A scoped pin restores the previous *placement rule* with the current value
-on each outgoing path. Decide whether conflicting pins at a branch join require
-an explicit new pin or permit edge moves to a common location. Test loops,
+on each outgoing path. The staged rule requires a resolving pin or unpin at a join with
+conflicting live placements. The allocator handles the edge transfers. Test loops,
 early exits and swaps where sequential moves would destroy a live input.
 Prefer persistent exceptions on declarations. A one-use spelling such as
 `MOV R0(x86_64:rbx), 6` leaves the next read of R0 ambiguous.
@@ -190,6 +190,14 @@ readers one keyword to search for in code, the Academy and the manual.
 **Spelling decision, 30 December 2026.** Use only `target`. Retire `targ`
 and do not introduce `trg`. Migrate the long form to `end target`. Use the
 same spelling in diagnostics, generated code, documentation and AssemBLOCK.
+
+**Ownership decision, 30 December 2026.** An inline exception must sit in
+the parentheses of the operation or binding it modifies. A replacement
+instruction or sequence must sit inside `target`, including in a definition.
+Reject both orphan `x86_64 => instr` and orphan `x86_64: instr`. A row never
+attaches itself to an earlier instruction. See [SPEC §20.1](../../spec/SPEC.md)
+for the staged rule and [delivery plan](../plans/2026-12-30-100347-bad-v2-implementation.md)
+for migration.
 
 Use `:` consistently in inline exceptions and target rows. Keep the existing
 bare fallback at the top. Support grouped selectors, single lines and blocks.
@@ -222,9 +230,8 @@ target {
 These native sketches assume legal register classes, matching widths and dead
 flags. Define symbolic operand substitution, clobbers and live outputs before
 accepting them. Distinguish portable rows with target constraints from native
-assembly. A future syntax change should migrate both `targ` and `=>`
-in examples, libraries, generators and editor support
-together. Decide how the parser distinguishes a target row from a local label.
+assembly. The CORE-03 grammar reserves selector headers while preserving
+ordinary local labels. Grouped selectors remain a proposal.
 
 ### Selecting an implementation
 
@@ -849,6 +856,10 @@ measurement-based challenges separate from verified limits and avoid grading
 a learner on a hardware counter their device cannot expose.
 
 ## Decisions for the next discussion
+
+[Staged BAD-001 through BAD-004](../../spec/SPEC.md#bad-20-observable-behavior-and-specialization-staged)
+provide proposed answers to the first three questions. Validate those choices
+against the following cases before enabling them in the compiler.
 
 1. What can observe a register write? Compare a returned value, a dead temporary,
    a flag-consuming branch and an Academy single-step trace of the same two lines.

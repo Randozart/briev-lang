@@ -36,6 +36,8 @@ project-defined DBV policies and policies written in Briev itself**.
 
 ## Native library subset · 30 December 2026
 
+The [parser](../../src/parser/policies.rs) owns declaration traversal and the temporary contract marker. Native inheritance uses the same traversal. The browser kernel can compile the parser without loading project registries.
+
 [PolicyRegistry](../../src/policy.rs) accepts this complete input through
 `parse`. Call `check_program` with resolved items, a universe and a list
 of selected names. This applies requirements across that entire synchronous

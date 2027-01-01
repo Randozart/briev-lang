@@ -3,7 +3,7 @@
 
 **2026-09-21** (plan: `docs/plans/2026-09-21-bad-assembly-dialect.md`). A
 portable assembly dialect: a universal core ISA with zero source ceremony,
-`target =>` exception/default granularity for architectural optimization,
+`family:` exception/default granularity for architectural optimization,
 compile-time-inlined `defn`s, and Briev-style formal contracts.
 
 For proposed changes to allocation, entry points and target overrides, see the
@@ -25,6 +25,538 @@ read (a probable typo like `vga` vs `vgaa`). It is advisory and never
 blocks compilation; prefix a name with `_` to mark it intentionally
 unused. Pins and physical-register bindings are not flagged.
 
+## Standalone Linux scripts
+
+Run [triple.bad](../../examples/bad/triple.bad) with
+`brievc bad examples/bad/triple.bad --target x86_64-unknown-linux-gnu --run`.
+The shell receives status 18. The same source runs on AArch64 and RV64 Linux.
+Use `--emit-asm` in place of `--run` to inspect the generated entry and exit.
+
+After any imports, data and definitions, start with MOV, ADD, SUB, MUL, AND, OR, XOR, LOAD, STORE, a pipeline assignment, pin or a lowercase script marker. Each instruction
+can use .8, .16, .32 or .64. The default width is 64. Use symbolic names
+or numbered registers from the selected target, with one style per script.
+A first write defines a name. The two-operand arithmetic form reads the
+old destination. The three-operand form reads both sources first.
+Instead of a suffix, write `MOV(32, x86_64:64) sample, -1` for a 32-bit
+fallback with a 64-bit x86-64 override. All keys and widths are checked.
+A flat script may finish at EOF. An explicit `beginprogram` requires
+`endprogram`. Omit the result to request zero. Linux observes the low byte.
+
+The standalone adapter emits virtual registers for successive symbolic
+writes. The existing linear-scan allocator handles those values and
+temporary inputs before normal ISA lowering. Explicit numbered locations
+are reserved throughout the body. Narrow operations clear the upper bits.
+The allocator can use the Linux stack under register pressure. The
+symbolic unused-value lint above applies to authored label bodies.
+Imports and embedded bodies retain their existing parser. Use authored
+labels in strict assembly for custom sections or a freestanding machine entry.
+
+### Scalar value pipelines
+
+[scalar-pipeline.bad](../../examples/bad/scalar-pipeline.bad) returns 42.
+The [script adapter](../../src/parser/bad/script/pipeline.rs) joins leading
+`|>` continuations before control-flow analysis and preserves source byte
+offsets. It checks each stage against the selected target width. Earlier
+stages write fresh virtual registers through the ordinary instruction
+emitter. Only the final stage binds the destination. This keeps the old
+value available even when a later source names a pinned destination.
+
+Use `brievc bad --portability --calls examples/bad/scalar-pipeline.bad --target x86_64 --format json`.
+The optional `pipelines` map records source offsets, lines, destinations,
+ordered operations and selected widths. These are source-level stages.
+Inspect emitted assembly for register allocation and actual instruction
+counts. The syntax grants no extra optimization or fusion guarantee.
+
+### Counted value pipelines
+
+[vector-pipeline.bad](../../examples/bad/vector-pipeline.bad) returns 42
+after updating five lanes. The [counted adapter](../../src/parser/bad/script/packed/pipeline.rs)
+resolves direct names before checking count and permissions. Explicit
+counts use the same extent check as `ADD.nx32`. For unmasked chains with one or two distinct
+right inputs the private ABI passes destination, seed, first right input, count, maximum and optional second
+right input. Repeated inputs reuse their argument slot. Both scalar
+broadcasts and addresses are captured before the loop.
+
+For longer chains and [masked pipelines](../../examples/bad/masked-pipeline.bad),
+the [table lowering](../../src/parser/bad/script/packed/pipeline/table.rs)
+passes the address of a private operand table in argument three. Argument
+six carries the optional mask. Each distinct right input occupies one
+64-bit slot. Array slots hold base addresses. A shared byte offset
+advances over enabled and skipped lanes. This costs storage proportional
+to the number of sources and avoids intermediate arrays. The table uses
+the existing nonrecursive script vector storage, scoped to a definition
+and source site. No calls intervene between capture and consumption.
+A reentrant runtime would need storage per activation.
+
+The [register planner](../../src/parser/bad/script/packed/pipeline/reuse.rs)
+tracks the next use of each right input in a straight-line group or lane.
+It prefers nearer uses when registers run out. Single-use inputs and
+evicted values can reload through scratch without spilling. A repeated
+array value lives only within one enabled group or scalar lane. Broadcasts
+can stay in SIMD registers across groups, including the scalar detour
+for mixed masks. No array load moves ahead of the mask.
+
+The call ledger reports static counts for the selected paths. A register
+hit means that stage needs no new right-hand load from the table. The
+preloaded broadcast count describes setup outside the SIMD loop.
+These counts exclude overlap checks and do not predict execution time.
+Masked x86-64 scalar code needs both spare registers for mask traversal
+and the mixed-group counter, so it retains its original loads.
+
+The mask participates in the forward overlap check. Classify a complete
+group before accessing its data. Skip empty groups, evaluate fully
+enabled groups together and check mixed groups one word at a time.
+The scalar fallback reads each mask word before any data for that lane.
+
+The call ledger records these expressions in `packed` with request
+`pipeline`, ordered operands, count origin and target path. SSE2 and NEON
+keep one four-lane accumulator. Each array input, including a late stage,
+participates in the forward overlap check. A destination 1–15 bytes
+above a source uses the scalar loop. RV64 uses that traversal throughout.
+For example, writing one lane ahead of a source used by the last ADD
+can feed the next iteration. Materializing each stage as a separate
+array pass would change that dependency. The scalar tail advances each
+distinct pointer only after its last read for the lane.
+
+### Static storage and Linux streams
+
+[upper.bad](../../examples/bad/upper.bad) transforms stdin in a 4096-byte
+buffer until EOF. Build with `brievc bad examples/bad/upper.bad --target x86_64`
+and run `printf 'Hello, π!' | ./upper`. The output is `HELLO, π!`.
+
+The script adapter converts data to numeric byte directives or zero fill.
+The assembler resolves addresses. Storage metadata stays available in
+private definitions. LOAD and STORE select existing narrow and full-width
+rows plus lduw and stw for 32 bits. Script STORE puts the destination
+first. The adapter reverses operands for the strict ISA store rows.
+The [SPEC](../../spec/SPEC.md) defines BAD-007 sizes and alignment.
+
+The compiler recognizes `import std.io` in the script prefix. It emits
+only referenced read and write wrappers using the target syscall registry.
+Normal ABI call lowering protects live values. Users handle errors and short
+transfers. An address copied to a register loses static extent information.
+Never give a read or write a larger count than the accessible range.
+
+### System calls and hardware ordering
+
+[clock.bad](../../examples/bad/clock.bad) compares two timestamps across
+a scheduler yield. The [script library](../../src/parser/bad/script/library.rs)
+selects built-ins by explicit import. It checks private name collisions even
+in unused definitions. System calls use the same private ABI boundary as I/O.
+The [register registry](../../config/bad-registers.dbvl) maps getpid,
+sched_yield and clock_gettime to Linux numbers. The clock wrapper supplies
+clock ID 1 and routes the caller's address through the parallel syscall recipe.
+No heap, libc, vDSO or runtime library is required.
+
+The hardware import exposes a standalone `fence()` statement. It emits the
+[configured ISA](../../config/bad-isa.dbvl) barrier directly, so the call
+ledger counts the instruction without creating a call site. The three
+targets have different ordering rules. Device access and cache maintenance
+need their own contracts. Emulator runs check executable encodings and
+observable script results. They cannot establish physical memory ordering.
+
+### Prefetch selection
+
+The [script hint resolver](../../src/parser/bad/script/hints.rs) queries
+the same [core recipes](../../config/bad-isa.dbvl) used for strict lowering
+and portability reports. x86_64 has read hints T0 and T1. AArch64 has
+PLDL1KEEP, PLDL2KEEP and PSTL1KEEP. The baseline RV64 profile assumes no
+Zicbop support. The baseline x86_64 profile assumes no PREFETCHW support.
+Write intent never falls back to a read hint.
+
+Run `brievc bad --portability --calls examples/bad/cache-hints.bad --target riscv64 --format json`.
+The selected program's `hints` map records source byte offset, line, core
+operation, request, outcome and template or null. Entries describe source
+sites, so repeated inlining shares the same entry. Omissions still validate
+the address. Future address expressions with observable effects would
+require preserving those effects separately. Strict instructions and
+required script hints fail when their target row is missing.
+
+### Optional write-prefetch extensions
+
+[runtime-prefetch.bad](../../examples/bad/runtime-prefetch.bad) selects a
+baseline recipe first. When a runtime probe is needed, the
+[dispatcher](../../src/parser/bad/script/dispatch.rs) passes an address
+and an issue flag to one shared [library helper](../../std/bad/prefetch.bad).
+The call boundary preserves live values and pins. A zero flag returns the
+support bit without issuing an instruction. The hint ledger distinguishes
+a runtime probe from guarded dispatch. Its recipe describes the test, not
+the outcome on any particular machine. Static instruction counts include
+the helper body. They do not predict probe latency.
+
+On x86_64 the helper saves RBX across CPUID. The extended leaf check and
+PRFCHW bit follow GCC 14.3.1 `cpuid.h` and glibc `bits/platform/x86.h`.
+On RV64 it passes one pair to Linux syscall 258 with a null CPU set and
+zero flags, verifies key 4 and reads bit 60. See Linux UAPI
+`asm/unistd_64.h` and `asm/hwprobe.h`. The assembler needs support for
+`.option arch, +zicbop`. The option is scoped to the guarded instruction
+so the ELF baseline stays unchanged. A missing syscall falls back on a
+returned error. No runtime library or persistent feature cache is needed.
+
+QEMU 11.2.0 user mode reported the same mask with Zicbop enabled and
+disabled here. The integration suite separately exercises simulated
+kernel responses. Physical cache behavior and speed remain unmeasured.
+
+### Packed integer addition
+
+[packed-add.bad](../../examples/bad/packed-add.bad) updates eight positions
+in place. The [script selector](../../src/parser/bad/script/packed.rs)
+chooses a private [library routine](../../std/bad/packed.bad). A normal
+call boundary protects live scalar values and pins. Each implementation
+reads both inputs before storing results, including the split and scalar
+paths. Only four-byte alignment is required.
+
+| Linux target | Four lanes | Eight lanes | Eight lanes with DISPATCH |
+|---|---|---|---|
+| x86_64 | SSE2 PADDD | Two PADDD | One AVX2 VPADDD or the SSE2 pair |
+| AArch64 with Advanced SIMD | ADD V.4S | Two ADD V.4S | Same pair |
+| RV64 | Four ADDW | Eight ADDW | Same scalar loop unrolled |
+
+[vector-values.bad](../../examples/bad/vector-values.bad) keeps a snapshot
+while multiplying and subtracting. The same operand may be both
+destination and input. For this example the compiler emits one helper
+call on x86_64 and AArch64. Only the two input arrays and final output
+need memory transfers inside that helper.
+
+The [local allocator](../../src/parser/bad/script/packed/allocation.rs)
+considers the entry and each definition separately. All packed operations
+must share one width and fit within a span of 2–256 lines. In straight-line code,
+the compiler can combine the operations into one private leaf.
+The compiler may defer independent scalar MOV, ADD, SUB and MUL until
+after the leaf, keeping them in order. It rejects this scheduling if a
+scalar writes a packed pointer, a pointer uses a numbered alias, or an
+intervening instruction touches memory, calls a function or changes control
+flow. It requires local definitions before use, named results, at most
+three distinct bracketed addresses and no semicolon-separated statements
+in the containing body. It checks every address before calling the leaf
+and retains the original load and store order inside it.
+
+The allocator uses caller-saved XMM5–15 or V16–31, one register for
+four lanes or a pair for eight. It allocates a fresh result before
+recycling dead inputs. The packed ledger shows result ← left, right
+for arithmetic and the vector register for LOAD or STORE. These assignments are local to the helper.
+When registers fill, the allocator picks a value outside the current
+inputs whose next read is furthest away. It saves the entire value in
+a reusable stack slot and reloads it into scratch registers when needed.
+The ledger identifies each spill and reload by name, register and byte
+offset from the adjusted stack pointer. The leaf reserves up to 1 KiB
+for spill data plus eight bytes of padding on x86_64 when spilling.
+It restores the stack before returning.
+
+When a label or jump separates packed operations, the
+[control-flow allocator](../../src/parser/bad/script/packed/allocation/control.rs)
+gives each vector name a stable register, pair or private slot. Every incoming path
+uses the same assignment. The normal branch analysis checks initialization
+at joins and before the first iteration. In
+[vector-loop.bad](../../examples/bad/vector-loop.bad), position and speed
+stay in their assigned registers while the scalar loop counter changes.
+
+Adjacent packed operations share a private leaf until a label, jump,
+scalar instruction or fourth distinct address starts another group.
+Spill addresses count toward the three-address limit. Each leaf preserves
+memory order and may overwrite only its destinations and scratch registers.
+The ledger identifies each group by its first source line. For example,
+the two initial loads in vector-loop.bad share one call. The addition
+and final store remain separate because control can skip the addition.
+
+If all names fit, registers follow first appearance. Otherwise the compiler
+reserves a result register or pair and gives the remaining registers to
+names with the most source reads, breaking ties by first appearance.
+Other names receive private slots per definition, up to 1 KiB total.
+These slots survive returns from individual leaves. The ledger reports
+each spill and reload. This ranking counts static reads and does not
+estimate loop trip counts.
+
+Ordinary calls in the checked body prevent this allocation. A straight-line
+tail after the last packed instruction may call other functions when
+it cannot jump back.
+
+Unsupported regions, including excessive pressure and RV64, use private
+16- or 32-byte slots per definition. Calls preserve those slots. This
+assumes one active invocation per definition.
+
+| Operation | Baseline x86_64 per half | AVX2 wide | AArch64 per half | RV64 per lane |
+|---|---|---|---|---|
+| SUB | PSUBD | VPSUBD | SUB .4S | SUBW |
+| MUL | PMULUDQ on even and shifted odd lanes, shuffle and interleave low words | VPMULLD | MUL .4S | MULW |
+| AND | PAND | VPAND | AND .16B | AND |
+| OR | POR | VPOR | ORR .16B | OR |
+| XOR | PXOR | VPXOR | EOR .16B | XOR |
+
+Four-lane MUL on x86_64 has no SSE4.1 probe. Even HAS.runtime
+reports zero for that shape. The eight-lane dispatch uses the following
+check for all six operations.
+
+The x86_64 helper saves RBX and the arguments overwritten by CPUID. It
+checks that basic leaf 7 exists, then leaf 1 ECX bits 26–28 for XSAVE,
+OSXSAVE and AVX. Only then can it read XCR0. Both XMM and YMM state
+bits must be enabled before testing leaf 7 subleaf 0 EBX bit 5 for AVX2.
+The wide path clears upper vector state before returning. A query bypasses
+all buffer accesses. Dispatch probes on each call, which may cost more than
+the addition. Measure the complete operation before selecting it for speed.
+
+Use `brievc bad --portability --calls examples/bad/packed-add.bad --target x86_64 --format json`.
+Each entry in `packed` reports the line, operation, lane count, request and recipe by
+source offset. The report describes both paths of guarded code. It makes
+no claim about the CPU that will eventually run it.
+
+### Counted arrays and tails
+
+[vector-tail.bad](../../examples/bad/vector-tail.bad) updates seven
+positions in place. The [array selector](../../src/parser/bad/script/packed/arrays.rs)
+passes the three addresses, element count and smallest known capacity
+to a private leaf. The leaf checks the unsigned count before touching
+memory. A failed check traps with UD2, BRK or EBREAK on x86_64, AArch64
+or RV64 respectively. Raw pointers contribute no object capacity.
+
+On x86_64 and AArch64 each complete group of four uses the same SSE2
+or NEON body as the fixed operation. Zero to three remaining elements
+use scalar operations. When the destination starts one to three elements
+above either source, the loop uses scalar operations throughout to
+preserve increasing-index semantics. A distance of at least four elements
+can only affect a later group, after the current group has been stored.
+RV64 uses the scalar loop throughout.
+
+In the JSON call ledger `request` is `array`, `count` is the source
+operand and `lanes` is the baseline group size (4 or 1). The actual
+number of iterations and the overlap path depend on runtime values.
+This implementation does not require SVE, RVV or AVX2.
+
+### Arithmetic with a shared operand
+
+[vector-broadcast.bad](../../examples/bad/vector-broadcast.bad) combines
+a shared acceleration, speed threshold and braking amount. The right
+input alone can be a scalar. The ledger records the scalar in the recipe.
+Ordinary and masked scalar calls have distinct leaves from each other
+and from pointer calls. Extent checks include every direct array even
+when a scalar precedes the mask. Only array inputs need overlap checks.
+
+SSE2 broadcasts once with MOVD and PSHUFD. Multiplication forms odd
+and even low products with the same multiplier before interleaving.
+NEON duplicates the low word with DUP. Mask classification leaves the
+broadcast register intact. Scalar tails and mixed groups use the low
+argument word directly. RV64 sign-extends the argument once and uses
+the existing word operations. Only the low 32 bits are stored.
+
+### Generating masks
+
+[vector-compare.bad](../../examples/bad/vector-compare.bad) compares
+seven speeds with their limits before applying a masked subtraction.
+The [comparison selector](../../src/parser/bad/script/packed/comparisons.rs)
+uses the counted array checks and loop tails. The ledger records
+`comparison`, the full operation name, the count and the baseline recipe.
+The output is a materialized array, so it can feed several consumers.
+
+SSE2 uses PCMPEQD or PCMPGTD with operand reversal or inversion as
+needed. For unsigned order it flips bit 31 on both operands to map
+unsigned order to signed order. NEON uses signed or unsigned comparisons
+and inverts equality for NE. Scalar tails expand the predicate with SETcc
+and negation on x86-64 or CSETM on AArch64. RV64 uses XOR for equality
+tests and SLT or SLTU for ordering. Negation expands a positive predicate,
+while subtracting one expands its inverse to a full word.
+
+[vector-threshold.bad](../../examples/bad/vector-threshold.bad) replaces
+the second array with a scalar. The ledger keeps the comparison name
+and records the broadcast operand in its recipe. Distinct leaf names
+separate the pointer and scalar calling conventions. The scalar form
+omits the second pointer check, loads and increments. Before the loop
+SSE2 replicates the low word with MOVD and PSHUFD and applies the
+unsigned sign bias when needed. NEON uses DUP. RV64 sign-extends the
+word once to match LW, preserving signed and unsigned comparisons.
+Scalar tails reuse the original low word.
+
+### Masked arrays
+
+[vector-mask.bad](../../examples/bad/vector-mask.bad) updates only carts
+whose signals are nonzero. The array selector passes the mask address
+as a sixth argument and includes it in both extent and forward overlap
+checks. A mask word is a predicate for a whole lane, never a bitwise
+filter on its value. The ledger reports `masked`, the mask operand in
+the recipe and the maximum baseline group size.
+
+SSE2 compares four words with zero and extracts their sign bits. NEON
+sums the four comparison results, so −4 means all disabled and 0 means
+all enabled. Empty groups skip the data. Full groups reuse the ordinary
+packed body. Mixed groups, tails and forward dependencies use guarded
+scalar accesses. RV64 checks each word separately. Loading inputs and
+blending the result would violate the disabled-lane access contract.
+
+### Counted reductions
+
+[vector-reduce.bad](../../examples/bad/vector-reduce.bad) produces one
+scalar from a read-only range. The [selector](../../src/parser/bad/script/packed/reductions.rs)
+shares the array extent check and passes base, count and maximum to a
+private Linux leaf. The ledger records `request` as `reduction`, the
+operation as e.g. `REDUCE.ADD`, and the empty result in the recipe.
+
+SSE2 and NEON seed from the first full group, combine remaining groups,
+fold the lanes to a scalar and finish any tail. SSE2 MUL pairs adjacent
+factors before multiplying the even lanes. Only the low 32 bits of each
+product contribute. NEON ADD uses ADDV. RV64 folds scalar words and
+clears the upper 32 bits before returning. All targets check the unsigned
+count before loading even the first element.
+
+### Record layout and addresses
+
+[inventory.bad](../../examples/bad/inventory.bad) reads a price array and
+updates a sequence of Stock records. The script prefix collects natural
+integer layouts before assigning storage. Entry code and private helpers
+share immutable field offsets, type sizes and object extents. A stronger
+base alignment leaves element stride unchanged.
+
+The location resolver checks typed widths, literal indices and direct const
+writes. The script compiler installs private memory forms derived from
+the selected core ISA templates. Constant byte offsets fit signed 32 bits
+on x86_64, signed 12 on RV64 or 0 through 4095 natural elements on AArch64.
+x86_64 can load with base, scaled index and displacement together. AArch64
+loads can add an index scaled by one or the access width with no displacement.
+Indexed stores compute the base separately so spills need at most two
+simultaneous input reloads. Fallback arithmetic uses shifts for power-of-two
+strides and multiplication otherwise. Inspect the emitted assembly to see
+the selected sequence. Explicit pointers and register indices still need
+caller-supplied bounds and alignment checks.
+
+### Embedded resources
+
+[sprite.bad](../../examples/bad/sprite.bad) embeds an eight-row arrow.
+All call trials use one snapshot per relative path and reserve the same
+extent. Only the selected program expands those placeholders into numeric
+byte directives. Paths never enter assembler syntax. Each CLI invocation
+reads the assets afresh. External builders can track the sorted `assets`
+map from `brievc bad --portability --calls file.bad --format json`.
+A same-length edit changes the BLAKE3 digest. File embedding requires a
+native host and a supplied source directory.
+
+### Forward branches
+
+[branch-cargo.bad](../../examples/bad/branch-cargo.bad) uses
+`JLE cargo, 20, price`. A taken branch skips the next pin and addition.
+The other path falls through into `price:` with cargo in R5.
+`unpin cargo` at the label reconciles both paths. Use `pin cargo = R1`
+instead to read R1 after the join. Keep each label and jump on its own
+line. A label at the very start needs a preceding `beginprogram`.
+
+The parser visits the forward graph in source order. Each incoming edge
+copies symbolic values into shared temporaries before the jump or label.
+A conditional jump prepares those copies even when it falls through.
+The join retains only names written on every path. Restoring pins from
+temporaries handles cyclic permutations without overwriting an input.
+This conservative strategy can add moves and spills. Branch transfer
+work is bounded. See
+[SPEC §20](../../spec/SPEC.md) for the comparison mnemonics and join rules.
+
+### Loops
+
+[loop-cargo.bad](../../examples/bad/loop-cargo.bad) tests for zero before
+each addition. For a test at the end instead, `JNZ remaining, load`
+repeats while the counter is nonzero. The body then runs at least once.
+
+The parser finds backward targets before lowering. Each loop header
+keeps the definitions guaranteed by the first arrival. Returning paths
+supply new values to the same virtual registers. The compiler repeats
+lowering until incoming placement choices stabilize, with a 16-pass
+limit. A disagreement on a live value requires a leading pin or release.
+The compiler stages leading replacements together to permit swaps.
+A conditional return to the header uses the inverse branch to skip
+copies and the backward JMP on exit. The allocator sees the JMP and
+keeps loop inputs live across the repeated region. Conservative intervals
+can increase register pressure. No termination proof is implied.
+
+### Placement in the script entry
+
+[pinned-cargo.bad](../../examples/bad/pinned-cargo.bad) keeps 42 in R0
+across a call returning 10 in the same register. Before moving arguments,
+the caller copies initialized pins into temporary values that cross the
+call. The allocator keeps them in callee-saved registers or stack slots.
+The caller captures the result before restoring those pins. Inline helpers
+get a separate name environment.
+
+`pin cargo = R5` transfers the current bits. `unpin cargo` returns them to
+ordinary allocation. `pin cargo(auto, x86_64:rsi)` selects RSI on x86-64
+and ordinary allocation on the other families. A direct read of a pinned
+portable register sees its owner's value. A reservation alone cannot
+initialize a value. Use `pin cargo = R5 {` and a closing `}` on its own
+line to return the updated value to its former placement. Nested scopes
+restore the innermost placement first. If another name still owns the
+destination, restoration fails. Close every scope before ending the program.
+
+Automatic values may use a register between pins if their complete live
+interval fits. Both ends of a transfer count as occupied. ABI exclusions
+still apply across the entry. Spill scratch registers avoid every pinned
+location, so heavy pressure can still exhaust scratch space. Script entry and private function
+allocation includes R16–R25 on AArch64 and RV64. Ordinary BLD allocation
+keeps its existing R0–R15 window.
+
+A jump inside a scoped pin can stay inside or leave one or more scopes.
+The parser records each label's enclosing opener. A jump to a different
+scope is legal only when that opener is an ancestor or the target is at
+entry level. The compiler snapshots the current values and applies the
+outer rules at the destination. The fallthrough path keeps its own rules.
+
+### Private integer functions
+
+[triple_function.bad](../../examples/bad/triple_function.bad) puts a private
+definition before a flat entry. A paired entry can also precede definitions.
+Use a symbolic script and pass integer values by copy. RET ends a definition.
+A call can be a MOV source, the final status, or a statement with a discarded
+result. Arguments are single values. Bind a nested result to a temporary.
+
+The adapter checks every definition, including unused bodies, with a fresh
+name table per invocation. Explicit INLINE and CALL commit to a boundary.
+With neither keyword, the compiler first lowers a valid inline baseline.
+It then tries sharing a machine function across repeated sites grouped
+by callee name, followed by toggling individual sites in source order.
+Each source statement has one choice across all expansions. After 32
+trials the search stops. A failed trial or tie keeps the current choice.
+The compiler counts assembly instruction lines, adds one per push, pop,
+storeoff or loadoff and three per machine call. These are static weights.
+A call in a hot loop counts once regardless of how many times it runs.
+
+Run the [example](../../examples/bad/call-choice.bad) through the ledger.
+
+```sh
+brievc bad --portability --calls examples/bad/call-choice.bad --target aarch64
+brievc bad --portability --calls examples/bad/call-choice.bad --target riscv64 --format json
+```
+
+The report defaults to x86_64 and automatic scratch selection. JSON schema
+`bad-call-ledger/v1` identifies each statement by one-based line and
+zero-based UTF-8 byte offset. The trial history records before and candidate
+costs, with a null candidate and diagnostic for an illegal alternative.
+Omit `--calls` to print the separate static registry ledger.
+
+A unit allows 64 active expansions and 65,536 units of expansion work.
+Each expansion costs one plus the parameter count and the total trimmed
+instruction bytes before RET, including validation and emitted leaves.
+
+[helper-cargo.bad](../../examples/bad/helper-cargo.bad) pins a parameter
+inside a private helper. Parameters and locals have their own placement
+rules. An inline invocation saves the caller's initialized pins, captures
+the return value and restores the caller before writing the result.
+A machine function saves the callee-saved registers pinned by its body and any
+inlined helpers, then restores them in reverse order. For now the allocator
+excludes helper pin locations from automatic use throughout the enclosing
+entry or machine function. This can increase spills. Close helper scopes before RET.
+
+In [nested-cargo.bad](../../examples/bad/nested-cargo.bad), invoice loops
+over the weights and calls charge. Each expansion gets fresh local labels.
+Branches stay inside their own definition or entry. A definition has one
+final RET. Recursion is rejected across all invocation forms. Repeated
+analysis of nested helper expansions has a separate 1,048,576-unit work
+limit, including passes that revisit a loop.
+
+CALL emits a private machine function. A nested CALL preserves the incoming
+return address in an aligned stack slot on AArch64 and RV64. On x86-64
+the return address is already on the stack. The compiler pads the frame
+when needed to align the stack to 16 bytes before another CALL.
+The allocator reserves the argument registers from the target registry
+before staging any inputs. Values live across CALL need preserved homes.
+The callee returns through R0. It can spill live values to its own frame.
+It saves callee-saved pins and reload registers before reserving spill
+space, so nested calls leave the caller’s spill offsets intact.
+The script entry can use its Linux stack. The existing typed assembly
+`call defn` syntax in authored modules is separate.
+
 ## The one-page program
 
 ```bad
@@ -41,24 +573,26 @@ _start:
     mov r5, 0
     syscall
 
-// Target block: exactly one row lowers per family — the matching `target =>`
-// row, else the default (leading bare lines; `default =>` is the
+// Target block: exactly one row lowers per family — the matching `family:`
+// row, else the default (leading bare lines; `default:` is the
 // explicit spelling). No default row = no fallback: an unmatched family
 // is a loud capability error.
 // Both rows return r0 + r1 in r0. This block has a result-only contract.
 // A caller that observes arithmetic flags needs a different row.
 opt_add: [r0 valid]
-    targ {
+    target {
         add r0, r0, r1
-        x86_64 => leaq (r0,r1), r0
+        x86_64: leaq (r0,r1), r0
     }
     ret
 
 // Branch defn: default row = universal core syntax; rows are inlined as-is.
 defn store_pair x, addr
-    default => store x, addr; add r2, addr, 8; store x, r2
-    x86_64 => movq [addr], x
-    aarch64 => stp x, x, [addr]
+    target {
+        default: store x, addr; add r2, addr, 8; store x, r2
+        x86_64: movq x, (addr); movq x, 8(addr)
+        aarch64: stp x, x, [addr]
+    }
 
 section .data
 msg: .asciz "hello from .bad\n"
@@ -70,10 +604,10 @@ msg: .asciz "hello from .bad\n"
 |---|---|
 | `mnemonic operands` | instruction — belongs to nearest preceding label/defn |
 | `mnemonic a, b; mnemonic c` | `;` is the universal instruction separator — any instruction line is a sequence (label bodies, defn bodies, branch rows, exception rows, `.bv` bad bodies alike) |
-| `target => instr; instr` | target row — inside a `targ` block or a branch defn (2026-10-01: the attached-exception form was retired; `target =>` after an instruction is a parse error pointing at `targ`) |
-| `default => ...` | default row (universal core syntax) — in a target block or a branch defn |
-| `targ` ... `end targ` or `targ { … }` | target block — exactly one row lowers per family: the matching target row, else the default; leading bare lines are the default row; no default = loud capability error on unmatched families (see Target blocks) |
-| `name: [c] [c]` | code label — contract groups are POSITIONAL: one group = postcondition, two groups = pre then post. No `pre:`/`post:` keywords (see Contracts). Bare labels remain global for compatibility. |
+| `family: instr; instr` | family row inside an explicit target block |
+| `default: ...` | default row (universal core syntax) — inside an explicit target block |
+| `target` ... `end target` or `target { … }` | target block — exactly one row lowers per family: the matching target row, else the default; leading bare lines are the default row; no default = loud capability error on unmatched families (see Target blocks) |
+| `name: [c] [c]` | code label — place instructions on the next line. Only complete contract groups may follow the colon. Groups are POSITIONAL: one group = postcondition, two groups = pre then post. No `pre:`/`post:` keywords (see Contracts). Bare labels remain global for compatibility. |
 | `local name:` | dot-free local label — scoped to the enclosing global label (or the enclosing defn expansion). References are plain names (`jmp name`); the compiler emits a hygienic symbol. `.name:` remains the legacy explicit local form. |
 | `bootstrap Name { … }` | authored machine entry — emits `global Name` + `Name:` + body; exactly one per image |
 | `data { … }` | data block — labels/directives; section inferred from each directive (explicit `section` wins) |
@@ -98,8 +632,9 @@ msg: .asciz "hello from .bad\n"
 Friendly mnemonic aliases (`Move`, `Add`, `JumpIfGreaterOrEqual`, …) load
 by default from `std/bad/friendly.bad` (the prelude); `brievc bad --raw`
 opts out. Raw core names always work — aliases are additive and
-self-describing. `_start` is the one genuinely universal name and has NO
-alias.
+self-describing. Standalone Linux scripts supply the entry symbol.
+Authored machine programs retain control of their entry point.
+
 ## Engine verbs — `std/bad/engine.bad`
 
 Named hardware verbs are ordinary `.bad` defns, loaded as a prelude (like
@@ -117,33 +652,33 @@ _start:
 - `DisableInterrupts` / `EnableInterrupts` — x86 `cli`/`sti`; riscv
   `csrc`/`csrs` on `mstatus`. No aarch64 row until verified DAIF
   encodings land: a loud capability error there, never a guess.
-- `Park` — x86 `cli; halt`; `default => halt` elsewhere.
+- `Park` — x86 `cli; halt`; `default: halt` elsewhere.
 - `ReadControlReg n, dst` / `WriteControlReg n, value` — the CR/CSR
   number is opcode-encoded; pass a literal or `.const`.
 - Aliases for no-sequence ops: `WaitForInterrupt`, `MemoryBarrier`,
   `InvalidateTlb`, `LoadGdt`, `FarJump`.
-- A verb is a `defn`: branch-shaped verbs pick the matching `target =>`
-  row (else `default =>`), sequence-shaped verbs inline directly. A defn
+- A verb is a `defn`: branch-shaped verbs pick the matching `family:`
+  row (else `default:`), sequence-shaped verbs inline directly. A defn
   with `ret` cannot inline; use a `raw` block or a callable label.
 - There is no Rust/config verb table: verbs are data in `engine.bad`, so
   adding one is editing stdlib, never the compiler.
 
 ## Target blocks
 
-Use `targ {` and close with `}` on its own line, or use `targ` and
-`end targ`. The latter can open directly with a row, as in `targ ptx =>`.
-Replace old `site … end site` pairs with `targ … end targ`. Mixing
+Use `target {` and close with `}` on its own line, or use `target` and
+`end target`. The latter can open directly with a row, as in `target ptx:`.
+Replace old `site … end site` pairs with `target … end target`. Mixing
 delimiters is an error. See SPEC §20.1.
 
 A target block is the
 branch-defn switch without the defn ceremony: exactly one row lowers
-per family — the matching `target =>` row, else the default row. The
+per family — the matching `family:` row, else the default row. The
 default row re-enters the core pipeline (contracts, register checks,
 ISA rows — validated like ordinary code); target rows are raw
 (target-owned text, register-token substitution, the `;`-split rule).
 
 - Rows dispatch by header in any order. Leading bare instruction lines
-  are the default row; `default =>` is the explicit spelling; duplicate
+  are the default row; `default:` is the explicit spelling; duplicate
   rows and nested target blocks are loud errors.
 - **No default row = no fallback, loudly**: on a family with no row the
   compile fails naming the family and the available targets — the
@@ -152,8 +687,8 @@ ISA rows — validated like ordinary code); target rows are raw
 - Legal in label bodies and defn sequence bodies (defn-param bindings
   flow into target rows). Not in branch-defn rows (those are raw text);
   target blocks do not nest. Contract lines inside them are invalid.
-- The attached-exception syntax this replaces is GONE: `target =>`
-  after an instruction parses as an error with a pointer to `targ`.
+- The attached-exception syntax this replaces is GONE: `family:`
+  after an instruction parses as an error with a pointer to `target`.
   The old form anchored backwards on the nearest preceding instruction
   — invisible coupling, and a second same-target row on the same anchor
   was silently dead.
@@ -163,7 +698,7 @@ ISA rows — validated like ordinary code); target rows are raw
 | Need | Form |
 |---|---|
 | One reusable sequence, portable with per-target overrides | branch defn (named, parameterized) |
-| Inline per-target dispatch at one point | `targ` |
+| Inline per-target dispatch at one point | `target` |
 | A whole verbatim section for one target (top level), optionally callable | `raw <target> [name] ... end raw` |
 | A reusable op that exists on ONE family | a data row in `bad-isa.dbvl` with only that family's field (loud capability error elsewhere) |
 
@@ -558,11 +1093,11 @@ declarations {
 ## Registers
 
 `config/bad-registers.dbvl` maps the built-in portable set —
-`r0`-`r15`, `sp`, `pc` — to assembler tokens per target with proof
+`r0`-`r25`, `sp`, `pc` — to assembler tokens per target with proof
 properties (`caller` / `callee` / `ro`):
 
 - A target absent from a row = the register does not exist there
-  (`r14`/`r15` have no x86_64 field: 16 GPRs). Referencing it is a loud
+  (`r14` through `r25` have no x86_64 field: 16 GPRs). Referencing it is a loud
   error, never a silent remap.
 - Properties feed the contract proofs, never codegen branches.
 - `alias result = r0` is source sugar resolved before mapping.
@@ -650,11 +1185,10 @@ div:  "3"; …; "roles d1,u2,u3"; "clobbers r0, r1, r2";
 
 ## defn — two shapes, inlined as-is
 
-1. **Sequence defn** — universal body lines (+ per-instruction
-   exceptions). The body IS the default.
-2. **Branch defn** — only `default?/target => instr; instr` rows; the
-   `default` row re-enters the core pipeline (validates like ordinary
-   code), a target row emits raw on match.
+1. **Sequence defn** — portable lines may include target blocks.
+2. **Branch defn** — a single target block supplies the entire body.
+   The default row goes through portable validation. A matching native
+   row emits target instructions with register substitution.
 
 Params bind positionally; recursion is cycle-guarded (depth 64). Local
 labels (`local name:` or the legacy `.name:`) are legal inside defn bodies with **hygienic per-call-
@@ -749,12 +1283,12 @@ raw x86_64
     ...
     ljmp $0x08, $_start64
     .code64
-end
+end raw
 _start64:
     // portable 64-bit core ops
 ```
 
-The alternative — one `x86_64 => <line>` exception per line — cannot
+The alternative — a target block for each instruction — cannot
 carry directives (`.code32` in an exception row is an unknown-mnemonic
 error) and is unergonomic for whole preambles. Raw blocks fix both.
 Used by the x86 real-mode MBR body (`examples/bad/boot_mbr.bad`, with
@@ -949,6 +1483,21 @@ under `--trace-lowering` (never silent).
 
 ## Cross-target verification
 
+The [scalar reference tests](../../tests/bad_scalar_reference.rs) decode the
+same parsed source independently of the lowering recipes. They cover one
+straight-line leaf with r0–r2, integer literals, mov, add, sub, mul and ret.
+Only the 64-bit result in r0 is observed. Undefined reads and unsupported
+effects fail. This test model cannot verify flags, arbitrary register
+preservation, memory effects or script semantics.
+
+Run `cargo test --locked -p briev-compiler --test bad_scalar_reference` for
+model checks and the native Linux x86-64 comparison. Add `-- --include-ignored`
+to require AArch64 and RV64 Linux cross GCC, static sysroots and QEMU user
+emulation. The C caller compares all 64 bits. In particular 256 and zero
+would be indistinguishable as process exit statuses. Direct subtraction
+over the right operand is checked as a strict refusal on x86-64 and executed
+on the other two targets. A version using a spare register runs on all three.
+
 `brievc bad --run` executes the linked binary — natively on the host
 family, under `qemu-<family>` (with the gnu sysroot when present)
 otherwise. The cross toolchains come from the `cross_as`/`cross_ld`
@@ -960,7 +1509,7 @@ toolchain is absent — never a silent pass. aarch64 `addr` rides
 
 Every failure is loud with what/why/fix: unknown mnemonic (names the core
 set), arity mismatch, missing target lowering (points at the config row or
-the `target =>` gate), no free immediate-materialization scratch, unmapped register (lists
+the `family:` gate), no free immediate-materialization scratch, unmapped register (lists
 the targets that have it), unprovable contract (states the property that
 blocks it). No silent remaps, no silent substitutions.
 
@@ -1008,10 +1557,10 @@ start:
     mul r4, r2, 4
     add r5, r1, 4144        // res base + i*4
     add r6, r1, 0          // a base + i*4
-targ ptx =>
+target ptx:
     ld.global.f32 %fs1, [%rd6]
     st.global.f32 [%rd5], %fs1
-end targ
+end target
 done:
     ret
 }
@@ -1038,7 +1587,7 @@ done:
 - Geometry: `.blockthreads <N>` / `.sharedbytes <N>` directives
   (defaults 64 / 0); the bridge carries them into the kernel desc.
 - Portable core ops are `bad-isa.dbvl` `ptx:` data rows (D26: adding a
-  primitive is a data row); anything beyond is a `ptx =>` row inside a
-  `targ ... end targ` block — the raw escape, author owns fallout.
+  primitive is a data row); anything beyond is a `ptx:` row inside a
+  `target ... end target` block — the raw escape, author owns fallout.
   Target blocks need no default row: a ptx-only block is a loud capability
   error on every other family, which is the point.

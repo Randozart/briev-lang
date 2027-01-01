@@ -926,6 +926,9 @@ The following are not Briev syntax:
 - import aliases using `as`;
 - explicit `[true][true]` contracts.
 
+The standalone `.bad` script dialect defines its own scalar pipeline
+operator `|>` in §20.1. This exception does not change core Briev.
+
 ### 4.5 Policy annotation syntax (staged)
 
 **Implemented subset.** The [native frontend](../docs/architecture/policy-annotations.md#try-a-verification-policy)
@@ -6243,7 +6246,7 @@ core ISA — integer arithmetic/logic/shifts, the signed and unsigned
 compare-and-branch families, sub-width and offset memory ops, stack
 pairs, and a double-precision FP register class with its own branch
 family — is lowered per target through `config/bad-isa.dbvl`; portable
-registers `r0`-`r15`, `sp`, `pc`, `f0`-`f15` map through
+registers `r0`-`r25` (where mapped), `sp`, `pc`, `f0`-`f15` map through
 `config/bad-registers.dbvl` with caller/callee/ro proof properties and
 width tokens (`.w8`/`.w16`/`.w32`). A branch `defn` selects a row by target family and inlines it at each call.
 
@@ -6436,7 +6439,7 @@ counterexamples for each rule's excluded cases.
 span to selected rules, reasons, physical bindings, rejected alternatives,
 temporaries, clobbers and output. Distinguish pseudo-instructions, estimates
 and verified machine sequences. Do not promise cycles. Feature-qualified
-`targ` arms (candidate names `x86_64.avx2`, `x86_64.avx512`,
+`target` arms (candidate names `x86_64.avx2`, `x86_64.avx512`,
 `aarch64.neon`, `riscv64.v`) must match enabled capabilities before a
 generic fallback. Diagnose ambiguity and warn on demonstrably redundant arms.
 
@@ -6463,35 +6466,830 @@ publish syntax, effect, example, pitfalls, mappings, cost evidence and
 diagnostics in the reference. Derive Learn Briev, field manual and
 AssemBLOCK explanations from the same contracts.
 
+#### BAD 2.0 observable behavior and specialization (staged)
+
+This contract governs the [progressive specialization rollout](../docs/plans/2026-12-30-100347-bad-v2-implementation.md).
+**Implemented subset.** A standalone Linux process on x86-64, AArch64
+or RV64 can use the two script forms below. After any BAD-007 prefix and definitions, start with a script
+instruction, pipeline assignment, pin or marker. Use case-insensitive MOV, ADD, SUB, MUL, AND, OR and XOR with
+the default 64 bits or an explicit .8, .16, .32 or .64 suffix. MOV takes
+one source. Arithmetic takes one or two sources after the destination.
+Use either case-sensitive symbolic names or available numbered registers
+throughout. Read only previously written values. Decimal, 0x and 0b literals
+follow BAD-004 rules 1 and 2. Completion accepts a literal or a defined
+value. Markers are lowercase and occupy their own lines.
+
+Private integer script definitions follow BAD-006 below. Each of these seven
+operations can replace its suffix with a parenthesized width list.
+For example, MOV(32, x86_64:64) selects 64 bits on x86-64 and 32 elsewhere.
+The first field is a required fallback width. Further fields use distinct
+x86_64, aarch64 or riscv64 keys and a colon. Validate every width and key,
+including inactive arms. The selection applies to this operation alone.
+
+Strict label-based assembly and definitions use the Target blocks grammar
+below. Replacement blocks in scalar scripts and extensions remain staged.
+See BAD-003 for script control flow and placement, and BAD-006 for helper pins.
+
+**BAD-001.** Compare executions for the same selected target, ABI, entry
+state, runtime assumptions and permitted inputs. Compare the selected source
+implementation with its lowering. A target-specific width or explicit row
+may intentionally differ from another target. The ledger must identify the
+selection. It cannot certify cross-target equivalence from selection alone.
+
+An optimized implementation must preserve the following observations.
+
+* Returned values, declared outputs, ABI-preserved state and all values
+  read on reachable successors, including overlapping register views and
+  inputs to raw code. Capture logical inputs before replacing a destination.
+* Externally visible memory, I/O and required ordering. Preserve the count,
+  width and required order of volatile or device accesses. Respect atomic
+  synchronization, scope and allowed outcomes. An unused result cannot
+  justify deleting such an access.
+* Required calls and their external effects, termination or divergence,
+  exit status and the first specified fault with all preceding observable
+  effects. Never speculate a potentially faulting load onto an untaken path
+  without proving it safe.
+* Live condition codes and explicit machine state under the selected
+  operation contract. A branch comparing its own operands has no implicit
+  dependency on earlier flags. A consumer of flags requires a defined
+  producer on every incoming path. A call that may clobber flags breaks
+  that guarantee. Require a new comparison or proven preservation.
+
+A symbolic value can be propagated, coalesced or eliminated if no required
+observation changes. Numbered registers identify documented locations.
+A pin constrains placement across its live range. Neither declares a value
+to be an exit result. An entry profile must identify its exposed final
+state before dead writes can be removed. Preserve unknown live state
+conservatively. A live pinned value must survive a call unless explicitly
+replaced by an output. If preservation is impossible under the declared
+stack and clobber constraints, reject the program.
+
+Strict inspection follows the selected recipe. Optimized source stepping
+may report folded or eliminated operations. A debug view cannot promise a
+machine instruction for every source line. A forced instruction must survive
+at its promised stage or fail qualification. Timing, instruction count and
+incidental scratch contents are outside ordinary result equivalence except
+where exposed by an explicit contract or machine operation.
+
+| Discriminating case | Required result |
+|---|---|
+| Move six, then add six with only the final value exposed | Twelve. One move is legal in optimized mode. |
+| Same result but a required flag consumer follows | Preserve the consumed flag or refuse the rewrite. |
+| Define a dead temporary while a pinned two is live | A later read of the pinned value still yields two. |
+| A required call traps before a different trap in its caller | Observe the callee's trap first. |
+| Two paths join before a flag read and one path clobbers flags | Reject the undefined flag use, even through an empty label. |
+| Pin 42, call an observer, repin and add ten | Return 52 or reject an impossible preservation requirement. |
+
+**BAD-002 · script entry and completion.** A script has exactly one
+executable region. The first unowned top-level instruction starts a flat
+region, with no required label, export or entry directive. It continues to
+the end of the source unit or a final `endprogram` line. Use the paired
+form when placing definitions after the body or when the first label or
+instruction would otherwise belong to an existing definition. A first
+label alone never implies a script. The implicit and explicit regions below
+have the same observable result under a process profile.
+
+```text
+MOV cargo, 6
+MUL cargo, 3
+endprogram cargo
+```
+
+```text
+beginprogram
+    MOV cargo, 6
+    MUL cargo, 3
+endprogram cargo
+```
+
+* Both markers occupy their own logical lines. `beginprogram` takes no
+  operands and requires a matching `endprogram`. Only the latter may
+  carry one integer result. No nesting, repeated regions, definitions
+  inside a region or executable statements after its end. Reject a marker
+  inside a definition body. A top-level `beginprogram` closes the preceding
+  line-oriented definition just as another top-level declaration would.
+* Imports, constants, data and closed definitions may precede either form.
+  Only declarations may follow the end of a paired region. Files imported for their
+  definitions must have no script or machine entry. Reject an imported
+  entry at the import site and name both files. Importing code never runs it.
+* A label inside the region is local to that region. A jump cannot enter
+  the region from outside or escape into another definition. Resolve each
+  branch against its own source scope. Preserve the existing standalone
+  assembly form with top-level labels and no implicit script. Mixing a
+  script with standalone top-level instruction labels is ambiguous and
+  requires moving the instructions into a region or a definition.
+* At image construction require one entry provider for an executable.
+  Choose a script, an authored `bootstrap`, or a profile-selected external
+  entry. A script and bootstrap conflict even if one is unreachable.
+  Libraries need no entry. Neither `_start` nor `main` has special source
+  semantics. Diagnose a collision with a generated linker symbol, including
+  both locations. Linkage and code placement remain independent.
+* Reaching flat EOF or a bare `endprogram` requests normal completion with
+  status zero. Evaluate an explicit result once before handoff. No register
+  is implicitly returned. A hosted profile returns the status through its
+  runtime. A Linux process profile maps the low eight bits to exit status.
+  In both examples the process status is 18. An execution harness may expose
+  additional outputs explicitly. A bare script ending in `MOV R0, 6` still
+  requests zero, even if an inspector shows six in R0.
+* A freestanding profile must define its completion action and whether it
+  accepts a status. Reject reachable fall-through with no action and reject
+  unsupported status operands. Never synthesize a return to a nonexistent
+  caller. Check stack permission after expansion and lowering, including
+  startup, calls, helper routines and spills. A machine entry that supplies
+  its own initialization retains control over the initial stack and handoff.
+
+**BAD-003 · register values and placement.** Distinguish a symbolic value,
+a numbered portable binding and a target register. Resolve numbered bindings
+through the selected profile, never through an argument index. A native
+name in a placement override selects a location for that target only.
+Reject unavailable classes, reserved locations and overlapping live owners,
+including implicit operands and subregister aliases. Preserve the constraints
+of stack, link, program-counter and read-only registers.
+
+**Current Linux script entry.** Use `pin cargo = R5` or
+`pin cargo(R5, x86_64:rsi, aarch64:x7, riscv64:a6)`. The fallback is
+a portable register or `auto` for ordinary allocation. Each family
+may appear once. Check all named exceptions against their own register
+tables, including inactive ones. Inside an exception, uppercase `R`
+denotes a portable location and lowercase names denote full-width native
+aliases. For example, `x86_64:r8` selects native r8 (portable R6), while
+`x86_64:R8` selects portable R8. Select a mapped integer R0–R25.
+R16–R25 map to x19–x28 on AArch64 and s2–s11 on RV64. They are
+unavailable on x86-64.
+The two immediate expansion registers are reserved. A second pin changes
+the placement. `unpin cargo` releases the active rule, including an auto
+fallback. A direct numbered read is allowed while its symbolic owner is
+initialized and pinned. Writes go through the owner. Native spellings
+in ordinary operands continue to denote symbolic names.
+
+Entry pins survive INLINE and CALL. Append `{` to either pin form to
+limit the change to a scope. A standalone `}` restores the previous rule
+for that name, carrying its current value. Scopes nest in reverse closing
+order. A previously unpinned name returns to ordinary allocation. Reject a
+conflicting restoration, unmatched brace or program exit inside a scope.
+Both locations are occupied during a transfer. The allocator may reuse a
+released register for a value whose entire lifetime avoids its reservations.
+
+**Control flow in Linux scripts and private definitions.** A simple ASCII label
+such as `price:` occupies its own line. Use `beginprogram` for a leading
+label. A branch occupies its own line and names a local label in the same
+entry or definition. `JMP price` has no fallthrough. `JZ x, price` and `JNZ x, price`
+test zero. Binary branches take two integer values and a destination,
+as in `JLE cargo, 20, price`. Compare the full 64-bit values for equality
+(`JEQ`, `JNE`), signed order (`JLT`, `JLE`, `JGT`, `JGE`) or unsigned order
+(`JLO`, `JLS`, `JHI`, `JHS`). Each branch performs its own comparison.
+
+At a join a value is defined only if every predecessor defines it.
+Keep a common placement. Resolve a live disagreement with a leading group
+of unscoped pins or releases as specified below. `unpin` here accepts a
+mix of pinned and free arrivals. A complete overwrite may discard a dead
+incoming value. Reject duplicate or missing labels and unreachable
+instructions after JMP. Each private expansion has its own labels. A
+jump cannot cross an invocation boundary. A definition must have a path
+to its single final RET.
+
+Put a scoped pin opener on its own line. A jump may target a label in
+the same scope or any enclosing scope. Apply each exited scope's saved
+rule from innermost to outermost with the value at the jump. A conditional
+jump leaves the fallthrough placement intact. Reject jumps into a nested
+or sibling scope, even when both scopes pin the same name to the same
+register. A closing brace after an unconditional jump closes the lexical
+scope without adding another control-flow edge.
+
+A jump to an earlier label repeats from that label. The loop header
+must accept the first arrival and every returning edge. A leading
+`unpin total` at a loop header may accept an already free symbolic
+value on the first arrival. A leading group can exchange two pin
+destinations while preserving both inputs. A conditional back edge
+transfers updated values only when taken. The fallthrough path retains
+the values and placements at the test. The compiler bounds placement
+analysis to 16 passes and diagnoses nonconvergence. This limit does
+not restrict the number of runtime iterations.
+
+A first complete destination write can introduce a symbolic name. A pin may
+reserve a location before initialization. Neither a reservation nor reading
+an uninitialized destination creates a value. Read all inputs before writing
+the destination. Thus `ADD total, price` requires both values and means
+`ADD total, total, price`. A read must have a definition on every reachable
+incoming path, including the first iteration of a loop. A write in a body
+that may execute zero times cannot establish that fact. An unknown name
+does not implicitly allocate external storage.
+
+```text
+MOV cargo, 42
+pin cargo = R0
+pin cargo = R5
+ADD cargo, 10
+unpin cargo
+endprogram cargo
+```
+
+Here the result is 52. Assignment while pinned updates the same logical
+value. A pin holds at each source operation boundary for the live binding.
+Repinning transfers its current bits and logical width. Releasing placement
+keeps both. The compiler may coalesce transfers if all required observations
+hold. A separate direct read of the bound register observes the pinned bits.
+Reject conflicting writes through another name, including partial aliases.
+
+* A scoped pin restores the previous rule with the **current** value on
+  every outgoing edge. Control may not jump into a scope past its entry.
+  Resolve simultaneous edge transfers as parallel copies, including cycles.
+  If a swap has no legal scratch, exchange or permitted spill, diagnose it.
+* A join retains the common incoming placement. If incoming rules disagree
+  for a live value, the join must begin with a resolving pin or unpin before
+  any other operation. Apply it on each incoming edge. Include back edges.
+  Reject an unresolved conflict with both incoming locations. A dead value
+  requires no reconciliation. No runtime register tag or implicit stack is
+  required to implement these rules.
+* At a call, consume inputs under the caller's rules, stage ABI arguments,
+  and preserve all live-through values. Placement may be suspended during
+  argument staging, callee execution and result capture. Reestablish it
+  before the next caller operation. Capture results before restoring a
+  conflicting caller register. Respect explicit outputs, aliasing and
+  no-stack restrictions. A raw boundary must declare enough effects to
+  prove preservation or the compiler must refuse it.
+
+**BAD-004 · scalar widths (candidate defaults).** In the staged portable
+integer model, ordinary unsuffixed register arithmetic and moves operate
+on 64 bits. This is a fixed semantic default. Smaller targets may expand
+the operation or reject an unsupported form. A pin cannot silently narrow
+a result. Address width, ABI slots, explicit memory access widths and raw
+target instructions retain their own contracts. The current strict dialect
+continues to use its existing target recipes until cutover.
+
+1. Choose a matching inline width, then its explicit fallback, then the
+   ordinary default. Scalar integer widths are 8, 16, 32 and 64. Reject zero,
+   conflicting suffix and selector lists, and duplicate selectors. Check
+   each literal against the selected signed or unsigned bit-pattern range.
+   For eight bits this admits −128 through 255. Diagnose 256 instead of
+   silently truncating a literal. Explicit narrowing of a register is legal.
+2. Use the low W bits of each integer input for a W-bit operation. ADD, SUB
+   and low-product MUL wrap modulo 2^W. MOV copies the low W bits. Write
+   a canonical zero-extended bit pattern and retain W as static source
+   information. Upper bits of a previous destination never leak through.
+   A backend using a partial x86 write or sign-extending RV64 word operation
+   must repair observable high bits. A wider physical operation is legal
+   only if it preserves every required effect.
+3. `SEXT.64` and `ZEXT.64` extend from the last defined logical width to
+   the requested width. A pin preserves that width. An unsuffixed MOV
+   creates a new 64-bit result. When incoming widths differ, a normal
+   operation can still use the canonical bits. An extension requiring an
+   ambiguous source width must diagnose both definitions and request an
+   explicit width-setting move before extension. Reject a narrowing extension.
+4. Signed comparisons, DIV, MOD and SAR interpret bit W−1 as the sign bit.
+   Signed division rounds toward zero. Remainder has the dividend's sign
+   when nonzero. Division or remainder by zero and signed minimum divided
+   or reduced by −1 fault before committing the destination. Preserve the
+   first fault even for a dead result. Reject an unsupported fault contract.
+5. SHL and SHR shift in zeros. SAR replicates the sign bit. Check the
+   original count before narrowing. A count outside 0 through W−1 is a
+   diagnostic for a constant and a fault for a dynamic count. Never rely
+   on a machine's masked count. Count zero preserves the W-bit input.
+6. Floating-point registers retain the existing binary64 arithmetic baseline.
+   Explicit binary32 rounds at each operation. Require nearest-even rounding,
+   gradual underflow and signed zero for the portable default. Do not silently
+   fuse operations, assume finite inputs or replace division by an approximate
+   reciprocal. NaN payload guarantees and observable floating status require
+   an explicit profile before promising bit-exact target equivalence.
+
+| Staged conformance case | Required result |
+|---|---|
+| MOV.8 255 then ADD.8 1 | Zero. An unsuffixed ADD instead produces 256. |
+| MOV.32 0x80000000 then read as 64 bits | 0x0000000080000000 |
+| Same narrow result, repin then SEXT.64 | 0xffffffff80000000 |
+| ADD.8 1 to 127 followed by SAR.8 by one | 0xc0 in a zero-extended container |
+| DIV.8 and MOD.8 of −7 by 2 | 0xfd and 0xff respectively |
+| SHL.8 by 8, DIV.8 of −128 by −1, MOD.8 by zero | Diagnose invalid literal count or preserve the specified arithmetic fault |
+| One path pins R0, one pins R5, join starts with unpin | Current path's value survives. A read before reconciliation is invalid. |
+
+**BAD-005 ownership rule.** In the staged grammar there are exactly two
+ways to specialize portable code by architecture.
+
+1. An inline exception belongs to the parenthesized parameter list of
+   its operation or binding, as in `MOV(32, x86_64:64) cargo, 6` or
+   `pin cargo(R3, aarch64:x7)`. The override ends at the closing
+   parenthesis. It cannot contain a replacement instruction sequence.
+2. A replacement instruction or sequence belongs to an explicit `target`
+   block. Use `target { … }` or `target … end target`. Only inside that
+   block may a selector introduce a row with a colon. This includes
+   definitions whose entire body is target-dependent.
+
+```bad
+target {
+    add r0, r0, r1
+    x86_64: leaq (r0,r1), r0
+}
+```
+
+Here the leading portable instruction supplies the fallback. Only the sum
+is required. Select the matching row or fallback, exactly once. Reject
+duplicate selectors, ambiguity, missing coverage and mismatched closers.
+
+Both `x86_64 => instr` and `x86_64: instr` outside a block are errors,
+including directly after an instruction, at the beginning of a definition
+and across blank lines or comments. Point at the stray selector and suggest
+a parenthesized parameter or an explicit block. Never attach a row backwards.
+Reserve selector headers in this position so they cannot silently become
+labels. Preserve ordinary labels such as `retry:`, operand colons, literals,
+comments and opaque native text. A raw block is an explicit native escape,
+not another way to attach an exception. Reject `targ`, `trg` and arrow
+rows in BAD. Other Briev dialects retain their own arrow grammar.
+
+**Code labels.** A code label may be followed on its line only by zero,
+one or two complete positional contract groups and a comment. Reject
+trailing instructions, intervening text and unterminated groups. Start
+instructions on the next line. Data labels retain their directive syntax.
+
+**BAD-006 · definitions and calls.** Standalone Linux scripts may place
+private, case-sensitive definitions before the first instruction or after
+a paired region. Write the opening brace on the header line and the closing
+brace on its own line. Each body ends with one RET and a scalar value.
+
+```bad
+defn triple(value) {
+    MUL value, 3
+    RET value
+}
+MOV cargo, triple(6)
+endprogram cargo
+```
+
+* Resolve a definition in the source unit. Bind arguments by value in
+  declaration order. Each invocation gets fresh symbolic parameters and
+  locals. There is no implicit access to the caller's names. Check all
+  definitions, even unused ones. Reject duplicate parameters, undefined
+  reads, missing returns, wrong arity and recursion.
+* A private integer definition may pin its own symbolic inputs and
+  locals, including nested scoped pins. Close every scope before RET.
+  A pin without braces belongs to this invocation. Read arguments before
+  entering the helper and capture its result before restoring caller
+  bindings. Only then write the destination. A machine function preserves
+  explicitly pinned callee-saved registers, including those used by its
+  inline helpers. These rules also apply when caller and helper use the
+  same physical register or the result overwrites an input.
+* A call can supply a MOV source or an endprogram result. A standalone
+  invocation discards the result. Arguments and RET operands are literals
+  or defined names. Use a temporary for nested expressions. Script calls
+  use symbolic names. Existing numbered-register scripts stay available.
+* An unqualified invocation permits the compiler to choose a legal
+  boundary per target and source statement. All expansions of that
+  statement share one decision. The current compiler requires a legal
+  inline baseline for unqualified sites. It tries up to 32 changes,
+  first grouping repeated sites by callee name in lexical order, then
+  testing individual sites in source order. Keep the current selection
+  on a tie, an illegal alternative or a higher score. Each trial scores
+  the whole lowered program by assembly instruction lines plus one per
+  stack operation (push, pop, storeoff, loadoff) and three per machine
+  call. This heuristic gives no guarantee of optimality or runtime speed.
+  `brievc bad --portability --calls file.bad --target aarch64` reports
+  the choices, estimates and rejected alternatives. INLINE requires
+  expansion at that site. A nested explicit CALL retains its own boundary.
+  Register pressure can still require spills. Reject expansion beyond 64 active
+  bodies or the compiler's expansion budget. Never silently introduce a
+  machine call to resolve a cycle or resource limit.
+* CALL requires a real machine call even if the result is unused. Both
+  entries and private functions may call other definitions. The combined
+  graph of explicit and implicit invocations must be acyclic, including
+  unused definitions. Use the target integer
+  ABI argument registers in order and R0 for the result. Preserve live
+  caller values across the boundary. Reject excess arguments and unsupported
+  frames. Private callees can spill. Save callee-saved pin and reload
+  registers before allocating spill slots. Restore them after freeing
+  those slots. At nested calls preserve
+  the incoming return address and target stack alignment. A CALL at a site such
+  as `MOV cargo, CALL triple(6)` has the same arithmetic result as above.
+* Staged extensions include qualified namespace lookup, explicit export
+  for foreign linkage and stack budgets.
+  Reject ambiguous imports and duplicate exports.
+  Recursive edges require an actual permitted boundary, a preserved link
+  and a stack-capable profile. An enforced stack-free profile must refuse
+  any remaining stack use after allocation. An automatic choice must
+  respect any enforced profile constraints.
+
+**BAD-007 · static data and Linux I/O.** The standalone Linux script
+prefix accepts `import std.io`, `import std.system`, `import std.hardware` and `import std.simd`
+in any order, each optional and at most once, then zero or more struct definitions,
+then one optional `data {`
+block closed by `}` on its own line, before private definitions and entry.
+Names are unique case-sensitive ASCII identifiers within the data block.
+Properties distinguish storage names from script registers.
+
+```bad
+import std.io
+data {
+    const greeting.utf8z = "こんにちは、世界！\n"
+    const tag.8[3] = [0x42, 0, 0xff]
+    ticks.64 = 42
+    align 16 buffer.8[4096]
+}
+beginprogram
+    MOV sent, CALL write(greeting.addr, greeting.bytes)
+endprogram 0
+```
+
+* Use one declaration per line. Numeric widths are 8, 16, 32 or 64 bits.
+  An optional positive decimal array length counts elements. An initializer
+  has one integer per element, enclosed in brackets for an array. Accept
+  decimal, 0x hexadecimal and 0b binary with the BAD-004 literal range.
+  Store the low bits in little-endian order on the three Linux profiles.
+  Each object is limited to 16 MiB. Use `align N` before the declaration
+  to request a minimum byte alignment, a power of two through 4096.
+  Natural element alignment always applies.
+* A quoted initializer uses JSON string escapes. Default to UTF-8.
+  Explicit encodings are `.ascii`, `.utf8`, `.utf8z` and `.utf16le`.
+  Reject non-ASCII input for ASCII and interior zeros for UTF-8Z.
+  Only UTF-8Z adds a zero. No BOM or newline conversion is implicit.
+* Place initialized `const` objects in read-only storage, other initialized
+  objects in writable storage and bare numeric declarations in zero-filled
+  storage. No runtime heap allocation is required. `.addr` materializes
+  a 64-bit address. `.bytes` counts payload bytes and `.size` includes
+  a terminator. Neither includes alignment gaps between objects. `.units`
+  counts numeric elements or payload code units. Text also has `.scalars`.
+  These counts describe the initializer and never change after a store.
+* `LOAD.16 x, [p]` zero-extends the addressed value. `STORE.16 [p], x`
+  stores the low 16 bits. Widths and target overrides follow MOV. Use a
+  register or `object.addr` inside brackets. ADD and SUB on addresses use
+  byte offsets. Reject writes directly to const storage and accesses whose
+  known width exceeds the named object. Register addresses are raw. The
+  author must ensure alignment, permission, lifetime and bounds.
+* With `std.io`, `CALL read(address, count)` and `CALL write(address, count)`
+  perform one Linux syscall on stdin or stdout through a private ABI wrapper.
+  Both require explicit CALL and symbolic registers. The import reserves
+  these names. Return the signed Linux result in R0 before caller restoration.
+  A negative value indicates an error. A read of zero bytes from a positive
+  request indicates EOF. Handle short transfers explicitly. Reject known
+  oversized counts on direct object addresses. The compiler inserts no
+  dynamic bounds check, scan, buffering or retry.
+
+**BAD-007 · system and hardware imports.** Each import reserves its own
+function names. Only referenced wrappers are emitted. As with `std.io`,
+system calls use explicit CALL and symbolic registers. Bind the full signed
+Linux result with MOV before testing for a negative error.
+
+| Import | Operation | Contract |
+|---|---|---|
+| `std.system` | `CALL getpid()` | Return the calling process ID. |
+| `std.system` | `CALL sched_yield()` | Yield to the scheduler. Success returns zero and permits immediate resumption. |
+| `std.system` | `CALL monotonic(stamp.addr)` | Invoke Linux clock_gettime with CLOCK_MONOTONIC. On success return zero and write seconds then nanoseconds as two signed 64-bit words. |
+| `std.hardware` | `fence()` | Standalone, result-free statement. Emit one core fence at that point, with no function call. |
+
+A monotonic sample needs 16 writable bytes aligned to eight. Direct addresses
+are checked for extent, writability and declared alignment. For a register
+pointer the caller guarantees all three. Read the output only on success.
+The nanosecond field ranges from 0 to 999999999. Consecutive readings can
+be equal. This clock excludes time spent suspended and has no calendar epoch.
+
+The fence emits `mfence` on x86_64, `dsb sy` on AArch64 and
+`fence iorw, iorw` on RV64. It orders memory operations according to the
+target instruction. It supplies no atomic read-modify-write, cache flush,
+instruction synchronization or scheduling guarantee.
+
+**OPT-02 · cache hints and target capabilities.** Linux scripts with
+`import std.hardware` accept the following operations. The compiler checks
+the selected target's baseline ISA table at build time. The machine running
+the compiler and optional extensions on the eventual CPU do not affect it.
+
+| Script | Effect |
+|---|---|
+| `HAS result, PREFETCH.L2` | Write 1 for an available target recipe, otherwise 0. |
+| `PREFETCH [base]` or `PREFETCH.L1 [base]` | Request a read hint for near reuse. |
+| `PREFETCH.L2 [base + 64]` | Request a read hint with L2 locality. |
+| `PREFETCH.write [base]` | Express intent to write the addressed data. |
+| `REQUIRE PREFETCH.L1 [base]` | Require emission of the selected hint or fail compilation. |
+
+HAS and REQUIRE accept all four hint spellings. Unknown hints are errors.
+A branch on HAS cannot suppress a compile-time REQUIRE failure. Optional
+hints without a recipe disappear along with their pure address arithmetic.
+All hints use bracketed byte addresses with the same scale, displacement
+and one-byte range checks as LOAD.8. Write hints reject direct constant
+storage. The caller retains responsibility for dynamic addresses.
+
+Strict core instructions `prefetchl1`, `prefetchl2` and `prefetchwrite`
+take a register and always require a matching target row. The
+[portability ledger](../docs/architecture/bad-portability-ledger.md)
+lists the exact templates. A required hint guarantees instruction selection
+only. A CPU can ignore a hint. No hint reads a value into a register, writes
+the data, establishes ordering or guarantees cache state.
+
+**OPT-02 · explicit runtime prefetch dispatch.** With `std.hardware`,
+`HAS.runtime supported, PREFETCH.write` writes 1 if the implementation
+can issue the hint and 0 otherwise. `DISPATCH PREFETCH.write [base + 64]`
+issues the hint when available and otherwise continues without it. Both
+forms require symbolic registers and accept the same hints as HAS. Address
+checks apply even if the hint may be skipped. A query never issues a hint.
+
+| Selected implementation | Query and dispatch behavior |
+|---|---|
+| Baseline recipe available | Constant 1 and direct instruction, including AArch64 write intent. |
+| x86_64 write intent | Check maximum extended CPUID leaf, then leaf 0x80000001 ECX bit 8 before PREFETCHW. Requires user-mode CPUID access and consistent feature exposure across eligible CPUs. |
+| Linux RV64 write intent | Request Zicbop through riscv_hwprobe. An error, unknown key or absent bit disables the hint. |
+| No matching recipe or probe | Constant 0 and omission. RV64 Zicbop has no L1/L2 selector. |
+
+Each runtime probe uses a fresh ABI call. DISPATCH checks independently
+of earlier queries. Runtime support cannot satisfy a baseline REQUIRE.
+Plain HAS, optional hints and strict instructions retain their existing
+contracts. Code relying on a probe must run where the probe itself is
+permitted. A sandbox that traps CPUID or terminates a process issuing a
+restricted syscall can prevent fallback.
+
+**OPT-02 · fixed-width packed integers.** Linux scripts with
+`import std.simd` and symbolic registers accept `OP.4x32 dst, left, right`
+and `OP.8x32 dst, left, right`. ADD, SUB and MUL compute the sum,
+left minus right and product modulo 2³² independently in each lane.
+AND, OR and XOR operate bitwise. Each operand is a vector name or a
+bracketed pointer register or object address, such as `[samples.addr]`.
+
+`LOAD.4x32 v, [src]` snapshots memory into a named vector.
+`STORE.4x32 [dst], v` writes its current value. Both also accept 8x32.
+These transfers take no capability modifiers. Vector names use symbolic
+register spelling in a separate namespace local to the script entry or
+each definition. Each name has one lane count and must be assigned by
+LOAD or an operation on every incoming path before use. Assigning the
+destination cannot initialize an input of the same instruction. Vectors
+survive calls. Names carry no physical pin. The compiler may allocate
+physical registers for a closed sequence of packed operations and
+spill individual values to the stack. It may reschedule independent
+scalar arithmetic within the same straight-line region. Packed memory
+accesses retain their order and snapshot semantics. Across a branch or
+loop the compiler may keep a vector in the same register or private
+slot on every edge. Adjacent packed operations may share a helper
+within a basic block. Each operation reads the values produced by
+preceding operations on the executed path. A definition on a back edge alone cannot initialize a vector for the
+first iteration. The fallback uses
+private static storage in single-threaded, nonrecursive scripts.
+
+All input lanes are read
+before the first write. Exact and partial overlap are permitted. Access
+exactly 16 or 32 bytes per operand, aligned to at least four bytes. Direct
+object addresses are checked for size, alignment and writable destination.
+The caller guarantees these properties for register pointers. Use ordinary
+memory. The operation has no atomicity or device access guarantees.
+
+| Request | Contract |
+|---|---|
+| Plain ADD | Use the baseline implementation. Splitting and scalarization preserve every lane. |
+| `HAS dst, ADD.4x32` | Return 1 when the selected baseline supports a single full-width arithmetic instruction, otherwise 0. |
+| `REQUIRE ADD.4x32 ...` | Require a single full-width compute instruction. Loads, stores and ABI calls are still permitted. |
+| `HAS.runtime dst, ADD.8x32` | Query the available full-width implementation, including the x86_64 AVX2 probe. |
+| `DISPATCH ADD.8x32 ...` | Use the guarded implementation when available. Otherwise execute the baseline operation. |
+
+The table applies to all six operations at either width. The x86_64
+SSE2 baseline uses multiple instructions for four-lane MUL, so HAS
+returns zero and REQUIRE rejects it. AArch64 assumes Advanced SIMD.
+Both split eight lanes into halves. Baseline RV64 uses scalar operations. Only the x86_64 eight-lane
+runtime forms probe the CPU. They require user-mode CPUID access and
+consistent capabilities across eligible CPUs. An earlier query cannot
+satisfy REQUIRE or remove the check from DISPATCH. See the
+[selection rules](../docs/architecture/bad-dialect.md#packed-integer-addition).
+
+**BAD-009 · counted 32-bit arrays.** In Linux scripts with
+`import std.simd` and symbolic registers, write
+`OP.nx32 [dst], [left], [right], count`. ADD, SUB, MUL, AND, OR and XOR
+use the same 32-bit lane arithmetic as fixed vectors. Each address is
+a pointer register or direct object address. The count is a nonnegative
+64-bit integer operand in elements, with a maximum of 2⁶¹−1.
+The form accepts no capability modifiers or named vector operands.
+
+For all six operations, the right input may instead be an unbracketed
+scalar, as in `MUL.nx32 [dst], [left], 8, count`. Brackets select memory.
+A scalar literal or numeric property must fit −2³¹ to 2³²−1. A symbolic
+register supplies its low 32 bits. Capture the scalar once before any
+write. It contributes no array extent. SUB computes left minus scalar.
+
+For each index from zero to count−1 in increasing order, read the
+array inputs at that index before writing the result there. Exact in-place
+updates are valid. With shifted overlap a later read observes any earlier
+write to that element. Fixed-width operations retain their snapshot
+contract. Count zero accesses no array memory. No operation accesses
+padding beyond the requested extent.
+
+Direct objects must have at least four-byte alignment and destinations
+must be writable. Each direct object limits count to its byte size
+divided by four, rounded down. Invalid constant counts are compile errors.
+A dynamic count outside the allowed range traps before the first array
+access. For pointer registers the caller guarantees aligned, nonwrapping
+ranges of at least count × 4 bytes with the appropriate permissions.
+
+**BAD-009 · comparison masks.** `CMP.cc.nx32 [dst], [left], [right], count`
+writes one 32-bit word per element, `0xffffffff` for true or zero for
+false. Operands, count checks, zero length and increasing-index overlap
+follow the counted array rules above. The left input is an array.
+A bracketed right input reads a second array. An unbracketed right input
+broadcasts one scalar to every lane, as in
+`CMP.GT.nx32 [fast.addr], [speed.addr], 42, count`. A literal or numeric
+data property must fit the normal 32-bit operand range (−2³¹ to 2³²−1).
+A symbolic register supplies its low 32 bits. The scalar is captured
+once before writing any results. Only the destination and left array
+constrain the broadcast count. This shorthand applies to all ten
+counted comparisons and only to their right input.
+Each comparison uses the 32-bit lane values directly. No branch or
+implicit condition state is involved.
+
+| Relation | Equal | Unequal | Less | Less or equal | Greater | Greater or equal |
+|---|---|---|---|---|---|---|
+| Signed two’s complement | EQ | NE | LT | LE | GT | GE |
+| Unsigned | EQ | NE | LO | LS | HI | HS |
+
+The suffixes follow the corresponding conditional jumps. Masks can be
+combined with counted AND, OR or XOR before use. Only the counted
+comparison form is defined, without capability modifiers.
+
+**BAD-009 · masked arrays.** `MASK.OP.nx32 [dst], [left], [right], [mask], count`
+uses the six counted binary operations above. The same scalar right
+input is allowed, as in `MASK.SUB.nx32 [dst], [left], 3, [mask], count`.
+The mask remains an array of 32-bit words. At each index in increasing order, read the mask
+word first. Zero skips the index without reading either data input or
+accessing the destination through its data operand. Any nonzero value
+enables the ordinary counted operation at that index. A write that
+aliases a later mask word affects the later decision. Count zero reads
+nothing, including the mask.
+
+All direct array operands, including the mask, constrain the count even for disabled lanes.
+Alignment, nonwrapping ranges and pre-access count checks still apply.
+For pointer operands, the entire mask must be readable. Only enabled
+data lanes require readable inputs and a writable destination. This
+form takes no capability modifier or fixed-width suffix.
+
+**BAD-009 · counted reductions.** `REDUCE.OP.nx32 dst, [source], count`
+reads the first `count` 32-bit elements under the same import, alignment,
+count and extent rules as counted arrays. The symbolic scalar destination
+receives the zero-extended 32-bit result. Source address and count are
+evaluated before assigning the destination. The source may be read-only.
+
+| OP | Combination | Empty result |
+|---|---|---|
+| ADD | Sum modulo 2³² | 0 |
+| MUL | Product modulo 2³² | 1 |
+| AND | Bitwise intersection | 0xffffffff |
+| OR | Bitwise union | 0 |
+| XOR | Bitwise exclusive or | 0 |
+
+An empty reduction reads no array memory. Implementations may regroup
+these associative operations. SUB is excluded because regrouping can
+change the result. Only the counted form is defined.
+
+**BAD-009 · scalar value pipelines.** In standalone Linux `.bad` scripts
+and their private definitions, `|>` supplies the previous result as the
+first source of a binary scalar operation. A pipeline has one destination,
+one seed and at least one stage. The following two assignments illustrate
+alternative spellings given existing values for `a`, `b` and `mask`.
+
+```text
+result = a |> ADD b |> MUL 8 |> XOR mask
+
+result = a
+    |> ADD b
+    |> MUL 8
+    |> XOR mask
+```
+
+Both forms evaluate left to right as `((a + b) * 8) XOR mask`.
+In particular, `a |> SUB b` computes `a - b`. Each binary stage takes
+exactly one explicit source. The destination is assigned once, after
+the last stage. A reference to the destination on the right reads its
+incoming value. Intermediate results have no user-visible register,
+store or flag effect. Each stage still observes its operation’s width
+and wrapping rules. Stages accept ADD, SUB, MUL, AND, OR and XOR with the same scalar sources,
+width suffixes and target-specific width lists as ordinary instructions.
+Each unsuffixed stage selects 64 bits. All stages must select the same
+width on the compilation target. Use separate instructions to change widths.
+
+Recognize the contiguous token `|>` in a pipeline expression. A leading
+`|>` continues the preceding expression across whitespace, comments or
+blank lines. Indentation is cosmetic. A statement terminator, label,
+directive or new instruction ends the expression. Reject orphan stages,
+missing operands and stages with control flow, calls, stores or observable
+intermediate effects. Keep dots for widths and properties. A dotted list
+of mnemonics is not a pipeline.
+
+**BAD-009 · counted value pipelines.** With the counted array prerequisites
+above, a bracketed destination and seed select 32-bit lanes.
+
+```bad
+[position] = [position] |> ADD [velocity] |> MUL 2
+[out], count = [source] |> SUB bias |> XOR [keys]
+```
+
+A bracketed data name abbreviates its direct address in this form only.
+Use `[name.addr]` when a register of the same name is in scope. Use a
+distinct register name for an indirect pointer. Without an explicit count,
+all bracketed operands must be direct numeric 32-bit objects with equal
+element counts. No implicit truncation or inference from a pointer.
+An explicit count after the destination follows the counted array rules
+above, including all direct bounds, zero length and pre-access traps.
+
+Each stage takes one array or captured scalar using the same six operations
+and broadcast rules as counted arithmetic. Use bare mnemonics or `.nx32`.
+Evaluate left to right modulo 2³² for one index, then write once before
+the next index. A repeated destination input reads the old lane. Shifted
+overlap applies even to the last stage. Separate whole-array passes can
+give different results. Either spelling permits optimization only when
+the same memory dependencies, access bounds and observable effects hold.
+No particular instruction count is guaranteed.
+
+The number of distinct right-hand inputs is independent of the target
+argument register count. A mask after an explicit element count guards
+the entire expression, as in
+`[out], n, [active] = [a] |> ADD [b] |> MUL scale |> SUB bias`.
+Apply the masked array rules above to every stage. Read the mask first.
+A zero word skips the seed, every array read and the destination write.
+Any nonzero word enables the entire lane. Earlier writes can change
+later mask decisions. Include the mask in all extent checks, even when
+all words are zero. Count zero reads no mask or data lanes.
+
+**BAD-007 · natural records and indexed memory.** Declare a record before
+the data block. Put each integer field on its own line. Field names are
+unique within a type. Type and object names share a namespace.
+
+```bad
+struct Stock {
+    aisle.8
+    price.32
+    quantity.16
+}
+data {
+    sample: Stock
+    inventory: Stock[3]
+}
+MOV i, 1
+STORE.32 inventory[i].price, 42
+LOAD.32 price, inventory[1].price
+STORE.32 sample.price, price
+endprogram price
+```
+
+* Align each field to its byte width in declaration order. Round the
+  record size up to the largest field alignment. Here `Stock.align` is 4,
+  `Stock.price.offset` is 4, `Stock.quantity.offset` is 8 and `Stock.size`
+  and `Stock.stride` are 12. Objects start zeroed including padding.
+  `inventory.units` is 3, `inventory.stride` is 12 and `inventory.size` is 36.
+  An explicit object alignment raises base alignment without changing
+  stride. Use `inventory.align` for the resulting minimum alignment.
+* A typed memory location is a field on one record, an indexed element
+  of scalar storage or a field on an indexed record. Indices start at zero.
+  The selected LOAD or STORE width must match the declared field or element.
+  Numeric elements and text code units use their storage stride. The trailing
+  zero in UTF-8Z lies outside the payload index range. Use byte addressing
+  to access it. Record storage accepts no initializer or const qualifier yet.
+* Compute base plus index times stride plus field offset. Reject literal
+  indices outside the element count and writes to named constant storage.
+  A register index uses wrapping 64-bit arithmetic with no implicit check.
+  Use an unsigned comparison against `.units` before accepting external indices.
+* Explicit byte addressing also accepts `[base + index * 4 + 8]`. Base is
+  a register or an object's address. The index can be a register or a
+  nonnegative literal. The optional scale is 1, 2, 4 or 8. The optional
+  final displacement is a nonnegative literal in bytes. Check constant
+  ranges against a named object's full extent. The author remains
+  responsible for dynamic bounds and alignment. The layout here covers
+  ordinary integer storage. Foreign ABI, packed and device layouts require
+  separate contracts.
+
+* In a native script data block, `align 8 const icon = embed "assets/icon.bin"`
+  declares immutable bytes with optional alignment. The path is a JSON
+  string relative to the source directory. Use normal path components and
+  a regular file resolving beneath that directory. Absolute paths, parent
+  traversal, escaping links, files over 16 MiB and missing source roots are
+  errors. Treat the source tree as stable during compilation.
+  Each distinct path is read once per selection. No encoding, padding
+  within the object or terminator is added. Stride is one. `.bytes`,
+  `.size` and `.units` equal the file length. There is no `.scalars`.
+  The call ledger's `assets` map records source-relative paths, byte counts
+  and BLAKE3 content digests. Include those inputs in external build keys.
+* The compiler can fold a displacement or scaled index into the memory
+  instruction. This preserves the same width, effective address and
+  dynamic index obligations. The [portability ledger](../docs/architecture/bad-portability-ledger.md#addressing)
+  describes current target choices.
+
 #### Target blocks
 
 A target block selects instructions at compile time inside a label or a
-sequence `defn`. The two forms below are equivalent. Execution continues
+`defn`. A definition with only a target block selects a whole body.
+The two forms below are equivalent. Execution continues
 with the instruction following the block unless the selected code transfers
 control.
 
 ```bad
 double_value:
-    targ
-        default => add r0, r0, r0
-        aarch64 => lsl r0, r0, #1
-    end targ
+    target
+        default: add r0, r0, r0
+        aarch64: lsl r0, r0, #1
+    end target
     ret
 
 double_again:
-    targ {
+    target {
         add r0, r0, r0
-        aarch64 => lsl r0, r0, #1
+        aarch64: lsl r0, r0, #1
     }
     ret
 ```
 
-- Open with `targ` and close with `end targ`, or open with `targ {`
+- Open with `target` and close with `end target`, or open with `target {`
   and close with `}`. Each closer occupies its own line. The unbraced
   opener may include the first row header and its instructions, as in
-  `targ aarch64 => nop`. The old `site … end site` spelling is invalid.
+  `target aarch64: nop`. The old `site … end site` spelling is invalid.
   Opening and closing forms must match.
-- A row begins with `family =>` or `default =>`. Subsequent instruction
+- A row begins with `family:` or `default:`. Subsequent instruction
   lines belong to that row until the next header or the closing line.
   Leading instructions without a header form the default row.
 - Exactly one row is selected. A matching family takes precedence over

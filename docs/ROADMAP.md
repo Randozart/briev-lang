@@ -81,6 +81,107 @@ boundaries. These sites and generic list arguments check nested elements
 before lowering. The typed block remains a bridge until HIR carries that
 fact directly.
 
+**[BAD 2.0 delivery plan](plans/2026-12-30-100347-bad-v2-implementation.md) · baseline recorded.**
+BAD-000 at fa4e5d1c1 covers three CPU targets. The original park example failed on retired syntax. BAD-001 observability, [BAD-002–004 entry, registers and widths](plans/2026-12-30-124534-bad-script-register-width.md)
+and BAD-005 exception ownership are staged in SPEC §20.1. The [label guard](plans/2026-12-30-101006-bad-label-tail-guard.md)
+rejects ignored code-label suffixes. [CORE-01](plans/2026-12-30-124821-bad-scalar-reference.md)
+compares full-width results and Linux exit codes with the reference model.
+[CORE-02, first slice](plans/2026-12-30-125652-bad-linux-script.md) runs flat and paired
+integer scripts on x86-64, AArch64 and RV64. [BAD-006 and CORE-02](plans/2026-12-30-140155-bad-script-functions.md)
+add private integer definitions, default inline expansion, INLINE and explicit
+CALL to a leaf. Namespaces and exports remain open.
+[CORE-03](plans/2026-12-30-154236-bad-target-cutover.md) requires explicit target
+blocks and colon rows in strict assembly. Scalar Linux scripts accept inline
+width lists. [CORE-04, first slice](plans/2026-12-30-161531-playground-and-bad-placement.md)
+adds script entry pins, native exceptions, repinning, release and call
+preservation. [Scoped placement](plans/2026-12-30-165233-bad-placement-lifetimes.md)
+restores updated values, reuses released locations and adds R16–R25 on
+AArch64 and RV64. [CORE-04b/c](plans/2026-12-30-173859-bad-forward-joins.md)
+adds forward label edges, full-width comparisons and explicit placement
+reconciliation. [CORE-04d](plans/2026-12-30-180636-bad-script-loops.md)
+adds script loops, conditional back edges and loop header placement groups.
+[CORE-04e](plans/2026-12-30-182437-bad-scope-boundaries.md)
+adds scoped exits in entries and local pins in inline and callable helpers.
+[Private control flow](plans/2026-12-30-185253-bad-private-control.md)
+adds local labels per expansion, loops and acyclic nested machine calls.
+[Callable frames and selection](plans/2026-12-30-191554-bad-call-selection.md)
+adds spill slots in private callees and preserves reload registers across calls.
+Additional register classes remain open. Integrate the matching AssemBLOCK
+and Briev-Site revisions together.
+
+**[DATA-01 first slice](plans/2026-12-30-223129-bad-script-data.md).**
+Linux scripts now support typed static arrays, encoded text, explicit
+alignment, address properties, narrow memory access and single-transfer
+stdin and stdout calls. [upper.bad](../examples/bad/upper.bad) handles
+multiple chunks and short writes. [Structured memory](plans/2026-12-30-230610-bad-structured-memory.md)
+adds naturally aligned records, field offsets, scalar and record indexing
+and scaled byte addressing. [Embedded resources and addressing](plans/2026-12-30-232701-bad-assets-addressing.md)
+adds byte snapshots, call-ledger dependencies and native addressing forms.
+[System and hardware imports](plans/2026-12-31-001159-bad-system-hardware.md)
+add Linux process identity, scheduler yield, monotonic timestamps and an
+inline memory fence. [Cache contracts](plans/2026-12-31-071903-bad-cache-contracts.md)
+add compile-time prefetch queries, optional hints and mandatory recipes.
+[Runtime write-prefetch dispatch](plans/2026-12-31-092245-bad-runtime-prefetch.md)
+adds opt-in x86_64 PREFETCHW and RV64 Zicbop probes. [Fixed-width addition](plans/2026-12-31-095938-bad-packed-add.md)
+covers four and eight wrapping 32-bit lanes with explicit AVX2 dispatch.
+[Named vectors](plans/2026-12-31-120139-bad-vector-values.md) add LOAD,
+STORE, SUB, MUL, AND, OR and XOR with private storage.
+[Local vector allocation](plans/2026-12-31-123929-bad-vector-allocation.md)
+keeps closed packed sequences in XMM or NEON registers.
+[Selective spills](plans/2026-12-31-141502-bad-vector-spills.md) handle
+register pressure and allow independent scalar arithmetic in the sequence.
+[Fixed vector registers](plans/2026-12-31-144832-bad-vector-flow.md)
+carry values across branches and loop iterations in eligible integer bodies.
+[Packed basic blocks](plans/2026-12-31-150516-bad-vector-blocks.md)
+combine adjacent operations and spill excess names across control edges.
+[Counted arrays](plans/2026-12-31-182422-bad-vector-tails.md) lower
+six `.nx32` operations with runtime extents and scalar tails.
+[Counted reductions](plans/2026-12-31-185717-bad-vector-reductions.md)
+combine a range into a scalar with ADD, MUL, AND, OR or XOR.
+[Masked arrays](plans/2026-12-31-194328-bad-vector-masks.md)
+skip disabled data accesses for all six counted binary operations.
+[Comparison masks](plans/2026-12-31-195926-bad-vector-comparisons.md)
+support equality and signed or unsigned ordering across counted arrays.
+[Scalar thresholds](plans/2026-12-31-201855-bad-scalar-thresholds.md)
+let all ten counted comparisons share one right-hand value across lanes.
+[Arithmetic broadcasts](plans/2026-12-31-211802-bad-pipelines-and-broadcasts.md)
+extend this to all six counted binary operations, including masked forms.
+Native scalable-vector backends, hardware counters,
+cache maintenance and device-specific access remain separate work.
+
+**BAD-009 · scalar and counted value pipelines implemented.** See [§20.1](../spec/SPEC.md#201-the-bad-assembly-dialect)
+and the [implementation plan](plans/2026-12-31-211802-bad-pipelines-and-broadcasts.md).
+The [scalar implementation](plans/2026-12-31-213505-bad-scalar-pipelines.md) covers steps 1 and 2.
+
+1. Implemented. Parse `result = a |> ADD b |> MUL 8 |> XOR mask` in `.bad` only.
+   Test inline and leading-pipe forms, comments, statement boundaries,
+   invalid arity, orphan stages, widths and neighboring operator spellings.
+   Keep the core language rejection in §4.4.
+2. Implemented. Lower pure scalar stages to the same value operations used for ordinary
+   instructions. Compare explicit temporaries against pipelines for SUB
+   order, wrapping, destination reuse, pins and target selections. Report
+   stage order and width in the ledger. Fusion remains future work.
+3. [Counted pipelines](plans/2026-12-31-225412-bad-counted-pipelines.md)
+   infer equal direct 32-bit extents or accept a checked count.
+   [Longer and masked pipelines](plans/2026-12-31-231636-bad-wide-masked-pipelines.md)
+   lift the two-input restriction and guard the entire lane. Preserve
+   forward dependencies through every operand including the mask.
+   [Register reuse](plans/2026-12-31-233937-bad-pipeline-register-reuse.md)
+   keeps repeated inputs within enabled groups or lanes and preloads
+   SIMD broadcasts where space permits. Prove dependency and fault
+   equivalence before combining separate array passes.
+4. In AssemBLOCK, connect output to input for data flow and keep vertical
+   placement for instruction order. Round-trip both through source and
+   the ledger. Teach the difference with one computation written both ways.
+
+**Unqualified calls and OPT-01.** The compiler now compares a bounded set
+of whole-program lowerings per target. Explicit CALL and INLINE remain fixed.
+The [call ledger](architecture/bad-dialect.md#private-integer-functions) explains
+estimates and rejected alternatives. Next evaluate stack budgets, profile
+frequencies, encoded sizes, constant specialization and instruction cache
+costs. Keep measured data separate from estimates. Later evaluate partial
+inlining and tail calls under the same observability constraints.
+
 **[F2 import resolution](plans/2026-12-30-141637-resolver-declaration-cost.md).**
 The resolver now compares declaration dumps only for cross-origin name
 matches, borrows keys and skips reference closure for unrestricted imports.

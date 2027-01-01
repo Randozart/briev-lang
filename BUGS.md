@@ -1,3 +1,10 @@
+## 2027-01-01 — Browser parser depended on native policy registration
+
+The combined compiler failed the playground kernel build with E0433 at
+the local declaration policy check. Parser and formatter now share AST
+marker handling with native inheritance. Registry loading stays native.
+The ordinary parser still rejects requirements it cannot enforce.
+
 ## 2026-12-31 — Guarded getter proof and native dispatch linking
 
 A getter precondition could disappear when proving a forwarding body.
@@ -95,6 +102,43 @@ contexts built a second state map without the input-pin and initializer
 rules. [The checker](src/typechecker/mod.rs) now installs the same
 classification in both contexts. The [regression cases](docs/plans/2026-12-30-223030-checker-seeds.md)
 exercise legal reads and rejected writes. This is checker evidence only.
+
+## 2026-12-31 — ARM64 counted pipeline tail advanced twice during development
+
+The first lowering reused a post-indexed right-hand load and then read
+the operand again in the stage. The [five-lane example](examples/bad/vector-pipeline.bad)
+returned 26 instead of 42 under QEMU. Advance each distinct right pointer
+once after all scalar stages. The [cross-target tests](tests/bad_script_data.rs)
+also cover repeated right inputs and overlap in the last stage.
+
+## 2026-12-30 — Missing AArch64 narrow register names
+
+The [stream example](examples/bad/upper.bad) allocated R14 for a byte load.
+Its full-width name existed but the W14 template lookup failed. Supply both
+missing W14 and W15 rows. The [linked regression](tests/bad_script_data.rs)
+uses both explicitly and exercises automatic allocation on three CPUs.
+
+## 2026-12-30 — Spilled moves stored an uninitialized scratch value
+
+The shared BLD allocator folded a spilled MOV into a store using operand
+zero, the destination. That discarded literal loads and copied stale bits
+for register sources. During Linux script work, summing sixteen live values
+from 1 through 16 produced 45 on x86-64 and 66 on AArch64 and RV64.
+Only a register source in operand one can feed the direct store. Materialize
+literal sources before storing them. The [pressure regression](tests/bad_scalar_reference.rs)
+checks both paths. It also subtracts a spilled right operand while all
+locations are occupied. A single reload and a spilled destination need
+separate scratch registers for destructive x86 subtraction.
+
+## 2026-12-30 — .bad silently discarded instructions after code labels
+
+At fa4e5d1c1, `retry: mov r0, 42` emitted just the label. The same
+loss affected `x86_64: nop` on all three CPU targets. The parser accepted
+any non-directive suffix as an empty contract list and scanned ahead for
+brackets, discarding intervening text and unclosed groups. The
+[label regression](src/parser/bad.rs) requires the full tail to be consumed.
+Put instructions on the next line. Architecture rows need an explicit
+block. The [staged grammar](spec/SPEC.md) also retires bare branch tables.
 
 ## 2026-12-30 — Derived addresses lost lifetime evidence
 

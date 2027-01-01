@@ -176,6 +176,8 @@ sltu: "3"; "x86_64:[g g g/s32] cmpq $3, $2; setb %al; movzbq %al, $1"; "aarch64:
 ldb: "2"; "thumb:[g base] ldrsb $1, [$2]"; "x86_64:[g base] movsbq ($2), $1"; "aarch64:[g base] ldrsb $1.w, [$2]"; "riscv64:[g base] lb $1, 0($2)"; "roles d1,u2";
 ldub: "2"; "thumb:[g base] ldrb $1, [$2]"; "x86_64:[g base] movzbq ($2), $1"; "aarch64:[g base] ldrb $1.w, [$2]"; "riscv64:[g base] lbu $1, 0($2)"; "roles d1,u2";
 ldh: "2"; "thumb:[g base] ldrsh $1, [$2]"; "x86_64:[g base] movswq ($2), $1"; "aarch64:[g base] ldrsh $1.w, [$2]"; "riscv64:[g base] lh $1, 0($2)"; "roles d1,u2";
+lduw: "2"; "x86_64:[g base] movl ($2), $1.w32"; "aarch64:[g base] ldr $1.w, [$2]"; "riscv64:[g base] lwu $1, 0($2)"; "roles d1,u2";
+stw: "2"; "x86_64:[g base] movl $1.w32, ($2)"; "aarch64:[g base] str $1.w, [$2]"; "riscv64:[g base] sw $1, 0($2)"; "roles u1,u2";
 lduh: "2"; "thumb:[g base] ldrh $1, [$2]"; "x86_64:[g base] movzwq ($2), $1"; "aarch64:[g base] ldrh $1.w, [$2]"; "riscv64:[g base] lhu $1, 0($2)"; "roles d1,u2";
 stb: "2"; "thumb:[g/word32 base/word32] strb $1, [$2]|-"; "x86_64:[g/byte base] movb $1.w8, ($2)|movb $1, ($2)"; "aarch64:[g/int base/int] strb $1.w, [$2]|-"; "riscv64:[g/int base/int] sb $1, 0($2)|-"; "roles u1,u2";
 sth: "2"; "thumb:[g/word32 base/word32] strh $1, [$2]|-"; "x86_64:[g/half base] movw $1.w16, ($2)|movw $1, ($2)"; "aarch64:[g/int base/int] strh $1.w, [$2]|-"; "riscv64:[g/int base/int] sh $1, 0($2)|-"; "roles u1,u2";
@@ -282,3 +284,9 @@ tlbflush: "0"; "x86_64:[] movq %cr3, %rax; movq %rax, %cr3"; "aarch64:[] tlbi vm
 ljmp: "2"; "x86_64:[u16 u32] ljmp $1, $2"; "roles u1,u2 opaque";
 // fence — full memory barrier.
 fence: "0"; "x86_64:[] mfence"; "aarch64:[] dsb sy"; "riscv64:[] fence iorw, iorw"; "roles";
+
+// Cache hints. Absence of a row means the baseline lacks this recipe.
+// Scripts may omit optional hints. A strict instruction always requires it.
+prefetchl1: "1"; "x86_64:[g] prefetcht0 ($1)"; "aarch64:[g] prfm pldl1keep, [$1]"; "roles u1";
+prefetchl2: "1"; "x86_64:[g] prefetcht1 ($1)"; "aarch64:[g] prfm pldl2keep, [$1]"; "roles u1";
+prefetchwrite: "1"; "aarch64:[g] prfm pstl1keep, [$1]"; "roles u1";

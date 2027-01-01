@@ -121,6 +121,8 @@ ldub: "category memory"; "contract Load one byte at address and zero-extend it t
 
 ldh: "category memory"; "contract Load one target-order 16-bit halfword and sign-extend it to target word width."; "flags none";
 
+lduw: "category memory"; "contract Load four target-order bytes and zero-extend to 64 bits."; "flags none";
+stw: "category memory"; "contract Store the low 32 bits in target byte order at the supplied address."; "flags none";
 lduh: "category memory"; "contract Load one target-order 16-bit halfword and zero-extend it to target word width."; "flags none";
 
 stb: "category memory"; "contract Store the low byte of value at address; no bounds or alignment check."; "flags none";
@@ -210,3 +212,7 @@ tlbflush: "category system"; "contract Flush the TLB using the target sequence; 
 ljmp: "category control"; "contract x86_64-only far jump to a constant segment:offset immediate pair."; "flags none";
 
 fence: "category system"; "contract Full memory barrier using the target fence instruction."; "flags target-defined";
+
+prefetchl1: "category memory"; "contract Read locality hint for reuse near L1. No guaranteed residency or memory ordering."; "flags none";
+prefetchl2: "category memory"; "contract Read locality hint for reuse near L2. Cache level is advisory."; "flags none";
+prefetchwrite: "category memory"; "contract Hint that the addressed line will be written. No store or ownership guarantee."; "flags none";

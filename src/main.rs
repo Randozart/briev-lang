@@ -153,7 +153,7 @@ fn print_bad_usage(mut out: impl std::io::Write, name: &str) {
     );
     let _ = writeln!(
         out,
-        "  {} bad --portability [--target <triple>] [--format markdown|json]",
+        "  {} bad --portability [--calls <script.bad>] [--target <triple>] [--format markdown|json]",
         name
     );
 }
@@ -1417,49 +1417,56 @@ fn run_bad(args: &[String]) -> Result<(), String> {
     emit_asm_artifacts(asm, &cli)
 }
 
-/// `brievc bad --portability [--target <triple>] [--format markdown|json]`
-/// — print the compiler-backed `.bad` Portability Ledger. This command
-/// takes no `.bad` input file; it reads the same registries the lowerer
-/// uses and renders the strict default contract.
+/// `brievc bad --portability [--calls <script.bad>] [--target <triple>] [--format markdown|json]`
+/// Keep the static registry ledger separate from per-script decisions.
 fn run_bad_portability(args: &[String]) -> Result<(), String> {
-    let mut target: Option<String> = None;
-    let mut format = "markdown".to_string();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--portability" {
-            i += 1;
-            continue;
+    let mut target = None;
+    let mut calls = None;
+    let mut format = "markdown";
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--portability" => continue,
+            "--target" => {
+                target = Some(
+                    args.next()
+                        .ok_or("bad --portability: --target needs a triple or family")?,
+                )
+            }
+            "--format" => {
+                format = args
+                    .next()
+                    .ok_or("bad --portability: --format needs `markdown` or `json`")?
+            }
+            "--calls" => {
+                calls = Some(
+                    args.next()
+                        .ok_or("bad --portability: --calls needs a script")?,
+                )
+            }
+            _ if arg.starts_with("--target=") => target = arg.strip_prefix("--target="),
+            _ if arg.starts_with("--format=") => format = &arg[9..],
+            _ => {
+                return Err(format!(
+                    "bad --portability: unexpected argument `{arg}` - it takes no .bad input file without --calls"
+                ));
+            }
         }
-        if arg == "--target" {
-            i += 1;
-            target = Some(
-                args.get(i)
-                    .cloned()
-                    .ok_or("bad --portability: --target needs a triple or family")?,
-            );
-        } else if let Some(value) = arg.strip_prefix("--target=") {
-            target = Some(value.to_string());
-        } else if arg == "--format" {
-            i += 1;
-            format = args
-                .get(i)
-                .cloned()
-                .ok_or("bad --portability: --format needs `markdown` or `json`")?;
-        } else if let Some(value) = arg.strip_prefix("--format=") {
-            format = value.to_string();
-        } else {
-            return Err(format!(
-                "bad --portability: unexpected argument `{arg}` - it takes no .bad input file; \
-                 usage: brievc bad --portability [--target <triple>] [--format markdown|json]"
-            ));
-        }
-        i += 1;
     }
-    let ledger = briev_compiler::backend::bad::portability::PortabilityLedger::load_filtered(
-        target.as_deref(),
-    )?;
-    match format.as_str() {
+    if let Some(path) = calls {
+        let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let report = briev_compiler::backend::bad::call_selection::ledger_at(
+            &source,
+            target.unwrap_or("x86_64"),
+            format,
+            std::path::Path::new(path).parent(),
+        )?;
+        println!("{report}");
+        return Ok(());
+    }
+    let ledger =
+        briev_compiler::backend::bad::portability::PortabilityLedger::load_filtered(target)?;
+    match format {
         "markdown" | "md" => {
             print!("{}", ledger.to_markdown());
             Ok(())
