@@ -1,3 +1,11 @@
+## 2027-01-01 — Unchecked contract field occurrences
+
+Injected missing receiver types and duplicated body/contract IDs survived
+the old checks. The private scalar rewrite also missed watchdog fallback
+expressions. [Checked occurrence tests](docs/plans/2027-01-01-015904-contract-occurrences-and-cost.md) now
+exercise both failures. These are compiler invariant failures reproduced
+by corrupting checked input. No source-level miscompilation was established.
+
 ## 2027-01-01 — Missed false postcondition on guarded forwarding
 
 The unconditional-only rule below also skipped callers that proved the

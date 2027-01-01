@@ -40,6 +40,11 @@ fn verify_callable(
         return Err(format!("callable {:?} has an empty name", callable.id));
     }
     verify_unique_ids(callable, defs, nodes, items)?;
+    // 2027-01-01: proof bindings use contract NodeIds too. Share the
+    // body ID set until all expressions have construction-time uniqueness.
+    if let Some(contract) = &callable.contract {
+        verify_exprs(contract.expressions(), nodes)?;
+    }
     verify_export_metadata(callable)
 }
 

@@ -7,6 +7,14 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Checked contract occurrences and Codebender profile](plans/2027-01-01-015904-contract-occurrences-and-cost.md).**
+Scalar field proofs now check original contract occurrences against HIR
+before constant specialization. Structural checks include callable
+contract IDs. On 4cfc6e4f1 wide ownership reads occupied 59–60% of
+instrumented solve time on both roots. Roughly half the named probes
+missed. Bypass retries accounted for 18–20% of application wide time
+and 3–4% on the client.
+
 **[Guarded getters and small checks](plans/2027-01-01-010635-getter-obligations-and-small-checks.md).**
 Checked HIR now authorizes one direct getter substitution when the
 caller's field comparisons imply the getter entry. A false caller post
@@ -237,13 +245,16 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Carry checked occurrence identities through the remaining
-scalar contract rewrite. Compare against the mixed proof fixture and
-reject shadowed or changed receivers before extending beyond direct returns.
+**Verification.** Measure refusals for block and binding-pattern contracts.
+Carry lexical binding and value-version evidence through supported arms
+before admitting shadowing or mutable values. Keep the mixed report and
+corrupted HIR controls.
 
-**Compilation speed.** Reprofile the two large roots
-after sparse column integration before changing cache capacity or
-retry behavior. Keep persistent graph caching deferred.
+**Compilation speed.** Count repeated missing fields by write epoch on
+both Codebender roots. Investigate saturated bucket retries independently
+on the application. Compare exact results and memory cost against the
+reference union before changing capacity. Keep persistent graph caching
+deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

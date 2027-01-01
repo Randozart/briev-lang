@@ -10,7 +10,7 @@ use crate::domain::{ScalarModel, TypeResolver, visit_globals};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-type Values = HashMap<String, Expr>;
+pub(super) type Values = HashMap<String, Expr>;
 
 fn declaration(item: &TopLevel) -> &TopLevel {
     match item {
@@ -34,7 +34,7 @@ fn literal(expr: &Expr, model: ScalarModel) -> Option<Expr> {
     }
 }
 
-fn values(items: &[TopLevel], resolve: &TypeResolver<'_>) -> Values {
+pub(super) fn values(items: &[TopLevel], resolve: &TypeResolver<'_>) -> Values {
     let mut seen = HashSet::new();
     let mut known = Values::new();
     for item in items {
@@ -58,11 +58,7 @@ fn values(items: &[TopLevel], resolve: &TypeResolver<'_>) -> Values {
     known
 }
 
-pub(super) fn normalize<'a>(
-    items: &'a [TopLevel],
-    resolve: &TypeResolver<'_>,
-) -> Vec<Cow<'a, TopLevel>> {
-    let known = values(items, resolve);
+pub(super) fn normalize<'a>(items: &'a [TopLevel], known: &Values) -> Vec<Cow<'a, TopLevel>> {
     items
         .iter()
         .map(|item| {
@@ -75,14 +71,14 @@ pub(super) fn normalize<'a>(
                 used |= matches!(e, Expr::Identifier(n) if known.contains_key(n));
             });
             if used {
-                specialize(result.to_mut(), &known);
+                specialize(result.to_mut(), known);
             }
             result
         })
         .collect()
 }
 
-fn specialize(item: &mut TopLevel, known: &Values) {
+pub(super) fn specialize(item: &mut TopLevel, known: &Values) {
     let (params, contract, body) = match item {
         TopLevel::Export(e) => return specialize(&mut e.inner, known),
         TopLevel::SyncGroup { item, .. } => return specialize(item, known),

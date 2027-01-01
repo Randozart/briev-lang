@@ -660,6 +660,15 @@ Resolve entry occurrences separately in parameter scope before any
 body locals exist. Replay supported getter comparisons against the
 unchanged caller argument before substitution. A same-typed global
 cannot supply that evidence. Watchdogs and unresolved entries still
-block forwarding. The scalar contract rewrite still uses
-the AST. It never replaces a published signature or call summary.
+block forwarding.
+
+The structural verifier checks callable contract expression IDs in the
+same set as body IDs, including during isolated specialization checks.
+For scalar field proofs the compiler pairs the original AST and checked
+HIR by declaration origin, contract role and child edge. Each field
+requires a typed receiver bound to the parameter at that occurrence.
+Preconditions, postconditions, watchdog conditions and fallback values
+all participate. A missing witness discards the private copy. Apply
+literal specialization only after these checks. The verifier still
+consumes AST terms and never publishes a rewritten signature or summary.
 See the [admission matrix](verifier-arithmetic.md#body-proof-evidence-and-checked-projections).

@@ -427,7 +427,15 @@ insufficient evidence leaves the forwarding proof unknown. The caller
 must still establish its own postcondition from the returned field.
 
 [Compiler projections](../../src/analysis/verify_bodies/projections.rs) use
-the current checked HIR and collection storage classifier. The projected
+the current checked HIR and collection storage classifier. The compiler
+uses `verify_with_source_evidence` to check original contract occurrences
+before specializing immutable scalar globals on the private copy.
+Existing indexed and unindexed callbacks retain normalized input.
+The scalar bridge follows paired operators, calls, tuples, casts,
+conditionals and wildcard match arms. A binding pattern, block or
+unsupported expression declines the projection. A watchdog fallback
+requires the same evidence as its condition. This check grants no new
+authority to use a watched getter as a forwarding target. The projected
 signature exists for one proof only. Summary and call-contract tables retain
 the original declarations. See the [CLI controls](../../tests/verify_report.rs)
 and [mixed positive and negative fixture](../../tests/fixtures/verification_evidence.bv).

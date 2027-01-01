@@ -6,7 +6,7 @@
 //! this bridge when the verifier accepts typed HIR projection terms.
 use super::{BodyTypeModel, WordPredicate};
 use crate::analysis::coll_storage::{CollStorage, TypeShapes, coll_storage_mode};
-use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, Type, visit_mut};
+use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, Type};
 use crate::hir::{
     expr::{HirExpr, HirExprKind as E, HirLiteral},
     fact_layer::{BodyBindings, BodyTargets, CallTarget, body_bindings, body_parameter},
@@ -206,28 +206,54 @@ impl<'a> Projections<'a> {
             projected.body = vec![Statement::Term(Some(Expr::Decimal(count)))];
             return Some(TopLevel::Definition(projected));
         }
-        let (owner, field, scalar) = self.field(c)?;
+        let (owner, _, scalar) = self.field(c)?;
         let param = &c.params[0].name;
         let value = returned(c)?;
         if !self.direct_field(c, value) && !self.forwards(c, value, owner) {
             return None;
         }
         let mut projected = d.clone();
-        let mut safe = true;
         let atom = format!("projection#{param}");
-        crate::ast::visit::walk_contract(&d.contract, &mut |e| safe &= !ident(e, &atom));
-        visit_mut::walk_contract(&mut projected.contract, &mut |e| {
-            if matches!(e,Expr::Field(base,f) if ident(base,param) && f==field) {
-                *e = Expr::Identifier(atom.clone());
-            }
-        });
-        crate::ast::visit::walk_contract(&projected.contract, &mut |e| safe &= !ident(e, param));
-        if !safe {
-            return None;
-        }
+        self.rewrite_contract(c, &mut projected.contract, &atom)?;
         projected.parameters = vec![(atom.clone(), scalar.clone())];
         projected.body = vec![Statement::Term(Some(Expr::Identifier(atom)))];
         Some(TopLevel::Definition(projected))
+    }
+
+    // 2027-01-01: normalization may clone the AST and replace constants.
+    // Follow corresponding child edges, never pointer addresses or a queue
+    // of field names. Retire this bridge with AST proof terms.
+    fn rewrite_contract(
+        &self,
+        c: &HirCallable,
+        source: &mut crate::ast::Contract,
+        atom: &str,
+    ) -> Option<()> {
+        let checked = c.contract.as_ref()?;
+        let rewrite = |expr: &mut Expr, hir: &HirExpr| {
+            let bindings = self.targets.entry_bindings(c, hir);
+            ContractRead {
+                projections: self,
+                callable: c,
+                bindings: &bindings,
+                atom,
+            }
+            .rewrite(expr, hir)
+        };
+        rewrite(&mut source.pre_condition, &checked.pre)?;
+        rewrite(&mut source.post_condition, &checked.post)?;
+        match (&mut source.watchdog, &checked.watchdog) {
+            (None, None) => Some(()),
+            (Some(w), Some(h)) => {
+                rewrite(&mut w.condition, &h.condition)?;
+                match (&mut w.fallback, &h.fallback) {
+                    (None, None) => Some(()),
+                    (Some(a), Some(b)) => rewrite(a, b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn literal_count(&self, c: &HirCallable) -> Option<i64> {
@@ -296,6 +322,117 @@ fn returned(c: &HirCallable) -> Option<&HirExpr> {
     }
 }
 
+struct ContractRead<'a, 'p> {
+    projections: &'a Projections<'p>,
+    callable: &'a HirCallable,
+    bindings: &'a BodyBindings,
+    atom: &'a str,
+}
+
+impl ContractRead<'_, '_> {
+    fn rewrite(&self, source: &mut Expr, checked: &HirExpr) -> Option<()> {
+        let param = &self.callable.params[0].name;
+        match (source, &checked.kind) {
+            (slot @ Expr::Field(..), E::Field { receiver, name }) => {
+                let Expr::Field(base, field) = slot else {
+                    return None;
+                };
+                if !ident(base, param)
+                    || field != name
+                    || !matches!(&receiver.kind,E::Identifier(n) if n==param)
+                {
+                    return None;
+                }
+                self.projections
+                    .checked_field(self.callable, checked, self.bindings)
+                    .then_some(())?;
+                *slot = Expr::Identifier(self.atom.into());
+                Some(())
+            }
+            (
+                Expr::BinaryOp(op, a, b),
+                E::Binary {
+                    op: other,
+                    left,
+                    right,
+                },
+            ) if op == other => {
+                self.rewrite(a, left)?;
+                self.rewrite(b, right)
+            }
+            (Expr::UnaryOp(op, a), E::Unary { op: other, inner }) if op == other => {
+                self.rewrite(a, inner)
+            }
+            (Expr::Cast(a, ty), E::Cast { inner, to, .. }) if ty == to => self.rewrite(a, inner),
+            (
+                Expr::Call(n, args, _),
+                E::Call {
+                    callee,
+                    args: values,
+                    ..
+                },
+            ) if n == callee => self.sequence(args, values),
+            (Expr::Tuple(args), E::Tuple(values)) => self.sequence(args, values),
+            (
+                Expr::If(a, b, c),
+                E::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                },
+            ) => {
+                self.rewrite(a, condition)?;
+                self.rewrite(b, then_branch)?;
+                self.optional(c.as_deref_mut(), else_branch.as_deref())
+            }
+            (
+                Expr::Match(subject, arms),
+                E::Match {
+                    scrutinee,
+                    arms: branches,
+                },
+            ) if arms.len() == branches.len() => {
+                self.rewrite(subject, scrutinee)?;
+                arms.iter_mut().zip(branches).try_for_each(|(a, b)| {
+                    if !matches!(a.pattern, crate::ast::Pattern::Wildcard)
+                        || !matches!(
+                            b.pattern.kind,
+                            crate::hir::pattern::HirPatternKind::Wildcard
+                        )
+                    {
+                        return None;
+                    }
+                    self.optional(a.guard.as_mut(), b.guard.as_ref())?;
+                    self.rewrite(&mut a.body, &b.body)
+                })
+            }
+            (Expr::Identifier(n), E::Identifier(other))
+                if n == other && n != param && n != self.atom =>
+            {
+                Some(())
+            }
+            (Expr::Decimal(n), E::Literal(HirLiteral::Int(m))) if n == m => Some(()),
+            (Expr::Bool(n), E::Literal(HirLiteral::Bool(m))) if n == m => Some(()),
+            _ => None,
+        }
+    }
+
+    fn sequence(&self, args: &mut [Expr], values: &[HirExpr]) -> Option<()> {
+        (args.len() == values.len()).then_some(())?;
+        args.iter_mut()
+            .zip(values)
+            .try_for_each(|(a, b)| self.rewrite(a, b))
+    }
+
+    fn optional(&self, a: Option<&mut Expr>, b: Option<&HirExpr>) -> Option<()> {
+        match (a, b) {
+            (None, None) => Some(()),
+            (Some(a), Some(b)) => self.rewrite(a, b),
+            _ => None,
+        }
+    }
+}
+
 fn ident(e: &Expr, name: &str) -> bool {
     matches!(e,Expr::Identifier(n) if n==name)
 }
@@ -342,3 +479,6 @@ fn scalar_field<'a>(
         && model.resolve(&field.ty) == (ScalarModel::SignedWord { bits: 64 }))
     .then_some((checked.name.as_str(), &checked.ty))
 }
+
+#[cfg(test)]
+mod tests;

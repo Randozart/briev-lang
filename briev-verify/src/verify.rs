@@ -674,21 +674,51 @@ pub fn verify_with_indexed_evidence(
     items: &[TopLevel],
     resolve: &crate::domain::TypeResolver<'_>,
     checked: &dyn Fn(usize) -> (bool, Option<crate::domain::ScalarModel>),
-    mut evidence: Option<&mut evidence::Evidence>,
+    evidence: Option<&mut evidence::Evidence>,
     project: &dyn Fn(usize, &TopLevel) -> Option<TopLevel>,
+) -> BodyReport {
+    verify_projected(items, resolve, checked, evidence, &|index, item, _| {
+        project(index, item)
+    })
+}
+
+/// 2027-01-01: pair the original contract with checked HIR before any
+/// constant substitution. Only specialize the private projection afterward.
+/// Summaries and modular contracts still see the ordinary declarations.
+pub fn verify_with_source_evidence(
+    items: &[TopLevel],
+    resolve: &crate::domain::TypeResolver<'_>,
+    checked: &dyn Fn(usize) -> (bool, Option<crate::domain::ScalarModel>),
+    evidence: Option<&mut evidence::Evidence>,
+    project: &dyn Fn(usize, &TopLevel) -> Option<TopLevel>,
+) -> BodyReport {
+    verify_projected(items, resolve, checked, evidence, &|index, _, known| {
+        let mut projected = project(index, &items[index])?;
+        literals::specialize(&mut projected, known);
+        Some(projected)
+    })
+}
+
+fn verify_projected(
+    items: &[TopLevel],
+    resolve: &crate::domain::TypeResolver<'_>,
+    checked: &dyn Fn(usize) -> (bool, Option<crate::domain::ScalarModel>),
+    mut evidence: Option<&mut evidence::Evidence>,
+    project: &dyn Fn(usize, &TopLevel, &literals::Values) -> Option<TopLevel>,
 ) -> BodyReport {
     let mut report = BodyReport::default();
     let globals = crate::domain::global_names(items);
     // C3: value summaries let a body be proved through the helpers it calls.
     // Computed once, up front, so the result never depends on item order.
-    let normalized = literals::normalize(items, resolve);
+    let known = literals::values(items, resolve);
+    let normalized = literals::normalize(items, &known);
     let items = || normalized.iter().map(|item| item.as_ref());
     let sums = build_summaries(items(), resolve, &globals);
     // Declared postconditions, usable as facts about a call term. Computed once so
     // a verdict never depends on item order.
     let contracts = build_call_contracts(items());
     for (item_index, item) in items().enumerate() {
-        let projected = project(item_index, item);
+        let projected = project(item_index, item, &known);
         let item = projected.as_ref().unwrap_or(item);
         let Some((name, contract, body)) = proof_target(item) else {
             continue;

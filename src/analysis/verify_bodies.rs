@@ -198,7 +198,7 @@ pub fn verify_checked_with_evidence(
     verify_checked_parameters(items, &program, &origins)?;
     let model = BodyTypeModel::new(items, universe, int_bits);
     let projections = projections::Projections::new(items, &program, &origins, &model);
-    Ok(verify_with_indexed_evidence(
+    Ok(verify_with_source_evidence(
         items,
         &|ty| model.resolve(ty),
         &|index| {
