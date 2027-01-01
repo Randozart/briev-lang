@@ -278,6 +278,38 @@ mod interval;
 mod literals;
 use interval::{Interval as Bound, Relation};
 
+/// A comparison on one signed 64-bit input. The consumer must establish
+/// that all predicates refer to the same unchanged value and word model.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WordPredicate(Relation, i64);
+
+impl WordPredicate {
+    pub fn comparison(op: BinaryOpKind, literal: i64, literal_first: bool) -> Option<Self> {
+        let relation = Relation::from_ast(op)?;
+        Some(Self(
+            if literal_first {
+                relation.mirror()
+            } else {
+                relation
+            },
+            literal,
+        ))
+    }
+
+    /// 2027-01-01: replay a call entry before erasing a projection.
+    /// A disequality can leave an interior hole in an interval. Preserve
+    /// exact premises too, but never infer a hole from the hull alone.
+    pub fn entails(premises: &[Self], required: &[Self]) -> bool {
+        let range = premises
+            .iter()
+            .fold(Bound::FULL, |range, p| range.restrict(p.0, p.1));
+        !range.is_empty()
+            && required
+                .iter()
+                .all(|p| premises.contains(p) || range.classify(p.0, p.1) == Some(true))
+    }
+}
+
 /// Tri-state outcome of evaluating a postcondition on one symbolic path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProofVerdict {

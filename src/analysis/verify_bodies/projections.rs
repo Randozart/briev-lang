@@ -4,12 +4,12 @@
 //! 2026-12-31 (#346) Project one immutable read into an independent scalar
 //! proof. Never publish a scalarized signature to ordinary callers. Retire
 //! this bridge when the verifier accepts typed HIR projection terms.
-use super::BodyTypeModel;
+use super::{BodyTypeModel, WordPredicate};
 use crate::analysis::coll_storage::{CollStorage, TypeShapes, coll_storage_mode};
-use crate::ast::{Expr, Statement, TopLevel, Type, visit_mut};
+use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, Type, visit_mut};
 use crate::hir::{
     expr::{HirExpr, HirExprKind as E, HirLiteral},
-    fact_layer::{BodyTargets, CallTarget, body_bindings, body_parameter},
+    fact_layer::{BodyBindings, BodyTargets, CallTarget, body_bindings, body_parameter},
     ids::{DefId, ItemId},
     ownership::HirValueKey,
     program::{HirCallable, HirOutput, HirProgram, HirTypeDefKind},
@@ -24,7 +24,7 @@ pub(super) struct Projections<'a> {
     targets: BodyTargets,
     fields: HashMap<&'a str, (ItemId, &'a str, &'a Type)>,
     collections: HashSet<&'a str>,
-    getters: HashMap<DefId, ItemId>,
+    getters: HashMap<DefId, (ItemId, Vec<WordPredicate>)>,
 }
 
 impl<'a> Projections<'a> {
@@ -95,17 +95,17 @@ impl<'a> Projections<'a> {
             };
             let Some(value) = returned(c) else { continue };
             // 2026-12-31: replacing a call with its value erases the call
-            // obligation. Only inline a getter whose entry is unconditional
-            // until the proof engine can replay the precondition separately.
+            // obligation. Retain the checked entry for replay at the call.
+            // A watchdog can change the result even with a proven entry.
             let Some(contract) = &c.contract else {
                 continue;
             };
-            if matches!(contract.pre.kind, E::Literal(HirLiteral::Bool(true)))
-                && contract.watchdog.is_none()
+            if contract.watchdog.is_none()
                 && matches!(&c.outputs,Some(HirOutput::Single(ty)) if ty==scalar)
                 && self.direct_field(c, value)
+                && let Some(entry) = self.entry(c)
             {
-                self.getters.insert(c.id, owner);
+                self.getters.insert(c.id, (owner, entry));
             }
         }
     }
@@ -124,6 +124,10 @@ impl<'a> Projections<'a> {
     }
 
     fn direct_field(&self, c: &HirCallable, value: &HirExpr) -> bool {
+        matches!(value.kind, E::Field { .. }) && self.checked_field(c, value, &body_bindings(c))
+    }
+
+    fn checked_field(&self, c: &HirCallable, value: &HirExpr, bindings: &BodyBindings) -> bool {
         let Some((_, field, ty)) = self.field(c) else {
             return false;
         };
@@ -133,7 +137,39 @@ impl<'a> Projections<'a> {
         name == field
             && value.ty.as_ref() == Some(ty)
             && receiver.ty.as_ref() == Some(&c.params[0].ty)
-            && body_bindings(c).uses.get(&receiver.id) == Some(&body_parameter(c, 0))
+            && bindings.uses.get(&receiver.id) == Some(&body_parameter(c, 0))
+    }
+
+    // A one-statement forwarding body has exactly its entry facts at
+    // the call. Do not lift conditions out of disjunctions or expressions
+    // that could change the value before the call.
+    fn entry(&self, c: &HirCallable) -> Option<Vec<WordPredicate>> {
+        let pre = &c.contract.as_ref()?.pre;
+        let mut facts = Vec::new();
+        if matches!(pre.kind, E::Literal(HirLiteral::Bool(true))) {
+            return Some(facts);
+        }
+        let bindings = self.targets.entry_bindings(c, pre);
+        let mut pending = vec![pre];
+        while let Some(expr) = pending.pop() {
+            let E::Binary { op, left, right } = &expr.kind else {
+                return None;
+            };
+            if *op == BinaryOpKind::And {
+                pending.extend([right.as_ref(), left.as_ref()]);
+                continue;
+            }
+            let (field, literal, flipped) = match (&left.kind, &right.kind) {
+                (_, E::Literal(HirLiteral::Int(n))) => (left, *n, false),
+                (E::Literal(HirLiteral::Int(n)), _) => (right, *n, true),
+                _ => return None,
+            };
+            if !self.checked_field(c, field, &bindings) {
+                return None;
+            }
+            facts.push(WordPredicate::comparison(*op, literal, flipped)?);
+        }
+        Some(facts)
     }
 
     fn forwards(&self, c: &HirCallable, value: &HirExpr, owner: ItemId) -> bool {
@@ -145,9 +181,16 @@ impl<'a> Projections<'a> {
         let Some(CallTarget::Callable(id)) = calls.get(&value.id) else {
             return false;
         };
-        self.getters.get(id) == Some(&owner)
+        let Some((target, required)) = self.getters.get(id) else {
+            return false;
+        };
+        *target == owner
             && arg.ty.as_ref() == Some(&c.params[0].ty)
             && bindings.uses.get(&arg.id) == Some(&body_parameter(c, 0))
+            && (required.is_empty()
+                || self
+                    .entry(c)
+                    .is_some_and(|facts| WordPredicate::entails(&facts, required)))
     }
 
     pub(super) fn project(&self, index: usize, item: &TopLevel) -> Option<TopLevel> {

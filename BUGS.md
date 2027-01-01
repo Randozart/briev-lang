@@ -1,3 +1,10 @@
+## 2027-01-01 — Missed false postcondition on guarded forwarding
+
+The unconditional-only rule below also skipped callers that proved the
+getter entry. A caller promising zero while forwarding a field above five
+escaped rejection. The verifier now [replays the entry](docs/plans/2027-01-01-010635-getter-obligations-and-small-checks.md)
+before substituting the returned field. Insufficient evidence stays unknown.
+
 ## 2026-12-31 — Guarded getter proof and native dispatch linking
 
 A getter precondition could disappear when proving a forwarding body.

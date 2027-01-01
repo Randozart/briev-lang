@@ -3397,7 +3397,20 @@ impl BodyTargets {
         &self,
         callable: &HirCallable,
     ) -> (BodyBindings, BTreeMap<NodeId, CallTarget>) {
-        project_bindings(callable, &self.globals, &self.names, &self.opaque)
+        project_bindings(callable, &self.globals, &self.names, &self.opaque, None)
+    }
+
+    /// Resolve entry occurrences in their own parameter scope. Body
+    /// writes and local shadowing cannot authorize an entry predicate.
+    pub(crate) fn entry_bindings(&self, callable: &HirCallable, pre: &HirExpr) -> BodyBindings {
+        project_bindings(
+            callable,
+            &self.globals,
+            &self.names,
+            &self.opaque,
+            Some(pre),
+        )
+        .0
     }
 }
 
@@ -3411,6 +3424,7 @@ pub(crate) fn body_bindings(callable: &HirCallable) -> BodyBindings {
         &BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        None,
     )
     .0
 }
@@ -3420,6 +3434,7 @@ fn project_bindings(
     globals: &BTreeMap<String, NodeId>,
     callables_by_name: &BTreeMap<String, Vec<DefId>>,
     opaque_call_names: &BTreeSet<String>,
+    entry: Option<&HirExpr>,
 ) -> (BodyBindings, BTreeMap<NodeId, CallTarget>) {
     let semantics = EffectSemantics {
         globals,
@@ -3434,12 +3449,16 @@ fn project_bindings(
     analyzer.body_projection = Some(BodyBindings::default());
     analyzer.state.push_scope();
     analyzer.bind_params(callable);
-    analyzer.visit_stmts(&callable.body.statements);
+    if let Some(pre) = entry {
+        analyzer.visit_expr(pre);
+    } else {
+        analyzer.visit_stmts(&callable.body.statements);
+    }
     let mut bindings = analyzer
         .body_projection
         .take()
         .expect("pre-guard binding projection");
-    super::walk::walk_body(&callable.body.statements, &mut |expr| {
+    let mut inspect = |expr: &HirExpr| {
         bindings.opaque |= matches!(
             expr.kind,
             HirExprKind::Lambda { .. }
@@ -3447,7 +3466,12 @@ fn project_bindings(
                 | HirExprKind::PluginIntercept { .. }
                 | HirExprKind::Exists(_)
         );
-    });
+    };
+    if let Some(pre) = entry {
+        super::walk::walk_expr(pre, &mut inspect);
+    } else {
+        super::walk::walk_body(&callable.body.statements, &mut inspect);
+    }
     bindings.uses = scratch
         .value_versions
         .expression_uses

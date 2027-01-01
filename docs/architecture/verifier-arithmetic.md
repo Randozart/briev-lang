@@ -412,8 +412,19 @@ to change verification outcomes.
 |---|---|---|
 | Boolean helper | Parameter-only summary retaining literals, comparisons, negation, conjunction and disjunction in snapshots. Arguments are substituted before path checking. | Unresolved helpers, unsupported operands even on lazy paths, unmodelled effects and recursion do not supply summaries. |
 | Range endpoint | Direct stored length of a unique opaque handle parameter in the checked signature. The existing range machinery freezes bounds for entry, iteration, exit and early returns. | Rebinding, shadowing, possible alias writes, methods, calls and complex bases veto the new proof. Compound bounds retain wrapping arithmetic. |
-| Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter with literal true entry and no watchdog. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
+| Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter with a discharged entry and no watchdog. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
 | Collection count | An unmodified local growable compiler-managed collection initialized from an empty or decimal literal list, immediately returned through `Count#()`. | Fixed storage, user operators, intervening statements, rebinding, escaping references and mutations invalidate this model. No persistent count cache. |
+
+For a single direct return, the unchanged argument carries the caller's
+entry facts to the call. A literal true getter entry needs no facts.
+Otherwise both entries must consist of signed comparisons of that same
+parameter field with integer literals, optionally joined with `&&`. Mirror
+literal-first comparisons. Intersect the caller bounds and require each
+getter predicate to be an exact premise or true throughout the resulting
+nonempty interval. An interior `!=` excludes a point that an interval
+cannot encode, so retain the original predicate too. Unsupported or
+insufficient evidence leaves the forwarding proof unknown. The caller
+must still establish its own postcondition from the returned field.
 
 [Compiler projections](../../src/analysis/verify_bodies/projections.rs) use
 the current checked HIR and collection storage classifier. The projected
