@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Guarded getters and small checks](plans/2027-01-01-010635-getter-obligations-and-small-checks.md).**
+Checked HIR now authorizes one direct getter substitution when the
+caller's field comparisons imply the getter entry. A false caller post
+is rejected. The one-node check executed no ownership reads on the
+measured thread in 736 checks. The earlier wall-time difference remains
+unexplained.
+
 **[Sparse ownership field lookups](plans/2026-12-31-233751-wide-ownership-attribution.md).**
 Both solvers now resolve a field name once per wide cache lookup.
 Median Codebender check time fell 27% for the client and 24% for the
@@ -331,12 +338,11 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Carry checked identities through contract expressions
-and replay getter preconditions on the actual caller path. Require a
-positive guarded case and an unproved caller before extending admission.
+**Verification.** Carry checked occurrence identities through the remaining
+scalar contract rewrite. Compare against the mixed proof fixture and
+reject shadowed or changed receivers before extending beyond direct returns.
 
-**Compilation speed.** Separate startup from narrow ownership reads on
-small inputs using in-process checks. Reprofile the two large roots
+**Compilation speed.** Reprofile the two large roots
 after sparse column integration before changing cache capacity or
 retry behavior. Keep persistent graph caching deferred.
 

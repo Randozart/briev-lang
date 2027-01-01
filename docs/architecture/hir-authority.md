@@ -656,7 +656,10 @@ callable range. A parameter or local read must resolve to the declaration
 at that occurrence. The field type and owner must agree with the source
 slot. A forwarded read needs a unique direct DefId for the same owner
 within this program. Scratch call and binding maps expire with the body.
-A nontrivial getter precondition or watchdog blocks substitution until
-its obligation can be replayed. The scalar contract rewrite still uses
+Resolve entry occurrences separately in parameter scope before any
+body locals exist. Replay supported getter comparisons against the
+unchanged caller argument before substitution. A same-typed global
+cannot supply that evidence. Watchdogs and unresolved entries still
+block forwarding. The scalar contract rewrite still uses
 the AST. It never replaces a published signature or call summary.
 See the [admission matrix](verifier-arithmetic.md#body-proof-evidence-and-checked-projections).

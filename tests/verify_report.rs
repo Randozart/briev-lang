@@ -463,3 +463,63 @@ fn forwarding_cannot_erase_a_getter_precondition() {
     assert_eq!(caller["proof"], "unknown");
     assert_eq!(caller["obligations"][0]["verdict"], "skipped");
 }
+
+#[test]
+fn guarded_getter_replays_entry_before_checking_the_callers_post() {
+    let (code, json) = run("obj Sample { value: Int; };
+         defn get(a: Sample) [a.value > 0][term == a.value] -> Int { term a.value; };
+         defn strong(b: Sample) [b.value > 5][term == b.value] -> Int { term get(b); };
+         defn weak(b: Sample) [b.value >= 0][term == b.value] -> Int { term get(b); };
+         defn bad_post(b: Sample) [b.value > 5][term == 0] -> Int { term get(b); };");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(declaration(&report, "strong")["proof"], "independent");
+    assert_eq!(declaration(&report, "weak")["proof"], "unknown");
+    assert_eq!(
+        declaration(&report, "bad_post")["obligations"][0]["verdict"],
+        "violated"
+    );
+    assert_ne!(code, 0);
+}
+
+#[test]
+fn getter_entry_uses_only_checked_conjunctive_field_facts() {
+    let (code, json) = run(
+        "obj Sample { value: Int; };
+         let other: Sample = Sample(6);
+         defn bounded(a: Sample) [0 < a.value && a.value <= 8][term == a.value] -> Int { term a.value; };
+         defn ok(b: Sample) [b.value >= 1 && 9 > b.value][term == b.value] -> Int { term bounded(b); };
+         defn unrelated(b: Sample) [other.value == 6][term == b.value] -> Int { term bounded(b); };
+         defn upper(b: Sample) [b.value > 0][term == b.value] -> Int { term bounded(b); };
+         defn either(b: Sample) [b.value == 1 || b.value == 20][term == b.value] -> Int { term bounded(b); };
+         defn hole(a: Sample) [a.value != 4][term == a.value] -> Int { term a.value; };
+         defn same(b: Sample) [b.value != 4][term == b.value] -> Int { term hole(b); };
+         defn includes(b: Sample) [b.value >= 1 && b.value <= 8][term == b.value] -> Int { term hole(b); };
+         defn arithmetic(a: Sample) [a.value + 1 > 0][term == a.value] -> Int { term a.value; };
+         defn unsupported(b: Sample) [b.value == 1][term == b.value] -> Int { term arithmetic(b); };
+         defn reversed(a: Sample) [0 <= a.value][term == a.value] -> Int { term a.value; };
+         defn opposite(b: Sample) [b.value <= 0][term == b.value] -> Int { term reversed(b); };
+         defn watched(a: Sample) -> Int [a.value > 0][term == a.value] ?[a.value > 4] { term a.value; };
+         defn guarded(b: Sample) [b.value > 5][term == b.value] -> Int { term watched(b); };
+         defn ceiling(a: Sample) [a.value > 9223372036854775807][term == a.value] -> Int { term a.value; };
+         defn maximum(b: Sample) [b.value == 9223372036854775807][term == b.value] -> Int { term ceiling(b); };"
+    );
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(code, 0);
+    for name in ["ok", "same"] {
+        assert_eq!(declaration(&report, name)["proof"], "independent", "{name}");
+    }
+    for name in [
+        "unrelated",
+        "upper",
+        "either",
+        "includes",
+        "unsupported",
+        "opposite",
+        "guarded",
+        "maximum",
+    ] {
+        let caller = declaration(&report, name);
+        assert_eq!(caller["proof"], "unknown", "{name}");
+        assert_eq!(caller["obligations"][0]["verdict"], "skipped", "{name}");
+    }
+}
