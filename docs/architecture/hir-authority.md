@@ -675,8 +675,11 @@ consumes AST terms and never publishes a rewritten signature or summary.
 For a scoped read the projection tracks active aliases by name and
 checks the HIR key of every use against its let statement or pattern ID.
 A new alias enters scope only after its initializer resolves to the same
-field. Remove it when leaving the block or arm. No assignment or
-refutable pattern can participate. This limited proof does not authorize
+field. Remove it when leaving the block or arm. Assignments and refutable bindings
+cannot establish aliases. [Integer patterns](../plans/2027-01-01-110305-literal-patterns-and-page-cursors.md)
+establish equality only on the matching arm. The compiler checks
+the pattern literal's HIR type and value separately from the receiver
+witness on the scrutinee. This limited proof does not authorize
 substitution across mutable generations. See [scope evidence](../plans/2027-01-01-031534-field-misses-retries-contract-scopes.md).
 For [ordered guarded reads](../plans/2027-01-01-090616-guarded-arms-and-presence.md)
 the guard and result share one checked pattern identity. A sibling can

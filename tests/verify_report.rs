@@ -613,3 +613,44 @@ fn compound_guards_preserve_order_and_predicate_structure() {
         }
     }
 }
+
+#[test]
+fn literal_field_patterns_require_both_equality_and_guard() {
+    let (code, json) = run("obj Sample { value: Int; };
+         defn zero(a: Sample) [true][match a.value {
+             0 => term == 0, _ => term != 0
+         }] -> Int { term a.value; };
+         defn retry(a: Sample) [true][match a.value {
+             1 when a.value > 2 => false, 1 => term == 1, _ => term != 1
+         }] -> Int { term a.value; };
+         defn overlap(a: Sample) [true][match a.value {
+             1 when true => term == 1, 1 => false, _ => term != 1
+         }] -> Int { term a.value; };
+         defn missed(a: Sample) [true][match a.value {
+             1 when true => true, _ => false
+         }] -> Int { term a.value; };
+         defn bad_guard(a: Sample) [true][match a.value {
+             1 when false => true, 1 => false, _ => true
+         }] -> Int { term a.value; };
+         defn unsupported(a: Sample) [true][match a.value {
+             1..3 => term > 0, _ => true
+         }] -> Int { term a.value; };");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(code, 0);
+    for name in ["missed", "bad_guard"] {
+        assert_eq!(
+            declaration(&report, name)["obligations"][0]["verdict"],
+            "unproven",
+            "{name}"
+        );
+    }
+    assert_eq!(
+        declaration(&report, "unsupported")["obligations"][0]["verdict"],
+        "skipped"
+    );
+    if briev_verify::smt::is_z3_available() {
+        for name in ["zero", "retry", "overlap"] {
+            assert_eq!(declaration(&report, name)["proof"], "independent", "{name}");
+        }
+    }
+}

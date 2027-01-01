@@ -1303,7 +1303,9 @@ why the number of populated pairs alone cannot predict cost. With
 4,096 pairs, the same index used 16 pages for one shared name and
 4,096 for distinct names. A membership test buys nothing when every
 selected root contributes. Measure the distribution before changing
-representation.
+representation. The [ordered page trial](../plans/2027-01-01-110305-literal-patterns-and-page-cursors.md)
+matched all reference unions. Balanced repeats improved one application
+root but slowed the other. Keep exact binary search for membership.
 
 Raw and aggregate identities stay directly indexed by root. A cached identity can skip loading the
 source value only if its exact representative already contributed during

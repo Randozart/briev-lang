@@ -7,6 +7,11 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Integer patterns and ordered page experiment](plans/2027-01-01-110305-literal-patterns-and-page-cursors.md).**
+The private scalar verifier checks literal equality and optional guards
+in source order. The ownership cursor preserved reference answers but
+the client failed to repeat the application gain. Keep binary search.
+
 **[Compound guards and sparse fields](plans/2027-01-01-101534-compound-guards-and-sparse-fields.md).**
 Checked scalar field matches admit bounded combinations of `!`, `&&`
 and `||`. The two Codebender profiles matched all 16,149 reference
@@ -367,15 +372,14 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Investigate checked literal patterns over scalar
-fields. Require evidence for equality, order, overlap and fallback
-before extending the private projection. Keep writes and shadowing
-conservative.
+**Verification.** Probe checked integer ranges, including endpoint
+semantics and empty intervals. Keep ranges outside scalar projection
+until interpreter and backend behavior agree.
 
-**Compilation speed.** Compare an ordered page cursor with binary
-search for wide ownership reads on mixed, dense and sparse graphs.
-Check every union against the reference and measure both application
-roots. Keep persistent graph caching deferred.
+**Compilation speed.** Measure how much time wide reads spend on raw
+slot selection, positive identity probes and union accumulation. The
+ordered cursor alone failed the two-root criterion. Keep persistent graph
+caching deferred.
 
 **Policy delivery alongside the HIR work.** Extend T11 and T12 beyond the contract gate. Agree on the source policy value and constructor API against
 §18.1 before implementing T13. T14 can test import graphs against

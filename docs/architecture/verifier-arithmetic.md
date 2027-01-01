@@ -438,11 +438,18 @@ A block can reduce to its final expression after zero or more plain
 single-name aliases of that field. Explicit alias types must match
 the field. Each use needs its checked declaration identity. Writes,
 shadowing, modified declarations, control transfers and refutable
-patterns decline this reduction.
+patterns decline this single-arm reduction.
 
 For an ordered match with at most 64 arms, each non-final arm must be
-a guarded wildcard or plain binding. The last must be an unguarded
-wildcard. Each projected guard and arm result can combine Boolean literals and
+a guarded wildcard, guarded plain binding or integer literal with an
+optional guard. The last must be an unguarded wildcard. An integer
+pattern requires the same decimal value in source and HIR and the
+literal must have the field's checked type. The effective condition
+is equality with that field, conjoined with the guard when present.
+A failed guard leaves later occurrences of the same literal eligible.
+Ranges and alternatives remain unsupported.
+
+Each projected guard and arm result can combine Boolean literals and
 scalar comparisons with `!`, `&&` and `||`. Comparisons take the checked
 field, integer literals or the return value as operands. Inspect both
 sides even when one side determines the answer. Arithmetic, calls and

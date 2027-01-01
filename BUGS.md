@@ -1,3 +1,11 @@
+## 2027-01-01 — Literal field matches skipped verification
+
+A getter returning its field skipped the claim
+`match a.value { 1 when true => true, _ => false }`.
+The [literal controls](docs/plans/2027-01-01-110305-literal-patterns-and-page-cursors.md)
+now report this input-dependent failure as unproven. A true guard
+cannot substitute for equality with the literal.
+
 ## 2027-01-01 — Compound guards hid contradictory field contracts
 
 A getter returning its field skipped the obligation when

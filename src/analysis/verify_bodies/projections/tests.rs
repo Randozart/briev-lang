@@ -314,3 +314,38 @@ fn erased_alias_requires_an_occurrence_witness() {
         assert!(rewrite(&bindings).is_none());
     }
 }
+
+#[test]
+fn literal_equality_requires_checked_value_type_and_guard() {
+    let items = parse_raw_items(
+        "obj Sample { value: Int; };
+         defn get(a: Sample) [true][match a.value { 7 when a.value > 0 => term == 7, _ => term != 7 }] -> Int { term a.value; };",
+    );
+    let universe = TypeUniverse::new();
+    let model = BodyTypeModel::new(&items, &universe, 64);
+    let (program, origins) =
+        crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
+    let project =
+        |p: &HirProgram| Projections::new(&items, p, &origins, &model).project(1, &items[1]);
+    assert!(project(&program).is_some());
+    for change in 0..4 {
+        let mut changed = program.clone();
+        let contract = changed.callables[origins[1].start]
+            .contract
+            .as_mut()
+            .unwrap();
+        let E::Match { arms, .. } = &mut contract.post.kind else {
+            panic!()
+        };
+        let crate::hir::pattern::HirPatternKind::Literal(expr) = &mut arms[0].pattern.kind else {
+            panic!()
+        };
+        match change {
+            0 => expr.kind = E::Literal(HirLiteral::Int(8)),
+            1 => expr.ty = None,
+            2 => expr.ty = Some(Type::bool_()),
+            _ => arms[0].guard = None,
+        }
+        assert!(project(&changed).is_none(), "change {change}");
+    }
+}

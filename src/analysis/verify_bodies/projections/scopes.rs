@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 //! 2027-01-01: erase lexical wrappers only when all discarded evaluations
-//! read the same immutable field. Keep writes, conversions and refutable
-//! patterns out until the prover models their effects and control flow.
+//! read the same immutable field. Model integer patterns by equality.
+//! Keep writes, conversions and other refutable patterns out until the
+//! prover models their effects and control flow.
 use super::{ContractRead, E, Expr, HirExpr, HirStmt, HirValueKey, S, Statement, ident};
 use crate::ast::{BinaryOpKind as Op, MatchArm, Pattern, UnaryOpKind};
 use crate::hir::expr::HirMatchArm;
@@ -137,14 +138,42 @@ impl ContractRead<'_, '_> {
             return None;
         }
         for (mut arm, branch) in arms.drain(..).zip(guarded).rev() {
-            self.arm(&mut arm, branch)?;
-            let guard = arm.guard?;
+            let guard = self.condition(&mut arm, branch)?;
             if !self.predicate(&guard) || !self.predicate(&arm.body) {
                 return None;
             }
             result = select(guard, arm.body, result);
         }
         Some(result)
+    }
+
+    // 2027-01-01: an optional guard narrows a literal pattern. Only
+    // ordered arms can introduce equality, never the total fallback.
+    // Retire this translation when the verifier consumes HIR matches.
+    fn condition(&mut self, arm: &mut MatchArm, branch: &HirMatchArm) -> Option<Expr> {
+        let Pattern::Literal(Expr::Decimal(value)) = &arm.pattern else {
+            self.arm(arm, branch)?;
+            return arm.guard.take();
+        };
+        let HirPatternKind::Literal(literal) = &branch.pattern.kind else {
+            return None;
+        };
+        let (_, _, scalar) = self.projections.field(self.callable)?;
+        if literal.ty.as_ref() != Some(scalar)
+            || !matches!(&literal.kind, E::Literal(super::HirLiteral::Int(n)) if n == value)
+        {
+            return None;
+        }
+        let equal = Expr::BinaryOp(
+            Op::Eq,
+            Box::new(Expr::Identifier(self.atom.into())),
+            Box::new(Expr::Decimal(*value)),
+        );
+        self.rewrite_arm(arm, branch)?;
+        Some(match arm.guard.take() {
+            Some(guard) => Expr::BinaryOp(Op::And, Box::new(equal), Box::new(guard)),
+            None => equal,
+        })
     }
 
     fn arm(&mut self, arm: &mut MatchArm, branch: &HirMatchArm) -> Option<()> {
@@ -162,10 +191,14 @@ impl ContractRead<'_, '_> {
             }
             _ => return None,
         }
-        self.optional(arm.guard.as_mut(), branch.guard.as_ref())?;
-        self.rewrite(&mut arm.body, &branch.body)?;
+        let result = self.rewrite_arm(arm, branch);
         self.aliases.truncate(depth);
-        Some(())
+        result
+    }
+
+    fn rewrite_arm(&mut self, arm: &mut MatchArm, branch: &HirMatchArm) -> Option<()> {
+        self.optional(arm.guard.as_mut(), branch.guard.as_ref())?;
+        self.rewrite(&mut arm.body, &branch.body)
     }
 
     fn predicate(&self, expr: &Expr) -> bool {
