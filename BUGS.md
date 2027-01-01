@@ -13,6 +13,15 @@ term != x, _ => true }`. [Ordered projection](docs/plans/2027-01-01-090616-guard
 now rejects this contradiction. A counterexample at just one input
 remains advisory under the existing verifier policy.
 
+## 2027-01-01 — WebAssembly exhausted its stack in nested loops
+
+Mutable loop locals and nested counters repeatedly allocated stack space
+until the transaction returned. Both emission paths trapped on a small
+[reactive program](tests/fixtures/loop_storage.rbv). The
+[storage fix](docs/plans/2027-01-01-101314-wasm-loop-locals.md) keeps
+private scalar storage in the entry block and resets the value on each
+iteration.
+
 ## 2027-01-01 — False field postcondition hidden by a lexical scope
 
 A getter returning `a.value` passed verification with a skipped

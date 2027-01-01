@@ -1,0 +1,20 @@
+let total: Int = 0;
+txn calculate [true][total >= 0] {
+    let delta = 7;
+    foreach pass in 0..8 {
+        foreach i in 0..4096 {
+            let delta = 0;
+            when i%2 == 0 { delta += 1; };
+            total += delta;
+        };
+        total += delta;
+    };
+    foreach j in 0..32768 {
+        foreach k in 0..1 { total += 1; };
+    };
+    term;
+};
+<view>
+<button b-on:click="calculate()">Run</button>
+<p b-text="total"></p>
+</view>

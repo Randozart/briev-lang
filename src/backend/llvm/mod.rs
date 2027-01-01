@@ -20,6 +20,7 @@ pub mod loop_engine;
 pub mod normalizer;
 mod overwrite_loop;
 mod parallel_loop_emit;
+mod private_slots;
 mod reactor_trace;
 mod reclamation;
 pub mod strategy;
@@ -3861,6 +3862,7 @@ impl LlvmBackend {
             == Some(std::ffi::OsStr::new("1")))
         .then(crate::compiler_work::Scope::start);
         let ir = self.generate_with_analysis(items, exit_condition, analysis, entry_warnings);
+        let ir = private_slots::place(ir, &self.ctx.target_triple);
         if let Some(scope) = work {
             scope.counts().report_widths(ir.len());
         }

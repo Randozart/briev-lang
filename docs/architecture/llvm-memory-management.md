@@ -4,6 +4,24 @@
 **Last updated:** 2026-12-27
 **Status:** Current, with active destination-ownership migration
 
+## Wasm32 loop storage (2027-01-01)
+
+A loop-local declaration needs a fresh value each iteration. A private
+scalar can reuse one stack slot per declaration per call. The
+[placement pass](../../src/backend/llvm/private_slots.rs) checks emitted
+functions after both emission paths finish. A fixed scalar temporary
+followed immediately by its initializing store qualifies when every
+other occurrence is a direct, ordinary load or store through that slot.
+An address passed to another operation, a volatile or atomic access,
+dynamic storage or an unknown use prevents reuse. The check is
+conservative and specific to the backend’s emitted IR.
+
+Only the allocation moves to entry. Initializers and guarded updates run
+where written. Each shadow retains its own register. This lets the existing
+LLVM promotion pass eliminate private slots before Wasm instruction
+selection. The [runtime test](../../tests/loop_storage.rs) exercises
+nested counters, conditional updates and repeated calls.
+
 ## Scalar conversions
 
 The [LLVM conversion helper](../../src/backend/llvm/helpers.rs) reads the register evidence and semantic type in the active backend. Callers pass the expected LLVM type and the source value. Passing a cloned type universe used to duplicate the registry for each converted element even though the helper ignored that argument. Handle width adaptation and native storage widths retain their existing rules.
