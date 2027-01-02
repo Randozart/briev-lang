@@ -452,18 +452,30 @@ An indexed assignment through a tracked collection preserves its count
 when the compiler supplies the growable collection writer, the checked
 target has the element type, the index is a nonnegative signed-word
 literal below the current count and the value is a matching signed-word
-or Boolean literal. The proof covers only the count. Custom writers,
-unknown indices and computed values stay outside the projection.
+or Boolean literal, tracked scalar local or checked scalar parameter.
+The proof covers only the count. Custom writers, unknown indices and
+unchecked computations stay outside the projection.
 See [aggregate controls](../../tests/fixtures/verification_aggregate_measures.bv).
 
 A discarded helper may take one or more tracked sequences of the same
-type. It may mix checked stores with discarded calls on those parameters,
+type alongside signed 64-bit words and Booleans in any position.
+It may mix checked stores with discarded calls on those parameters,
 then return an inert literal, a parameter's measure or another direct
 call. Resolve each callee through checked HIR and require an unconstrained
 helper without a watchdog. Rebinding inside the helper, unknown right-hand
 sides and early returns remain ineligible.
 
-Derive the minimum count required by each formal parameter. A store at
+A scalar argument can be a matching literal or a local initialized and
+updated only from such literals or tracked scalar copies. Nested helpers
+can forward their own matching parameters or supply literals. Resolve
+each identifier by HIR binding and check the exact type at either end
+of every call edge. Scalar positions cannot carry slot requirements.
+For example, `x[1] = v` can preserve count with a checked scalar `v`.
+The same evidence cannot establish that `x[v] = 1` is in bounds.
+Decline unknown expressions even in ignored positions.
+[Mixed argument controls](../../tests/fixtures/verification_mixed_arguments.bv).
+
+Derive the minimum count required by each sequence parameter. A store at
 slot `i` requires at least `i + 1` elements on the parameter it writes.
 For example, writing `x[0]` and `y[1]` requires counts of at least
 `(1, 2)`. A wrapper forwarding `(y, x)` requires `(2, 1)`. Passing

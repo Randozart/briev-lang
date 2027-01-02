@@ -1,0 +1,114 @@
+import "std/collections.bv";
+defn mixed(v: Int, x: List<Int>, flag: Bool) -> Int { x[1] = v; term x.Count#(); };
+defn relay(x: List<Int>, v: Int) -> Int { term mixed(v,x,true); };
+defn swapped(x: List<Int>, v: Int, y: List<Int>) -> Int { relay(y,v); term x.Count#(); };
+defn ignored(x: List<Int>, v: Int) -> Int { term x.Count#(); };
+defn bool_write(x: List<Bool>, v: Bool) -> Int { x[0] = v; term x.Count#(); };
+defn dynamic_slot(x: List<Int>, i: Int) -> Int { x[i] = 9; term x.Count#(); };
+defn nested_unknown(x: List<Int>, v: Int) -> Int { term ignored(x,Argc#()); };
+defn cycle(x: List<Int>, v: Int) -> Int { term cycle(x,v); };
+defn first_scalar() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    mixed(5,b,true);
+    term b.Count#();
+};
+defn local_scalar() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    let v: Int = 3; v = 6; relay(b,v);
+    term b.Count#();
+};
+defn both_sequences() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    swapped(a,5,b);
+    term a.Count#();
+};
+defn short_second() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    swapped(b,5,a);
+    term a.Count#();
+};
+defn wrong_count() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    swapped(a,5,b);
+    term a.Count#();
+};
+defn repeated() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    swapped(b,5,b);
+    term b.Count#();
+};
+defn short_repeated() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    swapped(a,5,a);
+    term b.Count#();
+};
+defn unused_effect() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    ignored(b,Argc#());
+    term b.Count#();
+};
+defn hidden_effect() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    nested_unknown(b,2);
+    term b.Count#();
+};
+defn unknown_value() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    relay(b,Argc#());
+    term b.Count#();
+};
+defn index_input() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    dynamic_slot(b,0);
+    term b.Count#();
+};
+defn recursive_input() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    cycle(b,3);
+    term b.Count#();
+};
+defn read_only() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    ignored(a,4);
+    term a.Count#();
+};
+defn bool_input() [true][term == 1] -> Int {
+    let a: List<Bool> = [false];
+    bool_write(a,true);
+    term a.Count#();
+};
+defn loop_input() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    foreach i in 0..2 { relay(b,4); };
+    term b.Count#();
+};
+defn scalar_copy() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let x: Int = 3;
+    let y: Int = x;
+    x = y;
+    a[1] = x;
+    relay(a,y);
+    term a.Count#();
+};
+defn unsafe_copy() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let x: Int = 3;
+    x = Argc#();
+    ignored(a,x);
+    term a.Count#();
+};

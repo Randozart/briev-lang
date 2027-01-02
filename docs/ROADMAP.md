@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Mixed helper effects](plans/2027-01-02-082417-mixed-helper-effects.md).**
+#351 now accepts signed 64-bit words and Booleans alongside tracked
+sequences of a single type. Checked scalar values may be forwarded
+or stored in existing slots. Unknown arguments block a proof even
+when unused. Scalar type alone does not establish an index bound.
+
 **[Write requirements across arguments](plans/2027-01-02-013658-formal-write-requirements.md).**
 #351 now checks each argument of a discarded helper taking same-type
 sequences. Nested calls can reorder, repeat or omit parameters.
@@ -425,9 +431,9 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Extend #351 beyond same-type sequences. Carry checked
-argument identities and effect provenance into mixed signatures.
-Require evidence for evaluation of even unused arguments. Keep loop-carried replacements
+**Verification.** Extend #351 to sequences with different element types
+in one call. Check each writer and terminal measure against its own
+parameter type and preserve the origin of each bound. Keep loop-carried replacements
 unresolved until the loop invariant accounts for every version. Require a decreasing measure before accepting recursive proofs.
 Never replay a bound to prove it.
 Prove additional unguarded coverage across alternatives and guards only

@@ -931,3 +931,43 @@ fn helper_writes_follow_each_actual_through_every_call_edge() {
         );
     }
 }
+
+#[test]
+fn mixed_calls_check_scalar_evaluation_and_sequence_slots_separately() {
+    let (code, json) = run(include_str!("fixtures/verification_mixed_arguments.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "first_scalar",
+        "scalar_copy",
+        "local_scalar",
+        "both_sequences",
+        "repeated",
+        "read_only",
+        "bool_input",
+        "loop_input",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    assert_eq!(
+        entry("wrong_count")["obligations"][0]["verdict"],
+        "violated"
+    );
+    for name in [
+        "short_second",
+        "short_repeated",
+        "unused_effect",
+        "unsafe_copy",
+        "hidden_effect",
+        "unknown_value",
+        "index_input",
+        "recursive_input",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
+    }
+}

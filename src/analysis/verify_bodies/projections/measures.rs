@@ -27,10 +27,7 @@ impl Projections<'_> {
         (bindings.shadowed.is_empty()
             && bindings.uses.get(&value.id) == Some(&body_parameter(c, i))
             && value.ty.as_ref() == Some(&p.ty)
-            && matches!(
-                self.model.resolve(&p.ty),
-                ScalarModel::SignedWord { bits: 64 } | ScalarModel::Bool
-            ))
+            && self.scalar_type(&p.ty))
         .then_some(name)
     }
 
@@ -179,15 +176,21 @@ impl Projections<'_> {
         literal: &HirExpr,
     ) -> Option<HelperWrites> {
         let c = self.helpers.get(&target)?;
-        simple_helper(c, ty).then_some(())?;
+        self.simple_helper(c, ty).then_some(())?;
         let (last, prefix) = c.body.statements.split_last()?;
         let (S::Term(Some(value)) | S::Tail(value)) = &last.kind else {
             return None;
         };
         let (bindings, calls) = self.targets.resolve(c);
-        let formal = |arg: &HirExpr| {
-            (matches!(arg.kind, E::Identifier(_)) && arg.ty.as_ref() == Some(ty)).then_some(())?;
-            formal_index(c, bindings.uses.get(&arg.id)?)
+        let formal = |arg: &HirExpr, expected: &Type| {
+            (matches!(arg.kind, E::Identifier(_)) && arg.ty.as_ref() == Some(expected))
+                .then_some(())?;
+            let i = formal_index(c, bindings.uses.get(&arg.id)?)?;
+            (&c.params[i].ty == expected).then_some(i)
+        };
+        let scalar = |expected: &Type, arg: &HirExpr| {
+            self.scalar(expected, arg)
+                || (self.scalar_type(expected) && formal(arg, expected).is_some())
         };
         let callee = |expr: &HirExpr| {
             let E::Call { args, .. } = &expr.kind else {
@@ -196,9 +199,11 @@ impl Projections<'_> {
             let CallTarget::Callable(id) = calls.get(&expr.id)? else {
                 return None;
             };
+            let target = self.helpers.get(id)?;
+            let sources = argument_sources(target, ty, args, formal, scalar)?;
             Some(MeasureCall {
                 target: *id,
-                sources: args.iter().map(formal).collect::<Option<_>>()?,
+                sources,
             })
         };
         let mut writes = HelperWrites {
@@ -207,9 +212,10 @@ impl Projections<'_> {
         };
         for stmt in prefix {
             match &stmt.kind {
-                S::Assign(lhs, rhs) => {
-                    let (key, slot) = self.checked_store(&bindings, ty, lhs, rhs)?;
+                S::Assign(..) => {
+                    let (key, slot) = self.checked_store(&bindings, ty, stmt, scalar)?;
                     let index = formal_index(c, key)?;
+                    (&c.params[index].ty == ty).then_some(())?;
                     writes.minima[index] = writes.minima[index].max(slot.checked_add(1)?);
                 }
                 S::Expression(call) => writes.calls.push(callee(call)?),
@@ -219,7 +225,7 @@ impl Projections<'_> {
         // The general effects pass treats method dispatch as opaque.
         // Require the same checked terminal read as the caller.
         if let Some((receiver, _)) = self.measure(ty, literal, value) {
-            formal(receiver)?;
+            formal(receiver, ty)?;
             return Some(writes);
         }
         if prefix.is_empty()
@@ -241,9 +247,12 @@ impl Projections<'_> {
         &self,
         bindings: &'b BodyBindings,
         ty: &Type,
-        lhs: &HirExpr,
-        rhs: &HirExpr,
+        stmt: &HirStmt,
+        scalar: impl Fn(&Type, &HirExpr) -> bool,
     ) -> Option<(&'b HirValueKey, usize)> {
+        let S::Assign(lhs, rhs) = &stmt.kind else {
+            return None;
+        };
         let E::Index(base, index) = &lhs.kind else {
             return None;
         };
@@ -267,8 +276,32 @@ impl Projections<'_> {
         (bindings.write_targets.contains(&lhs.id)
             && self.scalar(index.ty.as_ref()?, index)
             && lhs.ty.as_ref() == Some(element)
-            && self.scalar(element, rhs))
+            && scalar(element, rhs))
         .then_some((key, slot))
+    }
+
+    fn simple_helper(&self, c: &HirCallable, ty: &Type) -> bool {
+        let Some(contract) = &c.contract else {
+            return false;
+        };
+        c.modifiers.is_empty()
+            && c.type_params.is_empty()
+            && !c.variadic
+            && c.params.iter().any(|p| &p.ty == ty)
+            && c.params
+                .iter()
+                .all(|p| &p.ty == ty || self.scalar_type(&p.ty))
+            && contract.watchdog.is_none()
+            && [&contract.pre, &contract.post]
+                .iter()
+                .all(|e| matches!(e.kind, E::Literal(HirLiteral::Bool(true))))
+    }
+
+    fn scalar_type(&self, ty: &Type) -> bool {
+        matches!(
+            self.model.resolve(ty),
+            ScalarModel::SignedWord { bits: 64 } | ScalarModel::Bool
+        )
     }
 
     fn scalar(&self, ty: &Type, value: &HirExpr) -> bool {
@@ -291,16 +324,45 @@ fn formal_index(c: &HirCallable, key: &HirValueKey) -> Option<usize> {
     (*callable == c.id && i < c.params.len()).then_some(i)
 }
 
+// 2027-01-02 #351. Only sequence positions carry slot requirements.
+// Scalar inputs must still be safe to evaluate, even when unused.
+enum ArgumentSource {
+    Sequence(usize),
+    Scalar,
+}
+
+fn argument_sources(
+    target: &HirCallable,
+    ty: &Type,
+    args: &[HirExpr],
+    formal: impl Fn(&HirExpr, &Type) -> Option<usize>,
+    scalar: impl Fn(&Type, &HirExpr) -> bool,
+) -> Option<Vec<ArgumentSource>> {
+    (args.len() == target.params.len()).then_some(())?;
+    args.iter()
+        .zip(&target.params)
+        .map(|(arg, p)| {
+            if &p.ty == ty {
+                return formal(arg, ty).map(ArgumentSource::Sequence);
+            }
+            scalar(&p.ty, arg).then_some(ArgumentSource::Scalar)
+        })
+        .collect()
+}
+
 struct MeasureCall {
     target: DefId,
-    sources: Vec<usize>,
+    sources: Vec<ArgumentSource>,
 }
 
 impl MeasureCall {
     fn apply(self, minima: &mut [usize], required: &[usize]) -> Option<()> {
         (required.len() == self.sources.len()).then_some(())?;
         for (source, &need) in self.sources.into_iter().zip(required) {
-            minima[source] = minima[source].max(need);
+            match source {
+                ArgumentSource::Sequence(i) => minima[i] = minima[i].max(need),
+                ArgumentSource::Scalar => (need == 0).then_some(())?,
+            }
         }
         Some(())
     }
@@ -330,21 +392,6 @@ fn inert_literal(expr: &HirExpr) -> bool {
             HirLiteral::Int(_) | HirLiteral::Bool(_) | HirLiteral::Char(_) | HirLiteral::Bytes(_)
         )
     )
-}
-
-fn simple_helper(c: &HirCallable, ty: &Type) -> bool {
-    let Some(contract) = &c.contract else {
-        return false;
-    };
-    c.modifiers.is_empty()
-        && c.type_params.is_empty()
-        && !c.variadic
-        && !c.params.is_empty()
-        && c.params.iter().all(|p| &p.ty == ty)
-        && contract.watchdog.is_none()
-        && [&contract.pre, &contract.post]
-            .iter()
-            .all(|e| matches!(e.kind, E::Literal(HirLiteral::Bool(true))))
 }
 
 // 2027-01-02 #351. Copy the logical version on each binding. Replacing
@@ -396,6 +443,20 @@ impl<'a> MeasureFlow<'a, '_> {
         })
     }
 
+    fn scalar_value(&self, ty: &Type, arg: &HirExpr) -> bool {
+        if self.projections.scalar(ty, arg) {
+            return true;
+        }
+        matches!(arg.kind, E::Identifier(_))
+            && arg.ty.as_ref() == Some(ty)
+            && self
+                .bindings
+                .uses
+                .get(&arg.id)
+                .and_then(|key| self.scalars.get(key))
+                == Some(&ty)
+    }
+
     fn declare(&mut self, stmt: &'a HirStmt) -> Option<()> {
         let S::Let {
             names,
@@ -410,7 +471,7 @@ impl<'a> MeasureFlow<'a, '_> {
         if names.len() != 1 || !modifiers.is_empty() || expr.ty.as_ref() != Some(ty) {
             return None;
         }
-        if self.projections.scalar(ty, expr) {
+        if self.scalar_value(ty, expr) {
             self.scalars.insert(local_key(stmt), ty);
             return Some(());
         }
@@ -443,10 +504,12 @@ impl<'a> MeasureFlow<'a, '_> {
                 .uses
                 .get(&lhs.id)
                 .and_then(|key| self.scalars.get(key))
-                .is_some_and(|ty| lhs.ty.as_ref() == Some(*ty) && self.projections.scalar(ty, rhs)),
-            S::Assign(lhs, rhs) => self
+                .is_some_and(|ty| lhs.ty.as_ref() == Some(*ty) && self.scalar_value(ty, rhs)),
+            S::Assign(..) => self
                 .projections
-                .checked_store(&self.bindings, self.ty, lhs, rhs)
+                .checked_store(&self.bindings, self.ty, stmt, |ty, v| {
+                    self.scalar_value(ty, v)
+                })
                 .is_some_and(|(key, index)| {
                     self.sequences.get(key).is_some_and(|seq| index < seq.count)
                 }),
@@ -469,9 +532,12 @@ impl<'a> MeasureFlow<'a, '_> {
         let Some(CallTarget::Callable(id)) = self.calls.get(&call.id) else {
             return false;
         };
-        // All tracked arguments have the same type. The witness only
-        // validates the terminal read form. Bounds use each actual count.
-        let Some(witness) = args.first().and_then(|arg| self.sequence(arg)) else {
+        let Some(target) = self.projections.helpers.get(id) else {
+            return false;
+        };
+        // A scalar may precede the first sequence. This literal only
+        // validates the read form, never the bounds of other arguments.
+        let Some(witness) = args.iter().find_map(|arg| self.sequence(arg)) else {
             return false;
         };
         let Some(required) = self
@@ -483,8 +549,14 @@ impl<'a> MeasureFlow<'a, '_> {
         args.len() == required.len()
             && args
                 .iter()
+                .zip(&target.params)
                 .zip(required)
-                .all(|(arg, need)| self.sequence(arg).is_some_and(|seq| seq.count >= need))
+                .all(|((arg, p), need)| {
+                    if &p.ty == self.ty {
+                        return self.sequence(arg).is_some_and(|seq| seq.count >= need);
+                    }
+                    need == 0 && self.scalar_value(&p.ty, arg)
+                })
     }
 
     fn finite(&self, list: &HirExpr) -> bool {
