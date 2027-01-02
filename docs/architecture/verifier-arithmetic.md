@@ -433,8 +433,30 @@ to change verification outcomes.
 | Boolean helper | Parameter-only summary retaining literals, comparisons, negation, conjunction and disjunction in snapshots. Arguments are substituted before path checking. | Unresolved helpers, unsupported operands even on lazy paths, unmodelled effects and recursion do not supply summaries. |
 | Range endpoint | Direct stored length of a unique opaque handle parameter in the checked signature. The existing range machinery freezes bounds for entry, iteration, exit and early returns. | Rebinding, shadowing, possible alias writes, methods, calls and complex bases veto the new proof. Compound bounds retain wrapping arithmetic. |
 | Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter with a discharged entry and no watchdog. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
-| Collection count | A growable compiler-managed local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, escapes and unverified mutation invalidate this model. |
+| Collection count | A growable compiler-managed parameter or local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, escapes and unverified mutation invalidate this model. |
 | String measures | An explicitly typed standard handle initialized with valid UTF-8 literal bytes. Count bytes for `::Length` and Unicode scalars for `CharCount#`. | No decoding assumption for arbitrary bytes, slices or concatenations. |
+
+For a read-only first collection parameter, replace each checked `Count#()`
+read of that binding in the body and contracts with the same private signed
+word. Admit zero through the signed maximum; never assume that adding one
+fits. This requires the 64-bit `Int` model, an `Int` result, and only `Int`
+parameters after the collection. The element may be a record: its contents
+are never projected. Reject shadowing, watchdogs, calls, collection writes
+and escapes. Half-open `foreach` ranges use the ordinary loop obligations,
+including separate early returns. A literal equality for the upper bound
+can be proposed as an invariant (not assumed at exit): the prefix and step
+must establish it. This covers a known empty range as well as a symbolic
+traversal. An index inequality is not evidence that an element was loaded.
+
+For literal-backed locals, update the count only on normal completion of a
+compiler-scaffolded insertion of a checked scalar or a discarded extraction
+from a nonempty collection. Check the resulting range. Reject resize through
+a view or while another binding shares the original storage. A contiguous
+slice with literal or omitted endpoints requires `0 <= start <= end <= count`;
+its count is `end - start`. Strides and unknown endpoints are unsupported.
+No rule proves allocation success or a write's payload. See the
+[CLI controls](../../tests/fixtures/verification_collection_counts.bv), including
+`wrong_append`: appending one element to `[]` returns count 1, not 0.
 
 Both literal projections allow intervening discarded calls on tracked
 bindings. Resolve a unique definition at every step. Require trivial

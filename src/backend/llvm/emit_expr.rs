@@ -3953,129 +3953,50 @@ impl LlvmBackend {
             }),
             None => None,
         };
-        // 2026-11-19 (tier-list slice): a slice of a HEAP LIST local/param
-        // (`list[a:b]`, `list[a:b:c]`) previously fell through to the silent
-        // whole-array return — the 2026-08-22 vector bug class on the tier
-        // List layout (found by the F2 fixture campaign, parity: interpreter
-        // 4|1|2|9 vs native 10|0|2|2). Tier-list layout is
-        // `{data_ptr @ 0, len @ 8, cap @ 16}` (slot 0 is the element-column
-        // pointer — the literal builder, append and box_gather all store and
-        // read it that way); the gather's `[len][elems]` output boxes
-        // identically to the state-column route. Additive: the String and
-        // state-Vector paths above are untouched; anything not a List still
-        // falls through unchanged.
-        let list_is_heap_list = matches!(&array_reg.ty, Type::Applied(n, _)
-            if n == "List")
-            && self
-                .ctx
-                .field_index_map
-                .get(array.identifier().unwrap_or(""))
-                .is_none();
-        if list_is_heap_list {
-            // 2026-11-24 (BUGS.md wasm32 width class): the expected width for the
-            // adaptation is the VALUE's recorded width (a boxed i64 slot load is
-            // i64; a target-width handle stays the target word).
-            let hw = self.value_width_or_target_width(out, &array_reg.name);
-            // block ptr from the handle (List handles are target-width ints).
+        // 2026-11-19: never return the whole growable collection for a slice.
+        // 2027-01-02 (#347): the state-column gather has a prefixed allocation,
+        // incompatible with coll_destroy. Use the scaffold's owned representation
+        // until lifetime analysis can license a view. Keep the recorded handle
+        // width across wasm32 adaptation (2026-11-24).
+        if let Type::Applied(base, args) = &array_reg.ty
+            && self.is_heap_coll(base)
+            && let [element] = args.as_slice()
+        {
+            let word = format!("i{}", self.ctx.int_bits);
             let handle = self.ensure_typed_value(
                 out,
                 indent,
-                &hw,
+                &word,
                 &array_reg.name,
                 Some(array_reg.ty.clone()),
             );
-            let block = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{}{} = inttoptr {} {} to ptr",
-                indent, block, hw, handle
-            )
-            .ok();
-            // Tier-list layout is {data_ptr @ 0, len @ 8, cap @ 16}: slot 0
-            // is the element-column POINTER (the literal builder, append,
-            // and box_gather all store/read it that way). n = the length at
-            // slot 8; the gather takes the column address as an i64 handle.
-            let len_ptr = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{}{} = getelementptr i8, ptr {}, i64 8",
-                indent, len_ptr, block
-            )
-            .ok();
-            let n_reg = self.fun.gen_reg();
-            writeln!(out, "{}{} = load {}, ptr {}", indent, n_reg, hw, len_ptr).ok();
-            let data = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{}{} = getelementptr i8, ptr {}, i64 0",
-                indent, data, block
-            )
-            .ok();
-            let data_p = self.fun.gen_reg();
-            writeln!(out, "{}{} = load ptr, ptr {}", indent, data_p, data).ok();
-            let data_h = self.fun.gen_reg();
-            writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, data_h, data_p).ok();
-            let lo = match start {
-                Some(sx) => emit_view_expr(self, out, sx, indent),
-                None => TypedRegister {
-                    name: {
-                        let z = self.fun.gen_reg();
-                        writeln!(out, "{}{} = add {} 0, 0", indent, z, hw).ok();
-                        z
-                    },
-                    ty: Type::int(),
-                },
-            };
-            let hi = match end {
-                Some(ex) => emit_view_expr(self, out, ex, indent),
-                None => {
-                    // hi absent = "through the end": the length word.
-                    TypedRegister {
-                        name: n_reg.clone(),
-                        ty: Type::int(),
-                    }
-                }
-            };
-            let elem_ty = match &array_reg.ty {
-                Type::Applied(_, args) => args.first().cloned().unwrap_or_else(Type::int),
-                _ => Type::int(),
-            };
-            let lo_i64 = self.ensure_typed_value(out, indent, "i64", &lo.name, Some(lo.ty.clone()));
-            let hi_i64 = self.ensure_typed_value(out, indent, "i64", &hi.name, Some(hi.ty.clone()));
-            let n_i64 = self.ensure_typed_value(out, indent, "i64", &n_reg, Some(Type::int()));
-            let gathered = if let Some(stride_expr) = stride {
-                let st = emit_view_expr(self, out, stride_expr, indent);
-                let st_i64 =
-                    self.ensure_typed_value(out, indent, "i64", &st.name, Some(st.ty.clone()));
-                let buf = self.fun.gen_reg();
-                let gp = if self.ctx.defn_takes_state("briev_slice_strided64") {
-                    "ptr %state, "
-                } else {
-                    ""
+            let maximum = i64::MAX >> (64 - self.ctx.int_bits);
+            let mut bound = |expr: Option<ExprView<'_>>, default: i64| {
+                let Some(expr) = expr else {
+                    return default.to_string();
                 };
-                writeln!(
-                    out,
-                    "{}{} = call ptr @briev_slice_strided64({}i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
-                    indent, buf, gp, data_h, n_i64, lo_i64, hi_i64, st_i64
-                )
-                .ok();
-                buf
+                let reg = emit_view_expr(self, out, expr, indent);
+                self.ensure_typed_value(out, indent, &word, &reg.name, Some(reg.ty))
+            };
+            let lo = bound(start, 0);
+            let hi = bound(end, maximum);
+            let step = bound(stride, 1);
+            // Match emit_pointer_gep even for padded slots and target-sized pointers.
+            let elem = self.llvm_type(element);
+            let width = format!("ptrtoint (ptr getelementptr ({elem}, ptr null, i32 1) to {word})");
+            let slot = self.ctx.int_bits.div_ceil(8);
+            let state = if self.ctx.defn_takes_state("coll_slice_owned") {
+                "ptr %state, "
             } else {
-                let buf = self.fun.gen_reg();
-                let gp = if self.ctx.defn_takes_state("briev_slice_strided64") {
-                    "ptr %state, "
-                } else {
-                    ""
-                };
-                writeln!(
-                    out,
-                    "{}{} = call ptr @briev_slice_strided64({}i64 {}, i64 {}, i64 {}, i64 {}, i64 1)",
-                    indent, buf, gp, data_h, n_i64, lo_i64, hi_i64
-                )
-                .ok();
-                buf
+                ""
             };
-            return self.box_gather_as_tier_list(out, indent, &gathered, elem_ty);
+            let result = self.fun.gen_reg();
+            writeln!(out, "{indent}{result} = call {word} @coll_slice_owned({state}{word} {handle}, {word} {lo}, {word} {hi}, {word} {step}, {word} {width}, {word} {slot})").ok();
+            self.fun.record_value_width(&result, &word);
+            return TypedRegister {
+                name: result,
+                ty: array_reg.ty,
+            };
         }
         if let Some((fidx, vec_ty)) = vec_field {
             let n = self.vector_element_count(&vec_ty) as i64;

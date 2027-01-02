@@ -7,12 +7,21 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Collection count proofs](plans/2027-01-02-115435-collection-count-integration.md).**
+#347 covers compiler-managed growable collections on the signed 64-bit
+model. Checked literal updates and contiguous slices preserve exact counts.
+Read-only parameter counts support half-open traversal, including zero and
+signed MAX. Unknown effects, resizing through aliases or views, and strided
+proofs remain outside this projection. Native growable slices now use the
+logical count and own their backing. The interpreter retains the collection
+after a positional extraction.
+
 **[Signed order proofs](plans/2027-01-02-103624-wrapping-postconditions.md).**
 #353 removes the false universal increment proof blocking the #347
 overflow control. The verifier checks signed extrema before using
 addition or multiplication to establish order. The exact wrapping
 input still reports a violation. This resolves the arithmetic control
-only. Collection mutation and traversal remain separate #347 work.
+only. See #347 above for collection mutation and traversal.
 
 **[Different sequence types](plans/2027-01-02-091317-heterogeneous-sequence-effects.md).**
 #351 tracks sequences of different element types in one helper call.

@@ -3578,6 +3578,31 @@ fn run_foreach_body(
     }
 }
 
+fn eval_arrow(
+    (target, value, consume): (&Option<Box<Expr>>, &Expr, bool),
+    heap: &mut VirtualHeap,
+    bindings: &mut HashMap<String, Value>,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Result<Value, RuntimeError> {
+    // 2027-01-02 (#347): match the scaffold's ExtractFrom for a
+    // positional collection. Keep whole-value consumption for other
+    // bindings until interpreter arrows dispatch checked op bodies.
+    if consume
+        && let Expr::Identifier(name) = value
+        && let Some(Value::Product {
+            fields,
+            names: None,
+        }) = bindings.get_mut(name)
+    {
+        let item = Rc::make_mut(fields).pop().ok_or(RuntimeError::Trap)?;
+        arrow_write_target(target, None, item, true, bindings);
+        return Ok(Value::Void);
+    }
+    let val = eval_expr(value, heap, bindings, functions)?;
+    arrow_write_target(target, Some(value), val, consume, bindings);
+    Ok(Value::Void)
+}
+
 /// 2026-10-06 (BUGS.md "List<T> + List<T> silently miscompiles", Rule 5
 /// parity): the arrow's write half. The typechecker's dispatch
 /// (`infer_statement` → `push_element_type`) routes `collection <- element` to
@@ -3596,8 +3621,8 @@ fn run_foreach_body(
 /// identifier.
 ///
 /// KNOWN LIMIT (BUGS.md, arrow-dispatch follow-up): the static type-driven
-/// cases the typechecker distinguishes are NOT yet modeled — the destructive
-/// extract (`~<-` into a non-Product target), the CopyFrom read
+/// cases the typechecker distinguishes are only partially modeled — custom
+/// extraction beyond positional products, the CopyFrom read
 /// (`dest <- queue`), and collection types whose interpreter value starts as a
 /// handle (`Stack` seeded `= 0`, `PiggyBank`). The principled fix is recording
 /// the typechecker's arrow decision on the AST (frontend-driven dispatch) and
@@ -3605,7 +3630,7 @@ fn run_foreach_body(
 /// old behavior.
 fn arrow_write_target(
     target: &Option<Box<Expr>>,
-    value: &Expr,
+    value: Option<&Expr>,
     val: Value,
     consume: bool,
     bindings: &mut HashMap<String, Value>,
@@ -3623,7 +3648,7 @@ fn arrow_write_target(
     if consume {
         // 2026-08-01 (Phase 3): a consumed value's local is dead after the
         // statement — remove it so a later read errors.
-        if let Expr::Identifier(name) = value {
+        if let Some(Expr::Identifier(name)) = value {
             bindings.remove(name);
         }
     }
@@ -4046,11 +4071,7 @@ fn eval_statement_in_scope(
             target,
             value,
             consume,
-        } => {
-            let val = eval_expr(value, heap, bindings, functions)?;
-            arrow_write_target(target, value, val, *consume, bindings);
-            Ok(Value::Void)
-        }
+        } => eval_arrow((target, value, *consume), heap, bindings, functions),
         Statement::Expression(expr) => eval_expr(expr, heap, bindings, functions),
         Statement::Term(val) => {
             match val {
