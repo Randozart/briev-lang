@@ -1,3 +1,12 @@
+## 2027-01-02 — Signed ordering survived wraparound (#353)
+
+`[n >= 0][term > 0]` on `term n + 1` was incorrectly proven even though
+`n == 9223372036854775807` returned the signed minimum. Offset checks
+saturated endpoints, and sum and product shortcuts shared an invalid
+monotonicity rule. [Checked interval arithmetic](docs/architecture/verifier-arithmetic.md)
+now requires the whole image to fit. `word_order_requires_nonwrapping_bounds`
+in [the CLI suite](tests/verify_report.rs) covers both boundaries and safe bounds.
+
 ## 2027-01-01 — Character count inherited the byte-length proof
 
 At 223484619 the verifier independently proved `term == s::Length`

@@ -7,6 +7,15 @@ and multiplication use wrapping i64 arithmetic, matching
 `bvadd`/`bvsub`/`bvmul` encoding in `briev-verify/src/smt.rs`. This contract covers
 the verifier's current 64-bit integer model, not arbitrary target word widths.
 
+For symbolic addition and multiplication, signed ordering requires a separate
+no-wrap proof (#353). The interval path checks both sum endpoints or all four
+product corners, including mixed signs. An empty operand or any overflowing
+extremum leaves the comparison to the bitvector path. Saturation is not an
+overapproximation of wrapping. This also applies to masked values with a
+constant offset. With a representable range, `a + b >= a` follows from
+`b >= 0`; the product rule instead requires `a >= 0` and `b >= 1`. An
+unresolved comparison is not by itself a violation.
+
 Literal division folds only when `checked_div` succeeds. Zero divisors and
 `MIN / -1` remain symbolic rather than panicking or inventing a native result.
 This is a local folding rule: SMT bitvector division is total, so retaining a

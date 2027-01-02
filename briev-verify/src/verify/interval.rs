@@ -81,6 +81,34 @@ impl Interval {
         (self.lower == self.upper).then_some(self.lower)
     }
 
+    pub(super) fn checked_sum(self, other: Self) -> Option<Self> {
+        if self.is_empty() || other.is_empty() {
+            return None;
+        }
+        Some(Self {
+            lower: self.lower.checked_add(other.lower)?,
+            upper: self.upper.checked_add(other.upper)?,
+        })
+    }
+
+    /// Products attain their extrema at corners, including for mixed signs.
+    /// A single overflowing corner invalidates the signed interval argument.
+    pub(super) fn checked_product(self, other: Self) -> Option<Self> {
+        if self.is_empty() || other.is_empty() {
+            return None;
+        }
+        let corners = [
+            self.lower.checked_mul(other.lower)?,
+            self.lower.checked_mul(other.upper)?,
+            self.upper.checked_mul(other.lower)?,
+            self.upper.checked_mul(other.upper)?,
+        ];
+        Some(Self {
+            lower: *corners.iter().min()?,
+            upper: *corners.iter().max()?,
+        })
+    }
+
     pub(super) fn intersect(self, other: Self) -> Self {
         Self {
             lower: self.lower.max(other.lower),

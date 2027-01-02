@@ -58,6 +58,29 @@ fn report_is_written_for_a_violation_and_a_pass() {
 }
 
 #[test]
+fn word_order_requires_nonwrapping_bounds() {
+    let (code, json) = run(
+        "defn increment(n: Int) [n >= 0][term > 0] -> Int { term n + 1; };
+         defn maximum(n: Int) [n == 9223372036854775807][term > 0] -> Int { term n + 1; };
+         defn safe(n: Int) [n >= 0 && n < 9223372036854775807][term > 0] -> Int { term n + 1; };
+         defn doubling(n: Int) [n >= 0][term >= n] -> Int { term n * 2; };
+         defn bounded(n: Int) [n >= 0 && n <= 12][term >= n] -> Int { term n * 2; };",
+    );
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    for (name, expected) in [
+        ("increment", "unproven"),
+        ("maximum", "violated"),
+        ("safe", "proven"),
+        ("doubling", "unproven"),
+        ("bounded", "proven"),
+    ] {
+        let entry = declaration(&report, name);
+        assert_eq!(entry["obligations"][0]["verdict"], expected, "{entry}");
+    }
+}
+
+#[test]
 fn saved_values_and_current_guard_facts_cannot_authorize_false_proofs() {
     for source in [
         "defn f(x: Int64) [true][term == 0] -> Int64 { let y: Int64 = x; x = 0; term y; };",
