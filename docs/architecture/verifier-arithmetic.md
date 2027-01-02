@@ -456,18 +456,28 @@ or Boolean literal. The proof covers only the count. Custom writers,
 unknown indices and computed values stay outside the projection.
 See [aggregate controls](../../tests/fixtures/verification_aggregate_measures.bv).
 
-A discarded single-parameter helper may mix these stores with
-discarded calls on its exact formal, then return an inert literal,
-the formal's measure or another direct call on that formal. Resolve
-each callee through checked HIR and require an unconstrained helper
-without a watchdog. Check every slot against the current actual
-argument, including through nested calls. An iterative traversal keeps
-active and completed helpers separate. A back edge refuses the proof.
-A shared callee needs checking once per traversal. Never reuse that
-result for another argument version. Rebinding inside the helper,
-unknown right-hand sides and early returns remain ineligible. A helper
-returning seven after two writes says nothing about whether the
-collection has seven elements.
+A discarded helper may take one or more tracked sequences of the same
+type. It may mix checked stores with discarded calls on those parameters,
+then return an inert literal, a parameter's measure or another direct
+call. Resolve each callee through checked HIR and require an unconstrained
+helper without a watchdog. Rebinding inside the helper, unknown right-hand
+sides and early returns remain ineligible.
+
+Derive the minimum count required by each formal parameter. A store at
+slot `i` requires at least `i + 1` elements on the parameter it writes.
+For example, writing `x[0]` and `y[1]` requires counts of at least
+`(1, 2)`. A wrapper forwarding `(y, x)` requires `(2, 1)`. Passing
+`(x, x)` requires two elements on `x` because both writes preserve
+the count. Combine all requirements on the same formal by maximum.
+
+Visit helpers iteratively, rejecting cycles. Reuse a completed vector
+of requirements within the traversal, applying it separately at every
+call edge. At the outer call, compare every tracked argument's current
+count against its own requirement. Even an unused parameter needs a
+tracked argument so an effectful expression cannot slip through.
+A helper returning seven after two writes says nothing about whether
+the collection has seven elements.
+[Multi-argument controls](../../tests/fixtures/verification_formal_writes.bv).
 [Lifetime and helper controls](../../tests/fixtures/verification_alias_lifetimes.bv).
 
 A half-open range over nonnegative integer literals may also use a

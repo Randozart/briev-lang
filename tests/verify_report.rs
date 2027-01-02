@@ -891,3 +891,43 @@ fn replacements_and_helper_stores_require_live_binding_and_slot_evidence() {
         );
     }
 }
+
+#[test]
+fn helper_writes_follow_each_actual_through_every_call_edge() {
+    let (code, json) = run(include_str!("fixtures/verification_formal_writes.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "asymmetric",
+        "reordered",
+        "same_actual",
+        "duplicate_long",
+        "edge_shared",
+        "live_versions",
+        "loop_pair",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    assert_eq!(
+        entry("wrong_formal")["obligations"][0]["verdict"],
+        "violated"
+    );
+    for name in [
+        "bad_order",
+        "duplicate_short",
+        "short_second",
+        "edge_union",
+        "edge_union_reverse",
+        "pair_cycle",
+        "pair_unknown",
+        "literal_arg",
+        "stale_version",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
+    }
+}

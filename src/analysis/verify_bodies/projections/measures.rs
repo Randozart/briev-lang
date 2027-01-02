@@ -139,49 +139,45 @@ impl Projections<'_> {
         }
     }
 
-    // 2027-01-02 #351. For one actual version, check each reachable
-    // helper once. Finish markers distinguish a shared callee from a
-    // cycle without relying on host recursion. Retire when general
-    // effects prove both termination and measure preservation.
-    fn preserves(&self, root: DefId, ty: &Type, sequence: Sequence<'_>) -> bool {
+    // 2027-01-02 #351. Finish children before composing slot bounds.
+    // Share requirements, never the verdict for a particular argument.
+    // Retire when general effects prove termination and measure preservation.
+    fn minimum_counts(&self, root: DefId, ty: &Type, literal: &HirExpr) -> Option<Vec<usize>> {
         enum Visit {
             Enter(DefId),
-            Finish(DefId),
+            Finish(DefId, HelperWrites),
         }
         let mut work = vec![Visit::Enter(root)];
         let mut active = HashSet::new();
-        let mut proved = HashSet::new();
+        let mut done = HashMap::new();
         while let Some(visit) = work.pop() {
             let target = match visit {
-                Visit::Finish(id) => {
+                Visit::Finish(id, writes) => {
                     active.remove(&id);
-                    proved.insert(id);
+                    done.insert(id, writes.compose(&done)?);
                     continue;
                 }
-                Visit::Enter(id) if proved.contains(&id) => continue,
+                Visit::Enter(id) if done.contains_key(&id) => continue,
                 Visit::Enter(id) => id,
             };
-            if !active.insert(target) {
-                return false;
-            }
-            let Some(children) = self.measure_dependencies(target, ty, sequence) else {
-                return false;
-            };
-            work.push(Visit::Finish(target));
-            work.extend(children.into_iter().map(Visit::Enter));
+            active.insert(target).then_some(())?;
+            let writes = self.measure_dependencies(target, ty, literal)?;
+            let finish = work.len();
+            work.extend(writes.calls.iter().map(|edge| Visit::Enter(edge.target)));
+            work.insert(finish, Visit::Finish(target, writes));
         }
-        true
+        done.remove(&root)
     }
 
     // A summary alone cannot discharge a precondition. Admit only
-    // checked stores and calls on this exact formal. No returned value
+    // checked stores and calls on resolved formals. No returned value
     // is substituted for a call or used as a fact.
     fn measure_dependencies(
         &self,
         target: DefId,
         ty: &Type,
-        sequence: Sequence<'_>,
-    ) -> Option<Vec<DefId>> {
+        literal: &HirExpr,
+    ) -> Option<HelperWrites> {
         let c = self.helpers.get(&target)?;
         simple_helper(c, ty).then_some(())?;
         let (last, prefix) = c.body.statements.split_last()?;
@@ -189,6 +185,10 @@ impl Projections<'_> {
             return None;
         };
         let (bindings, calls) = self.targets.resolve(c);
+        let formal = |arg: &HirExpr| {
+            (matches!(arg.kind, E::Identifier(_)) && arg.ty.as_ref() == Some(ty)).then_some(())?;
+            formal_index(c, bindings.uses.get(&arg.id)?)
+        };
         let callee = |expr: &HirExpr| {
             let E::Call { args, .. } = &expr.kind else {
                 return None;
@@ -196,23 +196,31 @@ impl Projections<'_> {
             let CallTarget::Callable(id) = calls.get(&expr.id)? else {
                 return None;
             };
-            forwarded(c, &bindings, args).then_some(*id)
+            Some(MeasureCall {
+                target: *id,
+                sources: args.iter().map(formal).collect::<Option<_>>()?,
+            })
         };
-        let mut children = Vec::new();
+        let mut writes = HelperWrites {
+            minima: vec![0; c.params.len()],
+            calls: Vec::new(),
+        };
         for stmt in prefix {
             match &stmt.kind {
                 S::Assign(lhs, rhs) => {
                     let (key, slot) = self.checked_store(&bindings, ty, lhs, rhs)?;
-                    (key == &body_parameter(c, 0) && slot < sequence.count).then_some(())?;
+                    let index = formal_index(c, key)?;
+                    writes.minima[index] = writes.minima[index].max(slot.checked_add(1)?);
                 }
-                S::Expression(call) => children.push(callee(call)?),
+                S::Expression(call) => writes.calls.push(callee(call)?),
                 _ => return None,
             }
         }
         // The general effects pass treats method dispatch as opaque.
         // Require the same checked terminal read as the caller.
-        if let Some((receiver, _)) = self.measure(ty, sequence.literal, value) {
-            return forwarded(c, &bindings, std::slice::from_ref(receiver)).then_some(children);
+        if let Some((receiver, _)) = self.measure(ty, literal, value) {
+            formal(receiver)?;
+            return Some(writes);
         }
         if prefix.is_empty()
             && !self
@@ -222,9 +230,9 @@ impl Projections<'_> {
             return None;
         }
         if !inert_literal(value) {
-            children.push(callee(value)?);
+            writes.calls.push(callee(value)?);
         }
-        Some(children)
+        Some(writes)
     }
 
     // Only the checked growable scaffold writes one existing slot.
@@ -275,12 +283,44 @@ impl Projections<'_> {
     }
 }
 
-fn forwarded(c: &HirCallable, bindings: &BodyBindings, args: &[HirExpr]) -> bool {
-    args.len() == c.params.len()
-        && args.iter().enumerate().all(|(i, arg)| {
-            bindings.uses.get(&arg.id) == Some(&body_parameter(c, i))
-                && arg.ty.as_ref() == Some(&c.params[i].ty)
-        })
+fn formal_index(c: &HirCallable, key: &HirValueKey) -> Option<usize> {
+    let HirValueKey::Param { callable, index } = key else {
+        return None;
+    };
+    let i = *index as usize;
+    (*callable == c.id && i < c.params.len()).then_some(i)
+}
+
+struct MeasureCall {
+    target: DefId,
+    sources: Vec<usize>,
+}
+
+impl MeasureCall {
+    fn apply(self, minima: &mut [usize], required: &[usize]) -> Option<()> {
+        (required.len() == self.sources.len()).then_some(())?;
+        for (source, &need) in self.sources.into_iter().zip(required) {
+            minima[source] = minima[source].max(need);
+        }
+        Some(())
+    }
+}
+
+struct HelperWrites {
+    minima: Vec<usize>,
+    calls: Vec<MeasureCall>,
+}
+
+impl HelperWrites {
+    // Repeated or aliased arguments must satisfy every position.
+    // Existing-slot stores never consume length, so take the maximum.
+    fn compose(mut self, done: &HashMap<DefId, Vec<usize>>) -> Option<Vec<usize>> {
+        for edge in self.calls {
+            let required = done.get(&edge.target)?;
+            edge.apply(&mut self.minima, required)?;
+        }
+        Some(self.minima)
+    }
 }
 
 fn inert_literal(expr: &HirExpr) -> bool {
@@ -299,7 +339,7 @@ fn simple_helper(c: &HirCallable, ty: &Type) -> bool {
     c.modifiers.is_empty()
         && c.type_params.is_empty()
         && !c.variadic
-        && c.params.len() == 1
+        && !c.params.is_empty()
         && c.params.iter().all(|p| &p.ty == ty)
         && contract.watchdog.is_none()
         && [&contract.pre, &contract.post]
@@ -429,11 +469,22 @@ impl<'a> MeasureFlow<'a, '_> {
         let Some(CallTarget::Callable(id)) = self.calls.get(&call.id) else {
             return false;
         };
-        let [arg] = args.as_slice() else {
+        // All tracked arguments have the same type. The witness only
+        // validates the terminal read form. Bounds use each actual count.
+        let Some(witness) = args.first().and_then(|arg| self.sequence(arg)) else {
             return false;
         };
-        self.sequence(arg)
-            .is_some_and(|seq| self.projections.preserves(*id, self.ty, seq))
+        let Some(required) = self
+            .projections
+            .minimum_counts(*id, self.ty, witness.literal)
+        else {
+            return false;
+        };
+        args.len() == required.len()
+            && args
+                .iter()
+                .zip(required)
+                .all(|(arg, need)| self.sequence(arg).is_some_and(|seq| seq.count >= need))
     }
 
     fn finite(&self, list: &HirExpr) -> bool {

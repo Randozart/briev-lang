@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Write requirements across arguments](plans/2027-01-02-013658-formal-write-requirements.md).**
+#351 now checks each argument of a discarded helper taking same-type
+sequences. Nested calls can reorder, repeat or omit parameters.
+Seven of 17 previously skipped cases now prove independently and one
+false contract is detected. Nine remain unresolved by design, including
+an invalid slot on an old copy and a cycle swapping arguments.
+
 **[Live versions and nested helpers](plans/2027-01-02-001927-live-versions-and-helper-effects.md).**
 #351 now follows simultaneous live copies through straight-line
 replacement and reassignment. Discarded helpers may combine checked
@@ -418,9 +425,9 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Extend #351 to checked effects on multiple arguments.
-Track which formal each write reaches and require every possible
-alias to preserve the measured property. Keep loop-carried replacements
+**Verification.** Extend #351 beyond same-type sequences. Carry checked
+argument identities and effect provenance into mixed signatures.
+Require evidence for evaluation of even unused arguments. Keep loop-carried replacements
 unresolved until the loop invariant accounts for every version. Require a decreasing measure before accepting recursive proofs.
 Never replay a bound to prove it.
 Prove additional unguarded coverage across alternatives and guards only

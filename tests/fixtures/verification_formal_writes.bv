@@ -1,0 +1,112 @@
+import "std/collections.bv";
+defn write_pair(x: List<Int>, y: List<Int>) -> Int { x[0] = 4; y[1] = 5; term x.Count#(); };
+defn swapped(x: List<Int>, y: List<Int>) -> Int { term write_pair(y,x); };
+defn diamond(x: List<Int>, y: List<Int>) -> Int { write_pair(x,y); term swapped(x,y); };
+defn twice(x: List<Int>) -> Int { term write_pair(x,x); };
+defn select_second(x: List<Int>, y: List<Int>) -> Int { term twice(y); };
+defn cycle_pair(x: List<Int>, y: List<Int>) -> Int { term cycle_pair(y,x); };
+defn opaque_pair(x: List<Int>, y: List<Int>) -> Int { y[0] = Argc#(); term x.Count#(); };
+defn asymmetric() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    write_pair(a,b);
+    term a.Count#();
+};
+defn reordered() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    swapped(b,a);
+    term b.Count#();
+};
+defn bad_order() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    swapped(a,b);
+    term b.Count#();
+};
+defn wrong_formal() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    write_pair(a,b);
+    term b.Count#();
+};
+defn same_actual() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    write_pair(b,b);
+    term b.Count#();
+};
+defn duplicate_short() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    twice(a);
+    term b.Count#();
+};
+defn duplicate_long() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    select_second(a,b);
+    term b.Count#();
+};
+defn short_second() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    select_second(b,a);
+    term b.Count#();
+};
+defn edge_union() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    diamond(a,b);
+    term b.Count#();
+};
+defn edge_union_reverse() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    diamond(b,a);
+    term a.Count#();
+};
+defn edge_shared() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    diamond(b,b);
+    term b.Count#();
+};
+defn pair_cycle() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    cycle_pair(a,b);
+    term a.Count#();
+};
+defn pair_unknown() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    opaque_pair(a,b);
+    term a.Count#();
+};
+defn literal_arg() [true][term == 1] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    write_pair(a,[3,4]);
+    term a.Count#();
+};
+defn live_versions() [true][term == 2] -> Int {
+    let a: List<Int> = [2,3];
+    let b: List<Int> = a;
+    a = [5];
+    write_pair(a,b);
+    term b.Count#();
+};
+defn stale_version() [true][term == 3] -> Int {
+    let a: List<Int> = [9];
+    let b: List<Int> = a;
+    a = [0,1,2];
+    write_pair(a,b);
+    term a.Count#();
+};
+defn loop_pair() [true][term == 2] -> Int {
+    let a: List<Int> = [1];
+    let b: List<Int> = [2,3];
+    foreach i in 0..b.Count#() { swapped(b,a); };
+    term b.Count#();
+};
