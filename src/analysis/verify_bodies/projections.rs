@@ -230,9 +230,9 @@ impl<'a> Projections<'a> {
             projected.body = vec![Statement::Term(Some(Expr::Identifier(name.to_owned())))];
             return Some(TopLevel::Definition(projected));
         }
-        if let Some(count) = self.literal_measure(c) {
+        if let Some(value) = self.sequence_observation(c) {
             let mut projected = d.clone();
-            projected.body = vec![Statement::Term(Some(Expr::Decimal(count)))];
+            projected.body = vec![Statement::Term(Some(value))];
             return Some(TopLevel::Definition(projected));
         }
         let (owner, _, scalar) = self.field(c)?;

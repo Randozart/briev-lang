@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Immutable text proofs](plans/2027-01-02-162611-immutable-text-proofs.md).**
+#348 preserves checked concatenation types in HIR. Exact UTF-8 versions
+support byte and scalar counts, contiguous slices, prefix and suffix
+comparisons and single-byte loads. Unknown effects and possible alias
+writes block these proofs. General symbolic text algebra remains open.
+
 **[Returned records in object fields](plans/2027-01-02-144027-returned-struct-store.md).**
 #356 shares the inline copy between construction and ordinary member
 assignment. The emitted-module checker now resolves register definitions

@@ -1,3 +1,11 @@
+## 2027-01-02 — Concatenation lost its checked HIR result (#348)
+
+At 931935492, rewriting text addition to Concat left the operands typed
+but the result untyped. The verifier then skipped even the length of
+`"é" + "!"`. HIR now retains the matching operand type when the protocol
+binds concatenation to the standard intrinsic. The [CLI fixture](tests/fixtures/verification_text.bv)
+covers both direct observations and values saved in locals.
+
 ## 2027-01-02 — Returned struct assigned inside an object method (#356)
 
 At 5514ba0de, construction copied the record but a bare member assignment

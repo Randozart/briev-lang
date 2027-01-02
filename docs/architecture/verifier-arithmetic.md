@@ -434,7 +434,7 @@ to change verification outcomes.
 | Range endpoint | Direct stored length of a unique opaque handle parameter in the checked signature. The existing range machinery freezes bounds for entry, iteration, exit and early returns. | Rebinding, shadowing, possible alias writes, methods, calls and complex bases veto the new proof. Compound bounds retain wrapping arithmetic. |
 | Scalar field | One ordinary object slot resolving to a signed 64-bit word. Direct read or one direct forwarding call to a unique matching getter with a discharged entry and no watchdog. | Custom behavior, constrained layouts, generics, writes, aliases and other aggregate operations stay outside this projection. No fixed physical offset is assumed. |
 | Collection count | A growable compiler-managed parameter or local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, escapes and unverified mutation invalidate this model. |
-| String measures | An explicitly typed standard handle initialized with valid UTF-8 literal bytes. Count bytes for `::Length` and Unicode scalars for `CharCount#`. | No decoding assumption for arbitrary bytes, slices or concatenations. |
+| String measures | Exact standard UTF-8 literals, checked concatenations and contiguous byte slices. Count bytes for `::Length` and Unicode scalars for `CharCount#`. | No decoding assumption for unknown bytes or partial scalars. |
 
 For a read-only first collection parameter, replace each checked `Count#()`
 read of that binding in the body and contracts with the same private signed
@@ -507,6 +507,24 @@ the same `"é"` yields two bytes for `::Length` and one character for
 Resolve the receiver separately for a loop bound, a helper's terminal
 read and the enclosing return.
 [Different sequence types](../../tests/fixtures/verification_heterogeneous_sequences.bv).
+
+On successful return, [exact text observations](../../tests/fixtures/verification_text.bv)
+can also yield a Boolean or byte on the signed 64-bit model. Checked HIR
+retains a matching result type after rewriting text addition to concatenation.
+Track immutable versions by binding through assignments and aliases. Share
+contiguous bounds checks with collections, then require both byte endpoints
+to lie on UTF-8 scalar boundaries. Compare all bytes including embedded zeros
+for equality or inequality. A slice compared with a literal can therefore
+prove a prefix or suffix. Equal lengths alone supply no equality evidence.
+
+Accept a one-byte `Load#` from `StringData#` directly or through one checked
+word bitcast with an optional nonnegative literal offset strictly below
+the byte length. No terminator, allocator success or numerical address is
+assumed. An unknown call or possible alias write stops the projection.
+Only proven preserving operations let the version survive. Mutable buffers
+retain their separate slot rules. Limit each observation to 64 recursive
+levels per expression and 1 MiB cumulative text materialization across
+the flow. Exceeding either limit drops the projection.
 
 A helper may mix checked stores with discarded calls on its parameters,
 then return an inert literal, a parameter's measure or another direct

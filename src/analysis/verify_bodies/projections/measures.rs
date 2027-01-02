@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 //! 2027-01-01 #347/#348/#351. Project a literal's measure on successful
-//! construction. No fact about allocation success or contents follows.
+//! construction. Only exact immutable text supports content observations.
 //! Replace this bridge when the verifier models checked sequence versions.
 use super::*;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+mod text;
 
 impl Projections<'_> {
     // 2027-01-01 #351: on normal return a discarded nullary input
@@ -31,21 +33,27 @@ impl Projections<'_> {
         .then_some(name)
     }
 
-    pub(super) fn literal_measure(&self, c: &HirCallable) -> Option<i64> {
+    pub(super) fn sequence_observation(&self, c: &HirCallable) -> Option<Expr> {
         let (ret, prefix) = c.body.statements.split_last()?;
         let (S::Term(Some(value)) | S::Tail(value)) = &ret.kind else {
             return None;
         };
-        let S::Let { name, .. } = &prefix.first()?.kind else {
-            return None;
-        };
-        if c.params.iter().any(|p| &p.name == name) {
+        let observation = self.measure_read(value);
+        let text_result = observation
+            .as_ref()
+            .is_some_and(|(_, m)| !matches!(m, Measure::Slots));
+        if observation.is_none() && !text::candidate(self, value) {
             return None;
         }
-        let (receiver, measure) = self.measure_read(value)?;
+        match prefix.first().map(|stmt| &stmt.kind) {
+            Some(S::Let { name, .. }) if !c.params.iter().any(|p| &p.name == name) => {}
+            None if text_result || observation.is_none() => {}
+            _ => return None,
+        }
         let (bindings, calls) = self.targets.resolve(c);
         let mut flow = MeasureFlow {
             projections: self,
+            text_budget: text::BUDGET,
             bindings,
             calls,
             sequences: BTreeMap::new(),
@@ -54,8 +62,16 @@ impl Projections<'_> {
         for stmt in prefix {
             flow.step(stmt)?;
         }
-        let count = flow.sequence(receiver)?.measure(measure)?;
-        i64::try_from(count).ok()
+        let Some((receiver, measure)) = observation else {
+            return flow.content(value);
+        };
+        let sequence = if text_result {
+            flow.version(receiver.ty.as_ref()?, receiver)?
+        } else {
+            flow.sequence(receiver)?
+        };
+        let count = sequence.measure(measure)?;
+        Some(Expr::Decimal(i64::try_from(count).ok()?))
     }
 
     pub(super) fn collection_element<'a>(&self, ty: &'a Type) -> Option<&'a Type> {
@@ -363,24 +379,24 @@ enum Measure {
     Characters,
 }
 
-#[derive(Clone, Copy)]
-enum Extent<'a> {
+#[derive(Clone)]
+enum Extent {
     Slots(usize),
-    Text(&'a str),
+    Text(Rc<str>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Sequence<'a> {
     ty: &'a Type,
-    extent: Extent<'a>,
+    extent: Extent,
     origin: crate::hir::ids::NodeId,
     view: bool,
 }
 
 impl Sequence<'_> {
-    fn measure(self, read: Measure) -> Option<usize> {
-        match (self.extent, read) {
-            (Extent::Slots(n), Measure::Slots) => Some(n),
+    fn measure(&self, read: Measure) -> Option<usize> {
+        match (&self.extent, read) {
+            (Extent::Slots(n), Measure::Slots) => Some(*n),
             (Extent::Text(text), Measure::Bytes) => Some(text.len()),
             (Extent::Text(text), Measure::Characters) => Some(text.chars().count()),
             _ => None,
@@ -389,6 +405,7 @@ impl Sequence<'_> {
 }
 
 struct MeasureFlow<'a, 'p> {
+    text_budget: usize,
     projections: &'a Projections<'p>,
     bindings: BodyBindings,
     calls: BTreeMap<crate::hir::ids::NodeId, CallTarget>,
@@ -412,11 +429,16 @@ impl<'a> MeasureFlow<'a, '_> {
     }
 
     fn sequence(&self, v: &HirExpr) -> Option<Sequence<'a>> {
-        let seq = *self.sequences.get(self.key(v)?)?;
+        let seq = self.sequences.get(self.key(v)?)?.clone();
         (v.ty.as_ref() == Some(seq.ty)).then_some(seq)
     }
 
-    fn version(&self, ty: &'a Type, expr: &'a HirExpr) -> Option<Sequence<'a>> {
+    fn version(&mut self, ty: &'a Type, expr: &'a HirExpr) -> Option<Sequence<'a>> {
+        self.derive(ty, expr, text::DEPTH)
+    }
+
+    fn derive(&mut self, ty: &'a Type, expr: &'a HirExpr, depth: usize) -> Option<Sequence<'a>> {
+        let next = depth.checked_sub(1)?;
         // An unannotated list assignment inherits only its target's
         // checked type. An explicit conflicting type always vetoes it.
         if expr.ty.as_ref() != Some(ty) && !(expr.ty.is_none() && matches!(expr.kind, E::List(_))) {
@@ -432,18 +454,13 @@ impl<'a> MeasureFlow<'a, '_> {
             stride: None,
         } = &expr.kind
         {
-            self.projections.count_element(ty)?;
-            let base = self.sequence(array)?;
+            let base = if self.projections.string_type(ty) {
+                self.derive(ty, array, next)?
+            } else {
+                self.sequence(array)?
+            };
             (base.ty == ty).then_some(())?;
-            let count = base.measure(Measure::Slots)?;
-            let lo = self.offset(start.as_deref(), 0)?;
-            let hi = self.offset(end.as_deref(), count)?;
-            (hi <= count).then_some(())?;
-            return Some(Sequence {
-                extent: Extent::Slots(hi.checked_sub(lo)?),
-                view: true,
-                ..base
-            });
+            return self.slice(base, start.as_deref(), end.as_deref());
         }
         let extent = match &expr.kind {
             E::List(items)
@@ -452,9 +469,7 @@ impl<'a> MeasureFlow<'a, '_> {
             {
                 Extent::Slots(items.len())
             }
-            E::Literal(HirLiteral::Bytes(bytes)) if self.projections.string_type(ty) => {
-                Extent::Text(std::str::from_utf8(bytes).ok()?)
-            }
+            _ if self.projections.string_type(ty) => Extent::Text(self.text_value(ty, expr, next)?),
             _ => return None,
         };
         Some(Sequence {
@@ -462,6 +477,34 @@ impl<'a> MeasureFlow<'a, '_> {
             extent,
             origin: expr.id,
             view: false,
+        })
+    }
+
+    fn slice(
+        &mut self,
+        base: Sequence<'a>,
+        start: Option<&HirExpr>,
+        end: Option<&HirExpr>,
+    ) -> Option<Sequence<'a>> {
+        let count = match &base.extent {
+            Extent::Slots(n) => {
+                self.projections.count_element(base.ty)?;
+                *n
+            }
+            Extent::Text(s) => s.len(),
+        };
+        let lo = self.offset(start, 0)?;
+        let hi = self.offset(end, count)?;
+        (hi <= count).then_some(())?;
+        let size = hi.checked_sub(lo)?;
+        let extent = match &base.extent {
+            Extent::Slots(_) => Extent::Slots(size),
+            Extent::Text(s) => Extent::Text(self.retain_text(s.get(lo..hi)?)?),
+        };
+        Some(Sequence {
+            extent,
+            view: true,
+            ..base
         })
     }
 

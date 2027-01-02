@@ -3418,7 +3418,14 @@ a **conversion** is never modelled. The pair decides, not the direction (§15.6)
 
 **Length atoms.** For a String, `s::Length` counts stored bytes and
 `CharCount#(s)` counts Unicode scalar values. For example, `"é"` encoded
-as UTF-8 has two bytes and one scalar value. The body verifier assigns
+as UTF-8 has two bytes and one scalar value. For exact immutable UTF-8 values the body verifier can
+evaluate both measures on successful return through checked concatenation
+and contiguous slices at scalar boundaries. It can compare exact contents
+(including embedded zeros) and read an in-bounds byte from the data region.
+Unknown effects or possible writes through aliases prevent reuse of these
+facts. This bounded reasoning imposes no program size limit.
+
+For symbolic handles the body verifier assigns
 a distinct non-negative integer atom to each measure of each handle. The atom is keyed on the base's *symbolic value*, not
 its text, so `s::Length` in two places is one quantity, `a::Length` and
 `b::Length` stay distinct, and a rebinding yields a new atom instead of carrying

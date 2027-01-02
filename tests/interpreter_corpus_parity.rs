@@ -496,3 +496,26 @@ endprogram sample();
         3,
     );
 }
+
+#[test]
+fn utf8_content_observations_match_the_verifier() {
+    check_range_program(
+        r#"
+defn measure_text() -> Int {
+    let a: String = "é";
+    let b: String = a + "!";
+    let c: String = b[:2];
+    let z: String = "A\0Z";
+    when c != "é" { term 1; };
+    when z == "A\0B" { term 2; };
+    when z::Length != 3 { term 3; };
+    when Load#(StringData#(z) as Int + 1, 1) != 0 { term 4; };
+    when Load#(StringData#(b) as Int + 1, 1) != 169 { term 5; };
+    when b[2:] != "!" { term 6; };
+    term b::Length * 10 + CharCount#(b);
+};
+endprogram measure_text();
+"#,
+        32,
+    );
+}

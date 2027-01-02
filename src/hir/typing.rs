@@ -916,6 +916,17 @@ fn binary_type(
         | BinaryOpKind::Ge
         | BinaryOpKind::And
         | BinaryOpKind::Or => Some(Type::bool_()),
+        // 2027-01-02 (#348): the string Add rewrite must retain its result
+        // through checked lowering. Leave heterogeneous and variant operators
+        // unresolved until HIR carries the selected binding directly.
+        BinaryOpKind::Concat => {
+            let lhs = left?;
+            let binding =
+                crate::type_universe::operators::get_operator_intrinsic(facts.universe, "++", lhs)?;
+            (lhs == right? && matches!(lhs, Type::Custom(_))
+                && matches!(binding, crate::ast::OpBinding::Intrinsic(name) if name == "StringConcat#"))
+                .then(|| lhs.clone())
+        }
         BinaryOpKind::Add
         | BinaryOpKind::Sub
         | BinaryOpKind::Mul
@@ -1088,6 +1099,20 @@ mod tests {
         };
         assert_eq!(inner.ty, Some(Type::int()));
         assert!(via.as_ref().is_some_and(|p| !p.is_empty()));
+    }
+
+    #[test]
+    fn rewritten_concat_requires_matching_text_operands() {
+        let universe = TypeUniverse::new();
+        let program = lower_program(&parse("defn keep(s: String) -> String { term s; };"));
+        let facts = build_type_facts(&program, &universe);
+        let text = Type::string();
+        let integer = Type::int();
+        let result = |l, r| binary_type(BinaryOpKind::Concat, l, r, &facts);
+        assert_eq!(result(Some(&text), Some(&text)), Some(text.clone()));
+        assert_eq!(result(Some(&text), None), None);
+        assert_eq!(result(Some(&text), Some(&integer)), None);
+        assert_eq!(result(Some(&integer), Some(&integer)), None);
     }
 
     #[test]

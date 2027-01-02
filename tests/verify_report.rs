@@ -1153,3 +1153,88 @@ fn word_order_requires_nonwrapping_bounds() {
         assert_eq!(entry["obligations"][0]["verdict"], expected, "{entry}");
     }
 }
+
+#[test]
+fn exact_text_observations_require_valid_versions_and_byte_bounds() {
+    let (code, json) = run(include_str!("fixtures/verification_text.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "text_empty",
+        "text_concat",
+        "text_chars",
+        "text_part",
+        "text_prefix",
+        "text_byte",
+        "text_nul",
+        "text_same_len",
+        "text_first",
+        "text_nul_len",
+        "text_after_zero",
+        "text_suffix",
+        "text_empty_slice",
+        "text_preserved",
+        "text_rebind",
+        "text_nested",
+        "text_direct",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{}", entry(name));
+    }
+    assert_eq!(code, 1);
+    for (name, witness) in [("text_wrong", "term = 1"), ("text_wrong_len", "term = 0")] {
+        assert_eq!(entry(name)["obligations"][0]["verdict"], "violated");
+        assert!(
+            report["violated"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["name"] == name && v["reason"].as_str().unwrap().contains(witness))
+        );
+    }
+    for name in [
+        "text_end",
+        "text_invalid",
+        "text_split",
+        "text_overflow",
+        "text_cast",
+        "text_wide",
+        "text_mutated",
+        "text_reverse",
+        "text_stride",
+        "text_negative",
+        "text_wrapped",
+        "text_transitive",
+        "text_opaque",
+        "text_unknown",
+        "text_store",
+        "text_zero",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{}",
+            entry(name)
+        );
+    }
+}
+
+#[test]
+fn repeated_text_doubling_stops_before_materializing_unbounded_content() {
+    let doubling = |name: &str, count: usize, expected: usize| {
+        let steps = "a = a + a;".repeat(count);
+        format!(
+            r#"defn {name}() [true][term == {expected}] -> Int {{
+            let a: String = "A"; {steps} term a::Length;
+        }};"#
+        )
+    };
+    let src = doubling("bounded", 64, 1) + &doubling("small", 4, 16);
+    let (code, json) = run(&src);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(declaration(&report, "small")["proof"], "independent");
+    assert_eq!(
+        declaration(&report, "bounded")["obligations"][0]["verdict"],
+        "skipped"
+    );
+}
