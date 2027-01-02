@@ -7,7 +7,7 @@ image. [Regression tests](tests/list_struct_return.rs) check a string field
 and a two-word record between sentinel fields. The verifier also mistook
 a reused register in an unrelated function for the producer. Internal
 line numbers now select the enclosing function, and an unknown location
-produces no speculative register trace.
+produces no speculative register trace. The [mixed-field golden test](tests/tier1/inline_struct_member_store.bv) checks both values and their neighbors together.
 
 ## 2027-01-02 — Growable slices and discarded extraction (#347)
 

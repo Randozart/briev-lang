@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// #356: a member writes the inline image, not its argument's ABI handle.
+// spec: 8.2
+struct Config { model: String; limit: Int; };
+obj Chat {
+    prefix: Int;
+    cfg: Config;
+    suffix: Int;
+    defn configure(c: Config) [true][cfg.model == c.model && cfg.limit == c.limit] {
+        cfg = c;
+    };
+};
+defn make_config(name: String, n: Int) [true][term.model == name && term.limit == n] -> Config {
+    term Config { model: name, limit: n };
+};
+node main [beginprogram][true] {
+    let chat = Chat { prefix: 11, cfg: make_config("old", 2), suffix: 33 };
+    let next = make_config("new", 42);
+    chat.configure(next);
+    println!(chat.prefix);
+    println!(chat.cfg.model);
+    println!(chat.cfg.limit);
+    println!(chat.suffix);
+    endprogram 0;
+};
