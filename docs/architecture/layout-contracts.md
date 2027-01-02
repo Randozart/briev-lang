@@ -101,3 +101,13 @@ prove-and-report obligations.
 - **Aliasing facts** — aggressive kernels will eventually need "these
   buffers do not overlap" as contracts. Enters as contract language
   (general), never as `restrict`-style per-pointer pragmas.
+
+## Inline record destinations (2027-01-02, #356)
+
+A callable may return an address in an integer register while the receiving
+object contains the full record. Decide from the destination. Ordinary
+member writes and construction share `store_inline_struct`, which loads
+the complete image before writing it. This preserves overlapping reads and
+works at unaligned offsets. Pointer slots keep their target-specific handle
+representation. Packed and atomic stores retain their own dispatch.
+See [execution controls](../../tests/list_struct_return.rs).

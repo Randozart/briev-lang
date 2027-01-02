@@ -3581,6 +3581,43 @@ pub(crate) fn emit_pointer_deref_store(
     .ok();
 }
 
+fn store_ordinary_self_slot(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    (gep, slot_ty): (&str, &Type),
+    val: &TypedRegister,
+) {
+    if backend.store_inline_struct(out, indent, (gep, slot_ty), val) {
+        return;
+    }
+    // 2026-08-01 (D3): a Ptr-typed self-slot stores the
+    // HANDLE at i{int_bits} (the value is already
+    // ptrtoint'd) — not `ptr`, matching the self-slot
+    // read. 2026-08-11: width-aware — a wasm32 pointer
+    // slot is i32, not hardcoded i64.
+    let llvm_ty = if matches!(slot_ty, Type::Ptr(_)) {
+        format!("i{}", backend.ctx.int_bits)
+    } else {
+        backend.llvm_type(slot_ty)
+    };
+    let store_val = backend.coerce_scalar_store_value(
+        out,
+        indent,
+        super::helpers::ScalarStoreValue {
+            val,
+            want_ty: slot_ty,
+            slot_llvm_ty: &llvm_ty,
+        },
+    );
+    writeln!(
+        out,
+        "{}store {} {}, ptr {}",
+        indent, llvm_ty, store_val, gep
+    )
+    .ok();
+}
+
 pub(crate) fn emit_assign_statement(
     backend: &mut LlvmBackend,
     out: &mut String,
@@ -3942,31 +3979,7 @@ pub(crate) fn emit_assign_statement(
                     // 2026-11-03 (Proof 3 condition 2): an instance slot
                     // outlives the producing frame — own enum images.
                     let val = own_enum_for_state(backend, out, indent, &slot_ty, &val);
-                    // 2026-08-01 (D3): a Ptr-typed self-slot stores the
-                    // HANDLE at i{int_bits} (the value is already
-                    // ptrtoint'd) — not `ptr`, matching the self-slot
-                    // read. 2026-08-11: width-aware — a wasm32 pointer
-                    // slot is i32, not hardcoded i64.
-                    let llvm_ty = if matches!(slot_ty, Type::Ptr(_)) {
-                        format!("i{}", backend.ctx.int_bits)
-                    } else {
-                        backend.llvm_type(&slot_ty)
-                    };
-                    let store_val = backend.coerce_scalar_store_value(
-                        out,
-                        indent,
-                        super::helpers::ScalarStoreValue {
-                            val: &val,
-                            want_ty: &slot_ty,
-                            slot_llvm_ty: &llvm_ty,
-                        },
-                    );
-                    writeln!(
-                        out,
-                        "{}store {} {}, ptr {}",
-                        indent, llvm_ty, store_val, gep
-                    )
-                    .ok();
+                    store_ordinary_self_slot(backend, out, indent, (&gep, &slot_ty), &val);
                     backend
                         .fun
                         .last_val_temps

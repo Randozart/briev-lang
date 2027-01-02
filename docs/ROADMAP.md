@@ -7,6 +7,11 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Returned records in object fields](plans/2027-01-02-144027-returned-struct-store.md).**
+#356 shares the inline copy between construction and ordinary member
+assignment. The emitted-module checker now resolves register definitions
+within the failing function, including for its own operand diagnostics.
+
 **[Collection count proofs](plans/2027-01-02-115435-collection-count-integration.md).**
 #347 covers compiler-managed growable collections on the signed 64-bit
 model. Checked literal updates and contiguous slices preserve exact counts.

@@ -1,3 +1,14 @@
+## 2027-01-02 — Returned struct assigned inside an object method (#356)
+
+At 5514ba0de, construction copied the record but a bare member assignment
+emitted `store ptr` with an integer handle. Casting that handle would still
+leave the trailing record fields stale. Both paths now copy the inline
+image. [Regression tests](tests/list_struct_return.rs) check a string field
+and a two-word record between sentinel fields. The verifier also mistook
+a reused register in an unrelated function for the producer. Internal
+line numbers now select the enclosing function, and an unknown location
+produces no speculative register trace.
+
 ## 2027-01-02 — Growable slices and discarded extraction (#347)
 
 After appending to a two-element list, native `xs[1:]` returned 15 instead

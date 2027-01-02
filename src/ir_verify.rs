@@ -148,8 +148,7 @@ fn render(
     // Name the enclosing function: the registers are local to it, and it is the
     // only "where in the program" this layer can honestly offer.
     let enclosing = function_range(ir, line_no)
-        .0
-        .checked_sub(1)
+        .map(|(start, _)| start - 1)
         .and_then(|idx| ir.lines().nth(idx))
         .map(|l| l.trim().to_string())
         .filter(|l| l.starts_with("define "));
@@ -165,10 +164,15 @@ fn render(
     )
 }
 
-/// The first `file:line:col: error: …` in the tool's output.
+/// Accept both the emitted-module checker’s `line N:` and LLVM’s file location.
 fn first_error(stderr: &str) -> (Option<usize>, String) {
     for raw in stderr.lines() {
         let line = raw.trim();
+        if let Some((number, _)) = line.strip_prefix("line ").and_then(|s| s.split_once(':'))
+            && let Ok(n) = number.parse::<usize>()
+        {
+            return (Some(n), line.to_owned());
+        }
         if !line.contains("error:") {
             continue;
         }
@@ -540,7 +544,9 @@ fn definition_trace(ir: &str, cause: &str, at_line: Option<usize>) -> String {
     // `%t36` in another. Searching the whole module found a definition 200 lines
     // away in a different function — a confident, wrong pointer, which is worse
     // than none. Confine the search to the enclosing `define … }` body.
-    let (lo, hi) = function_range(ir, at_line);
+    let Some((lo, hi)) = function_range(ir, at_line) else {
+        return String::new();
+    };
     let mut out = String::new();
     let mut seen: Vec<String> = Vec::new();
     let mut frontier = registers_in(cause);
@@ -615,32 +621,25 @@ fn find_definition(ir: &str, reg: &str, lo: usize, hi: usize) -> Option<(usize, 
 }
 
 /// The 1-based line bounds of the `define …` body containing `at_line`.
-/// Falls back to the whole module when the line is unknown or outside a function.
-fn function_range(ir: &str, at_line: Option<usize>) -> (usize, usize) {
-    let Some(target) = at_line else {
-        return (1, usize::MAX);
-    };
-    let lines: Vec<&str> = ir.lines().collect();
-    let mut start = 1;
-    for (idx, line) in lines.iter().enumerate() {
-        if idx + 1 > target {
-            break;
-        }
+/// 2027-01-02 (#356): without a containing function a local register has
+/// no identity. Keep this boundary until the verifier supplies scoped values.
+fn function_range(ir: &str, at_line: Option<usize>) -> Option<(usize, usize)> {
+    let target = at_line?;
+    let mut start = None;
+    for (idx, line) in ir.lines().enumerate() {
+        let line = line.trim_start();
         if line.starts_with("define ") {
-            start = idx + 1;
+            start = Some(idx + 1);
+        }
+        if line.starts_with('}') {
+            if let Some(lo) = start.take()
+                && (lo..=idx + 1).contains(&target)
+            {
+                return Some((lo, idx + 1));
+            }
         }
     }
-    let mut end = lines.len();
-    for (idx, line) in lines.iter().enumerate() {
-        if idx + 1 <= start {
-            continue;
-        }
-        if line.starts_with("define ") {
-            end = idx;
-            break;
-        }
-    }
-    (start, end)
+    None
 }
 
 /// The offending line with one line of context either side, indented, so the
@@ -715,6 +714,21 @@ mod tests {
         assert!(trace.contains("%t36 is defined at line 4"), "{trace}");
         assert!(trace.contains("load i64, ptr %t20"), "{trace}");
         assert!(trace.contains("%t20 is defined at line 3"), "{trace}");
+    }
+
+    #[test]
+    fn internal_operand_error_locates_the_correct_register_definition() {
+        let ir = "define void @first() {\n  %t27 = add i64 1, 2\n  ret void\n}\n\ndefine void @second(ptr %dst) {\n  %t27 = add i64 3, 4\n  store ptr %t27, ptr %dst\n  ret void\n}\n";
+        let IrVerify::Invalid(message) = verify_llvm_ir(ir, "case.bv", "case.ll") else {
+            panic!("mistyped store accepted");
+        };
+        assert!(message.contains("@second("), "{message}");
+        assert!(message.contains("%t27 is defined at line 7"), "{message}");
+        assert!(message.contains("store ptr %t27"), "{message}");
+        assert!(!message.contains("add i64 1, 2"), "{message}");
+        for location in [None, Some(0), Some(5), Some(99)] {
+            assert!(definition_trace(ir, "%t27", location).is_empty());
+        }
     }
 
     #[test]

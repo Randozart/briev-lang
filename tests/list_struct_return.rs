@@ -77,3 +77,11 @@ fn reflected_local_address_round_trips() {
         verify_mode(hir, "reflected_local_address", b"originalruntime");
     }
 }
+
+#[test]
+fn member_assignment_copies_the_entire_returned_record() {
+    for hir in [false, true] {
+        verify_mode(hir, "returned_struct_member", b"new\n");
+        verify_mode(hir, "returned_struct_offset", b"11\n7\n11\n13\n");
+    }
+}

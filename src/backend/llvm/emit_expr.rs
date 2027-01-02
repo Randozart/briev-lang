@@ -5739,17 +5739,16 @@ impl LlvmBackend {
         .ok();
     }
 
-    /// 2026-11-03: physical pointer slots need pointers, while aggregate slots
-    /// contain an image rather than its address carrier. Load the whole image
-    /// before storing to preserve overlap. Retire with unified destination stores.
-    pub(super) fn emit_non_scalar_store(
+    /// 2027-01-02 (#356): constructors and member writes must agree on
+    /// inline storage. Snapshot the source before writing even on overlap.
+    /// Retire when all stores consume a common destination description.
+    pub(super) fn store_inline_struct(
         &mut self,
         out: &mut String,
         indent: &str,
-        target: (&str, &Type, &str),
+        (destination, ty): (&str, &Type),
         value: &TypedRegister,
     ) -> bool {
-        let (destination, ty, layout) = target;
         if let Some(bytes) = self.inline_struct_bytes(ty) {
             let source = self.pointer_from_handle(out, indent, &value.name);
             let image = self.fun.gen_reg();
@@ -5763,6 +5762,23 @@ impl LlvmBackend {
                 "{indent}store [{bytes} x i8] {image}, ptr {destination}, align 1"
             )
             .ok();
+            return true;
+        }
+        false
+    }
+
+    /// 2026-11-03: physical pointer slots need pointers, while aggregate slots
+    /// contain an image rather than its address carrier. Load the whole image
+    /// before storing to preserve overlap. Retire with unified destination stores.
+    pub(super) fn emit_non_scalar_store(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        target: (&str, &Type, &str),
+        value: &TypedRegister,
+    ) -> bool {
+        let (destination, ty, layout) = target;
+        if self.store_inline_struct(out, indent, (destination, ty), value) {
             return true;
         }
         if layout == "i64" && matches!(ty, Type::Ptr(_) | Type::PtrConst(_)) {

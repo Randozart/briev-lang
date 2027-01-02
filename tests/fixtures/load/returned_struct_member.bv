@@ -1,0 +1,17 @@
+struct Config { model: String; limit: Int; };
+obj Chat {
+    cfg: Config;
+    defn configure(c: Config) [true][cfg.model == c.model] { cfg = c; };
+};
+defn make_config(name: String) [true][term.model == name] -> Config {
+    term Config { model: name, limit: 1 };
+};
+let done: Bool = false;
+node main [!done][done] {
+    let chat = Chat { cfg: make_config("old") };
+    let next = make_config("new");
+    chat.configure(next);
+    println!(chat.cfg.model);
+    done = true;
+    term;
+};

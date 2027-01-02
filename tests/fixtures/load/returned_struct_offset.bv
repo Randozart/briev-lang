@@ -1,0 +1,19 @@
+struct Pair { left: Int; right: Int; };
+obj Boxed {
+    before: Int;
+    pair: Pair;
+    after: Int;
+    defn replace(value: Pair) { pair = value; };
+};
+defn build_pair(n: Int) -> Pair { term Pair { left: n, right: n + 4 }; };
+let done: Bool = false;
+node entry [!done][done] {
+    let box = Boxed { before: 11, pair: build_pair(2), after: 13 };
+    box.replace(build_pair(7));
+    println!(box.before);
+    println!(box.pair.left);
+    println!(box.pair.right);
+    println!(box.after);
+    done = true;
+    term;
+};
