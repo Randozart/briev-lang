@@ -457,3 +457,42 @@ node entry [beginprogram][true] {
         1,
     );
 }
+
+#[test]
+fn growable_slice_and_extraction_preserve_payload_and_count() {
+    check_range_program(
+        r#"
+import "std/collections.bv";
+defn sample() -> Int {
+    let xs: List<Int> = [2,3];
+    xs <- 5;
+    let ys: List<Int> = xs[1:];
+    ~<- xs;
+    term ys.Count#() * 10 + ys[1] + xs.Count#();
+};
+endprogram sample();
+"#,
+        27,
+    );
+}
+
+#[test]
+fn packed_slice_survives_resize_and_helper_release() {
+    check_range_program(
+        r#"
+import "std/collections.bv";
+defn observe(xs: List<Bool>) -> Int {
+    when xs[0] && xs[1] == false && xs[2] { term xs.Count#(); };
+    term 0;
+};
+defn sample() -> Int {
+    let flags: List<Bool> = [false,true,true,false];
+    let part: List<Bool> = flags[1:4:2];
+    part <- true;
+    term observe(part);
+};
+endprogram sample();
+"#,
+        3,
+    );
+}

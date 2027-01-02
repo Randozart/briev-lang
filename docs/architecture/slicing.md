@@ -3,7 +3,20 @@
 **Recorded 2026-10-09.** Commits: `e5f523e0` (strided slice unblock), `6b995f1b`
 (contiguous slice → zero-copy view).
 
-## The core fact: `List` and a column share a layout
+## Owned growable slices (2027-01-02)
+
+For a growable collection, the emitted-call liveness fixed point retains
+[`coll_slice_owned`](../../lib/std/coll_arena.bv). The caller supplies the
+stride of the same LLVM element type used for pointer indexing and the
+target word reservation used by growth. The helper clamps the exclusive
+stop to the logical count, including when the upper bound is omitted.
+It copies packed elements and reserves enough space for the resize copy.
+The header and data point to allocation bases compatible with arena-aware
+release. Never adopt an interior pointer from a length-prefixed gather.
+This is a lowering choice. The [proof rules](verifier-arithmetic.md)
+conservatively retain possible aliasing across slices.
+
+## Contiguous state columns and compatible element storage
 
 A 1-D vector state column is `[N x elem]`. A `List<elem>` handle (the boxed
 Tier-List ABI) is a 24-byte header:
@@ -12,10 +25,9 @@ Tier-List ABI) is a 24-byte header:
 { base_ptr : ptr, cap : i64, len : i64 }
 ```
 
-and `sub[i]` reads **slot `i+1`** off `base_ptr` (slot 0 is the length header;
-see `emit_expr.rs` Ptr-Index, the `is_list_type` → `+1` offset). Because a
-`Vector<N>` column is *exactly* the `[N x elem]` array the header would point
-at, a slice of the column is a **pointer rebase + length** — no data movement.
+The data pointer addresses element zero. The length lives in the header.
+A compatible column can supply that address by rebasing its pointer without
+moving data. The separate length-prefixed gather format is described below.
 
 That shared layout is what makes the view free. Without it (e.g. a strided or
 2-D slice) the compiler must gather.

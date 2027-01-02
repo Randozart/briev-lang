@@ -805,6 +805,88 @@ fn measure_versions_require_preservation_on_every_loop_path() {
 }
 
 #[test]
+fn collection_counts_follow_checked_operations() {
+    let (code, json) = run(include_str!("fixtures/verification_collection_counts.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "size_int",
+        "mixed_growth",
+        "max_walk",
+        "count_scalar",
+        "mixed_slice",
+        "resize_copy",
+        "size_row",
+        "last_int",
+        "last_row",
+        "walk_rows",
+        "appended",
+        "removed",
+        "sliced",
+        "empty_slice",
+        "updated_slice",
+        "append_twice",
+        "remove_last",
+        "bounds_early",
+        "empty_walk",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{}", entry(name));
+    }
+    for name in ["walk_rows", "empty_walk", "max_walk"] {
+        let obligations = entry(name)["obligations"].as_array().unwrap();
+        for phase in ["init", "preserve", "exit"] {
+            assert!(
+                obligations.iter().any(|o| {
+                    o["name"] == format!("{name}_{phase}") && o["verdict"] == "proven"
+                })
+            );
+        }
+    }
+    assert_eq!(code, 1);
+    assert!(report["violated"].as_array().unwrap().iter().any(|v| {
+        v["name"] == "wrong_append" && v["reason"].as_str().unwrap().contains("term = 1")
+    }));
+    for name in ["wrong_append", "past_end"] {
+        assert_eq!(entry(name)["obligations"][0]["verdict"], "violated");
+    }
+    assert_eq!(
+        entry("overflow_count")["obligations"][0]["verdict"],
+        "unproven"
+    );
+    assert!(
+        entry("wrong_early")["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| { o["name"] == "wrong_early_return_loop" && o["verdict"] != "proven" })
+    );
+    for name in [
+        "stale_count",
+        "mixed_shrink",
+        "inclusive_empty",
+        "outside_read",
+        "shadow_walk",
+        "resize_view",
+        "backward_slice",
+        "stale_call",
+        "invalid_index",
+        "changed_rows",
+        "underflow_pop",
+        "invalid_slice",
+        "strided",
+        "view_write",
+        "lookalike",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{}",
+            entry(name)
+        );
+    }
+}
+
+#[test]
 fn aggregate_measures_follow_bindings_and_reject_ambiguous_writes() {
     let (code, json) = run(include_str!("fixtures/verification_aggregate_measures.bv"));
     let report: serde_json::Value = serde_json::from_str(&json).unwrap();

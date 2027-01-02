@@ -59,3 +59,34 @@ defn coll_alloc(bytes: Int) -> Int {
     };
     term Alloc#(need, Malloc) as Int;
 };
+
+// 2027-01-02 (#347): a growable slice owns both allocation bases so growth
+// and destruction use the same contract as a scaffolded collection. Replace
+// with a borrowed view only when the consumer proves it cannot escape or grow.
+// Reserve whole slots for coll_resize, but copy the actual packed element width.
+out defn coll_slice_owned(handle: Int, lo: Int, hi: Int, step: Int, width: Int, slot: Int) -> Int {
+    let n: Int = Load#(handle + 16, 8);
+    let data: Int = Load#(handle, 8);
+    let start: Int = lo;
+    when start < 0 { start = 0; };
+    let stop: Int = hi;
+    when stop > n { stop = n; };
+    let stride: Int = step;
+    when stride < 1 { stride = 1; };
+    let count: Int = 0;
+    when stop > start && stride > 0 { count = 1 + (stop - start - 1) / stride; };
+    let result: Int = coll_alloc(24);
+    let buffer: Int = 0;
+    when count > 0 {
+        let reserved: Int = slot;
+        when width > reserved { reserved = width; };
+        buffer = coll_alloc(count * reserved);
+        foreach i in 0..count {
+            Copy#(buffer + i * width, data + (start + i * stride) * width, width);
+        };
+    };
+    Store#(result, buffer, 8);
+    Store#(result + 8, count, 8);
+    Store#(result + 16, count, 8);
+    term result;
+};

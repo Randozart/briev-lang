@@ -1,3 +1,14 @@
+## 2027-01-02 — Growable slices and discarded extraction (#347)
+
+After appending to a two-element list, native `xs[1:]` returned 15 instead
+of 2. A Boolean slice passed to a helper aborted during release. The
+column gather read capacity and word-sized elements and installed a pointer
+inside an allocation. The [owned slice](lib/std/coll_arena.bv) reads length,
+copies elements at the target stride and retains both allocation bases.
+The interpreter also removed the entire source binding on `~<- xs`.
+[Execution regressions](tests/interpreter_corpus_parity.rs) check counts,
+payload, growth and release separately from the contract proofs.
+
 ## 2027-01-02 — Signed wraparound invalidated verifier order proofs (#353)
 
 At 7307f6c28 the body verifier proved `n + 1 > 0` for all nonnegative
