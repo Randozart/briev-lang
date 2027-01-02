@@ -4,6 +4,7 @@
 //! 2026-12-31 (#346) Project one immutable read into an independent scalar
 //! proof. Never publish a scalarized signature to ordinary callers. Retire
 //! this bridge when the verifier accepts typed HIR projection terms.
+mod counts;
 mod measures;
 mod scopes;
 
@@ -220,6 +221,9 @@ impl<'a> Projections<'a> {
         let c = self.declarations.get(index).copied().flatten()?;
         if !d.type_params.is_empty() || d.variadic_param.is_some() || !d.contract.explicit {
             return None;
+        }
+        if let Some(counts) = self.parameter_count(c, d) {
+            return Some(TopLevel::Definition(counts));
         }
         if let Some(name) = self.preserved_parameter(c) {
             let mut projected = d.clone();

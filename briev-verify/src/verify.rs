@@ -3124,6 +3124,16 @@ fn infer_invariant(
     candidates.push(binop(BinaryOpKind::Le, loop_var.clone(), bound.clone()));
     candidates.push(binop(BinaryOpKind::Ge, loop_var.clone(), lower.clone()));
 
+    // #347: a known trip bound (including zero) can matter at exit. Treat
+    // it as a candidate, not an assumption: run both induction checks below.
+    let mut entry = Vec::new();
+    split_conjuncts(&contract.pre_condition, &mut entry);
+    candidates.extend(entry.into_iter().filter(|fact| {
+        matches!(fact, Expr::BinaryOp(BinaryOpKind::Eq, a, b)
+            if (a.as_ref() == bound && matches!(**b, Expr::Decimal(_)))
+                || (b.as_ref() == bound && matches!(**a, Expr::Decimal(_))))
+    }));
+
     let within = if inclusive {
         binop(BinaryOpKind::Le, loop_var.clone(), bound.clone())
     } else {

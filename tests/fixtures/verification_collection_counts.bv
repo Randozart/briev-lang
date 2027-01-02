@@ -1,0 +1,123 @@
+import "std/collections.bv";
+struct Row { id: Int; };
+defn size_int(xs: List<Int>) [true][term >= 0] -> Int { term xs.Count#(); };
+defn size_row(xs: List<Row>) [true][term >= 0] -> Int { term xs.Count#(); };
+defn last_int(xs: List<Int>) [xs.Count#() > 0][term >= 0 && term < xs.Count#()] -> Int {
+    term xs.Count#() - 1;
+};
+defn last_row(xs: List<Row>) [xs.Count#() > 0][term >= 0 && term < xs.Count#()] -> Int {
+    term xs.Count#() - 1;
+};
+defn walk_rows(xs: List<Row>) [true][term == xs.Count#()] -> Int {
+    let n: Int = 0;
+    foreach i in 0..xs.Count#() { n = n + 1; };
+    term n;
+};
+defn observe_count(xs: List<Int>) -> Int { term xs.Count#(); };
+defn appended() [true][term == 1] -> Int {
+    let xs: List<Int> = [];
+    xs <- 42;
+    observe_count(xs);
+    term xs.Count#();
+};
+defn removed() [true][term == 1] -> Int {
+    let xs: List<Int> = [2,3];
+    ~<- xs;
+    term xs.Count#();
+};
+defn sliced() [true][term == 2] -> Int {
+    let xs: List<Int> = [1,2,3,4];
+    let ys: List<Int> = xs[1:3];
+    term ys.Count#();
+};
+defn empty_slice() [true][term == 0] -> Int {
+    let xs: List<Int> = [1,2];
+    let ys: List<Int> = xs[2:2];
+    term ys.Count#();
+};
+defn wrong_append() [true][term == 0] -> Int {
+    let xs: List<Int> = [];
+    xs <- 9;
+    term xs.Count#();
+};
+defn stale_count() [true][term == 1] -> Int {
+    let xs: List<Int> = [1];
+    let ys: List<Int> = xs;
+    ys <- 2;
+    term xs.Count#();
+};
+defn invalid_index() [true][term == 1] -> Int {
+    let xs: List<Int> = [1];
+    xs[1] = 4;
+    term xs.Count#();
+};
+defn past_end(xs: List<Int>) [true][term < xs.Count#()] -> Int { term xs.Count#(); };
+defn changed_rows(xs: List<Int>) [true][term == xs.Count#()] -> Int {
+    let n: Int = 0;
+    foreach i in 0..xs.Count#() { xs <- 1; n = n + 1; };
+    term n;
+};
+defn bounds_early(xs: List<Row>) [true][term >= 0] -> Int {
+    foreach i in 0..xs.Count#() { when i == 2 { term i; }; };
+    term 0;
+};
+defn overflow_count(xs: List<Int>) [true][term > 0] -> Int { term xs.Count#() + 1; };
+defn underflow_pop() [true][term == 0] -> Int {
+    let xs: List<Int> = [];
+    ~<- xs;
+    term xs.Count#();
+};
+defn invalid_slice() [true][term == 3] -> Int {
+    let xs: List<Int> = [2,3];
+    let ys: List<Int> = xs[0:3];
+    term ys.Count#();
+};
+defn strided() [true][term == 3] -> Int {
+    let xs: List<Int> = [2,3,4];
+    let ys: List<Int> = xs[0:3:2];
+    term ys.Count#();
+};
+defn view_write() [true][term == 2] -> Int {
+    let xs: List<Int> = [2,3];
+    let ys: List<Int> = xs[0:1];
+    xs <- 4;
+    term ys.Count#();
+};
+defn updated_slice() [true][term == 2] -> Int {
+    let xs: List<Int> = [1,2];
+    xs <- 3;
+    let ys: List<Int> = xs[1:];
+    term ys.Count#();
+};
+obj Pretender { value: Int; defn count() -> Int { term value; }; };
+defn lookalike(p: Pretender) [true][term >= 0] -> Int { term p.count(); };
+defn wrong_early(xs: List<Row>) [true][term == xs.Count#()] -> Int {
+    let n: Int = 0;
+    foreach i in 0..xs.Count#() {
+        when i == 0 { term 0; };
+        n = n + 1;
+    };
+    term n;
+};
+defn empty_walk(xs: List<Int>) [xs.Count#() == 0][term == 0] -> Int {
+    let n: Int = 0;
+    foreach i in 0..xs.Count#() { n = n + 1; };
+    term n;
+};
+defn append_twice() [true][term == 3] -> Int {
+    let xs: List<Int> = [4];
+    xs <- 5;
+    xs <- 6;
+    term xs.Count#();
+};
+defn remove_last() [true][term == 0] -> Int {
+    let xs: List<Int> = [4];
+    ~<- xs;
+    term xs.Count#();
+};
+defn mutate(xs: List<Int>) -> Int { xs <- 9; term xs.Count#(); };
+defn stale_call() [true][term == 1] -> Int {
+    let xs: List<Int> = [1];
+    mutate(xs);
+    term xs.Count#();
+};

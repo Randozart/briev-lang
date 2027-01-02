@@ -64,6 +64,7 @@ impl Projections<'_> {
                 local_key(binding),
                 Sequence {
                     literal: expr,
+                    view: false,
                     count,
                 },
             )]),
@@ -401,6 +402,7 @@ fn inert_literal(expr: &HirExpr) -> bool {
 struct Sequence<'a> {
     literal: &'a HirExpr,
     count: usize,
+    view: bool,
 }
 
 struct MeasureFlow<'a, 'p> {
@@ -436,9 +438,26 @@ impl<'a> MeasureFlow<'a, '_> {
         if let Some(seq) = self.sequence(expr) {
             return Some(seq);
         }
+        if let E::Slice {
+            array,
+            start,
+            end,
+            stride: None,
+        } = &expr.kind
+        {
+            self.projections.count_element(self.ty)?;
+            let mut view = self.sequence(array)?;
+            let lo = self.offset(start.as_deref(), 0)?;
+            let hi = self.offset(end.as_deref(), view.count)?;
+            (hi <= view.count).then_some(())?;
+            view.count = hi.checked_sub(lo)?;
+            view.view = true;
+            return Some(view);
+        }
         let (_, count) = self.projections.measure(self.ty, expr, self.result)?;
         Some(Sequence {
             literal: expr,
+            view: false,
             count,
         })
     }
@@ -483,8 +502,52 @@ impl<'a> MeasureFlow<'a, '_> {
         Some(())
     }
 
+    fn offset(&self, value: Option<&HirExpr>, default: usize) -> Option<usize> {
+        let Some(v) = value else { return Some(default) };
+        let E::Literal(HirLiteral::Int(n)) = v.kind else {
+            return None;
+        };
+        self.projections.scalar(&Type::int(), v).then_some(())?;
+        usize::try_from(n).ok()
+    }
+
+    // #347: only the compiler-managed growable scaffold, on normal return.
+    // Copies and contiguous views share the literal's storage identity. Never
+    // update a count through an alias, or resize a slice after its base dies.
+    fn resize(&mut self, receiver: &HirExpr, insert: Option<&HirExpr>) -> Option<()> {
+        let element = self.projections.count_element(self.ty)?;
+        let key = self.key(receiver)?.clone();
+        let version = self.sequences.get(&key)?;
+        if version.view
+            || self
+                .sequences
+                .iter()
+                .any(|(k, s)| k != &key && s.literal.id == version.literal.id)
+        {
+            return None;
+        }
+        let count = match insert {
+            Some(v) if self.scalar_value(element, v) => version.count.checked_add(1)?,
+            None => version.count.checked_sub(1)?,
+            _ => return None,
+        };
+        i64::try_from(count).ok()?;
+        self.sequences.get_mut(&key)?.count = count;
+        Some(())
+    }
+
     fn step(&mut self, stmt: &'a HirStmt) -> Option<()> {
         match &stmt.kind {
+            S::ArrowAssign {
+                target: Some(lhs),
+                value,
+                consume: false,
+            } if self.bindings.write_targets.contains(&lhs.id) => self.resize(lhs, Some(value)),
+            S::ArrowAssign {
+                target: None,
+                value,
+                consume: true,
+            } => self.resize(value, None),
             S::Let { .. } => self.declare(stmt),
             S::Assign(target, rhs) if self.sequence(target).is_some() => {
                 let key = self.key(target)?.clone();
