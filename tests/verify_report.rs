@@ -1048,3 +1048,26 @@ fn signed_order_proofs_respect_wrapping_and_zero_factors() {
         );
     }
 }
+
+#[test]
+fn word_order_requires_nonwrapping_bounds() {
+    let (code, json) = run(
+        "defn increment(n: Int) [n >= 0][term > 0] -> Int { term n + 1; };
+         defn maximum(n: Int) [n == 9223372036854775807][term > 0] -> Int { term n + 1; };
+         defn safe(n: Int) [n >= 0 && n < 9223372036854775807][term > 0] -> Int { term n + 1; };
+         defn doubling(n: Int) [n >= 0][term >= n] -> Int { term n * 2; };
+         defn bounded(n: Int) [n >= 0 && n <= 12][term >= n] -> Int { term n * 2; };",
+    );
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    for (name, expected) in [
+        ("increment", "unproven"),
+        ("maximum", "violated"),
+        ("safe", "proven"),
+        ("doubling", "unproven"),
+        ("bounded", "proven"),
+    ] {
+        let entry = declaration(&report, name);
+        assert_eq!(entry["obligations"][0]["verdict"], expected, "{entry}");
+    }
+}

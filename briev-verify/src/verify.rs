@@ -2766,19 +2766,20 @@ fn rel_verdict(
     // Identifier-vs-constant: decide through the path's interval bounds.
     // The other side may be a folded constant term (`1 << 24`) as well as a
     // plain literal, so both spellings resolve through `try_to_literal`.
-    if let (SymbolicValue::Identifier(name), Some(v)) = (lv, rv.try_to_literal()) {
+    if let SymbolicValue::Identifier(name) = lv
+        && let Some(v) = rv.try_to_literal()
+    {
         return ident_verdict(op, name, v, false, bounds);
     }
-    if let (Some(v), SymbolicValue::Identifier(name)) = (lv.try_to_literal(), rv) {
+    if let SymbolicValue::Identifier(name) = rv
+        && let Some(v) = lv.try_to_literal()
+    {
         return ident_verdict(op, name, v, true, bounds);
     }
     // Masked value vs literal: `x & M` with `M >= 0` lies in `[0, M]`, which
     // decides the uint-range postconditions (`term <= MASK32`) without a solver.
-    if let (Some(bound), SymbolicValue::Literal(v, _)) = (mask_bound(lv), rv) {
-        return interval_verdict(op, bound, *v, false);
-    }
-    if let (Some(bound), SymbolicValue::Literal(v, _)) = (mask_bound(rv), lv) {
-        return interval_verdict(op, bound, *v, true);
+    if let Some((bound, limit, flipped)) = masked_comparison(lv, rv) {
+        return interval_verdict(op, bound, limit, flipped);
     }
     // Non-negativity of bit composition, for `x >= 0` goals only.
     //
@@ -2786,13 +2787,21 @@ fn rel_verdict(
     // clear in each, so the OR cannot set it. `(x & m) << k >= 0` holds when the
     // shifted maximum still fits below the sign bit — a *checked* shift, because
     // wrapping shift can otherwise push a positive value negative.
-    if matches!(op, BinaryOpKind::Ge)
+    if op == BinaryOpKind::Ge
         && rv.try_to_literal().is_some_and(|limit| limit <= 0)
         && non_negative_bound(lv, bounds).is_some()
     {
         return ProofVerdict::Holds;
     }
     ProofVerdict::Undecided
+}
+
+fn masked_comparison(lv: &SymbolicValue, rv: &SymbolicValue) -> Option<(Bound, i64, bool)> {
+    match (lv, rv) {
+        (_, SymbolicValue::Literal(v, _)) => Some((mask_bound(lv)?, *v, false)),
+        (SymbolicValue::Literal(v, _), _) => Some((mask_bound(rv)?, *v, true)),
+        _ => None,
+    }
 }
 
 /// 2027-01-02 (#353, supersedes #200's unguarded sign rules).
@@ -4991,6 +5000,81 @@ mod wrapping_comparison_tests {
 
     fn binary(op: &str, a: SymbolicValue, b: SymbolicValue) -> SymbolicValue {
         Binary(op.into(), Box::new(a), Box::new(b))
+    }
+
+    #[test]
+    fn wrapping_ranges_cannot_discharge_or_refute_ordering() {
+        let n = Identifier("n".into());
+        let bounds = HashMap::from([(
+            "n".into(),
+            Bound {
+                lower: 0,
+                upper: i64::MAX,
+            },
+        )]);
+        let increment = binary("+", n.clone(), lit(1));
+        for op in [Gt, Ge, Lt, Le] {
+            assert_eq!(
+                rel_verdict(op, &increment, &lit(0), &bounds),
+                Undecided,
+                "{op:?}"
+            );
+        }
+        for (op, k) in [("+", 1), ("*", 2)] {
+            let value = binary(op, n.clone(), lit(k));
+            assert_eq!(rel_verdict(Ge, &value, &n, &bounds), Undecided);
+            assert_eq!(rel_verdict(Ge, &value, &lit(0), &bounds), Undecided);
+        }
+    }
+
+    #[test]
+    fn signed_endpoints_and_masked_offsets_are_checked() {
+        let n = Identifier("n".into());
+        let bounds = HashMap::from([(
+            "n".into(),
+            Bound {
+                lower: i64::MIN,
+                upper: 0,
+            },
+        )]);
+        for (op, k) in [("+", -1), ("*", -1)] {
+            let value = binary(op, n.clone(), lit(k));
+            assert_eq!(rel_verdict(Ge, &value, &lit(0), &bounds), Undecided);
+        }
+        let masked = binary("&", n, lit(255));
+        let safe = binary("+", masked.clone(), lit(i64::MAX - 255));
+        let wraps = binary("+", masked, lit(i64::MAX - 254));
+        assert_eq!(rel_verdict(Gt, &safe, &lit(0), &bounds), Holds);
+        assert_eq!(rel_verdict(Gt, &wraps, &lit(0), &bounds), Undecided);
+    }
+
+    #[test]
+    fn bounded_ordering_uses_the_actual_operation() {
+        let n = Identifier("n".into());
+        let bounds = HashMap::from([(
+            "n".into(),
+            Bound {
+                lower: 0,
+                upper: 10,
+            },
+        )]);
+        let sum = binary("+", n.clone(), lit(1));
+        assert_eq!(rel_verdict(Gt, &sum, &lit(0), &bounds), Holds);
+        assert_eq!(rel_verdict(Ge, &sum, &n, &bounds), Holds);
+        let double = binary("*", lit(2), n.clone());
+        assert_eq!(rel_verdict(Ge, &double, &n, &bounds), Holds);
+        let zero = binary("*", n.clone(), lit(0));
+        assert_ne!(rel_verdict(Ge, &zero, &n, &bounds), Holds);
+        let signed = HashMap::from([(
+            "n".into(),
+            Bound {
+                lower: -5,
+                upper: 2,
+            },
+        )]);
+        for value in [binary("+", n.clone(), lit(-1)), binary("*", n, lit(2))] {
+            assert_ne!(rel_verdict(Ge, &value, &lit(-5), &signed), Holds);
+        }
     }
 
     #[test]

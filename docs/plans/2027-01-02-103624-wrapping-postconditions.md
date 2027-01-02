@@ -39,3 +39,14 @@ in [0,1] independently exercises the multiplication rule.
 Final validation includes explicit ignored solver_boundary tests,
 issue313_const_shift_bounds, the signed-order CLI with Z3 unavailable
 and a comparison of both complete fixture reports by name and verdict.
+
+## 11:18 CET · Integrate concurrent PR #354
+
+PR #354 at c1eb46f76 independently implemented checked bounds and
+is the parent of #355. Integrate both histories to retain that
+dependency. Preserve its signed minimum, mask boundary, ordering and
+CLI cases, folded identifier comparisons and mask helper. Use the
+local equivalent interval implementation, combined rationale, flipped
+comparisons, solver tests and explicit negative controls. First tree
+8a74f680a passed quick (5230), conformance and full (6239). Repeat
+the gates on the merged tree before publishing.
