@@ -1,3 +1,13 @@
+## 2027-01-02 — Signed wraparound invalidated verifier order proofs (#353)
+
+At 7307f6c28 the body verifier proved `n + 1 > 0` for all nonnegative
+signed words while refuting the same claim at signed MAX. Saturated
+offset bounds hid wraparound. Separate sign shortcuts also accepted
+overflowing sums and products, a zero-capable multiplier and incorrect
+negative thresholds. Checked result intervals now gate these deductions.
+[Regression cases](tests/fixtures/verification_wrapping_order.bv) and
+[repair evidence](docs/plans/2027-01-02-103624-wrapping-postconditions.md).
+
 ## 2027-01-01 — Character count inherited the byte-length proof
 
 At 223484619 the verifier independently proved `term == s::Length`

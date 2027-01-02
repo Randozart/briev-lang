@@ -1,0 +1,14 @@
+defn overflow_scalar(n: Int) [n >= 0][term > 0] -> Int { term n + 1; };
+defn overflow_explicit(n: Int) [n == 9223372036854775807][term > 0] -> Int { term n + 1; };
+defn bounded(n: Int) [n >= 0 && n < 9223372036854775807][term > 0] -> Int { term n + 1; };
+defn unchecked_ge(n: Int) [n >= 0][term >= 0] -> Int { term n + 1; };
+defn unchecked_mono(n: Int) [n >= 0][term >= n] -> Int { term n + 1; };
+defn unchecked_product(n: Int) [n >= 0][term >= n] -> Int { term n * 2; };
+defn zero_product(n: Int) [n > 0][term >= n] -> Int { term n * 0; };
+defn negative_limit(n: Int) [n >= -4][term >= -4] -> Int { term n + (-3); };
+defn bounded_product(n: Int) [n >= 0 && n <= 4611686018427387903][term >= n] -> Int { term n * 2; };
+defn masked_wrap(n: Int) [true][term > 0] -> Int { term (n & 9223372036854775807) + 1; };
+defn safe_mask(n: Int) [true][term > 0] -> Int { term (n & 255) + 1; };
+defn variable_zero(n: Int, k: Int) [n >= 1 && n <= 10 && k >= 0 && k <= 1][term >= n] -> Int { term n * k; };
+defn negative_sum(n: Int, k: Int) [n >= -4 && n <= 0 && k >= -4 && k <= 0][term >= -4] -> Int { term n + k; };
+defn bounded_sum(n: Int, k: Int) [n >= 0 && n <= 10 && k >= 0 && k <= 20][term >= n] -> Int { term n + k; };

@@ -7,6 +7,21 @@ and multiplication use wrapping i64 arithmetic, matching
 `bvadd`/`bvsub`/`bvmul` encoding in `briev-verify/src/smt.rs`. This contract covers
 the verifier's current 64-bit integer model, not arbitrary target word widths.
 
+For symbolic sums and products, order comparisons require evidence
+that the mathematical range fits a signed 64-bit word. Check both sum
+endpoints and all four product corners. Compare the resulting interval
+with the requested limit, including when the constant is on the left.
+If an extremum overflows, defer the comparison to bit-vector reasoning
+or leave it unproven. Saturating an endpoint can hide a wrapped result.
+These checks apply equally to a masked operand plus a constant offset.
+
+With that range evidence, adding a nonnegative amount preserves the
+lower bound of the original operand. Multiplying a nonnegative value
+preserves that bound when the multiplier is at least one. For example,
+`n >= 0` alone cannot establish `n + 1 > 0`. Adding `n < 9223372036854775807`
+excludes the wrapping endpoint. A fixed input of signed MAX exposes
+the concrete violation. See the [signed order controls](../../tests/fixtures/verification_wrapping_order.bv).
+
 Literal division folds only when `checked_div` succeeds. Zero divisors and
 `MIN / -1` remain symbolic rather than panicking or inventing a native result.
 This is a local folding rule: SMT bitvector division is total, so retaining a

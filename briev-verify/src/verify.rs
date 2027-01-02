@@ -2758,25 +2758,19 @@ fn rel_verdict(
             _ => ProofVerdict::Undecided,
         };
     }
-    // 2026-12-02 (#200): additive/multiplicative bound discharge.
-    // `a + b >= a` from `b >= 0`; `a + b >= 0` from `a,b >= 0`;
-    // `a * k >= a` from `k >= 1 && a >= 0`. These are the general rules
-    // that make sum/mul postconditions provable without a solver.
-    if let Some(verdict) = additive_mul_verdict(op, lv, rv, bounds) {
+    if let Some(verdict) = arithmetic_verdict(op, lv, rv, bounds, false)
+        .or_else(|| arithmetic_verdict(op, rv, lv, bounds, true))
+    {
         return verdict;
     }
     // Identifier-vs-constant: decide through the path's interval bounds.
     // The other side may be a folded constant term (`1 << 24`) as well as a
     // plain literal, so both spellings resolve through `try_to_literal`.
-    if let SymbolicValue::Identifier(name) = lv {
-        if let Some(v) = rv.try_to_literal() {
-            return ident_verdict(op, name, v, false, bounds);
-        }
+    if let (SymbolicValue::Identifier(name), Some(v)) = (lv, rv.try_to_literal()) {
+        return ident_verdict(op, name, v, false, bounds);
     }
-    if let Some(v) = lv.try_to_literal() {
-        if let SymbolicValue::Identifier(name) = rv {
-            return ident_verdict(op, name, v, true, bounds);
-        }
+    if let (Some(v), SymbolicValue::Identifier(name)) = (lv.try_to_literal(), rv) {
+        return ident_verdict(op, name, v, true, bounds);
     }
     // Masked value vs literal: `x & M` with `M >= 0` lies in `[0, M]`, which
     // decides the uint-range postconditions (`term <= MASK32`) without a solver.
@@ -2786,182 +2780,63 @@ fn rel_verdict(
     if let (Some(bound), SymbolicValue::Literal(v, _)) = (mask_bound(rv), lv) {
         return interval_verdict(op, bound, *v, true);
     }
-    // Masked-plus-offset vs literal — the `mantissa_val` shape.
-    //
-    // `lv` is `(x & mask) + n` and `rv` is a literal `v`. Because
-    // `x & mask ∈ [0, mask]` for a non-negative mask, the whole expression
-    // lies in `[n, mask + n]` whenever `n >= 0`. That interval decides the
-    // comparison without a solver:
-    //   `Lt` holds when `mask + n < v`, refutes when `mask < v`.
-    //   `Le` holds when `mask + n <= v`, refutes when `mask > v`.
-    //   `Ge`/`Gt` are the mirrored lower-bound checks.
-    //
-    // Worked example (`mantissa_val`):
-    //   term = mant + 0x800000,  v = 1 << 24,  mant = bits & 0x7FFFFF
-    //   0x7FFFFF + 0x800000 = 16777215 < 16777216  ⇒  Holds.
-    if let SymbolicValue::Binary(add_op, inner_box, lit_sym_box) = lv {
-        if add_op.as_str() == "+" {
-            if let Some(offset) = lit_sym_box.try_to_literal() {
-                if offset >= 0 {
-                    if let Some(inner_bound) = value_bound(&inner_box, bounds) {
-                        // `rv` may be a literal or a foldable constant term such
-                        // as `1 << 24`; both denote an exact bound.
-                        if let Some(limit) = rv.try_to_literal() {
-                            let combined_max = inner_bound.upper.saturating_add(offset);
-                            // The reachable interval is [offset, combined_max].
-                            // Holds needs the whole interval on the true side,
-                            // refuted needs the whole interval on the false side,
-                            // and anything else stays undecided.
-                            match op {
-                                BinaryOpKind::Lt => {
-                                    return if combined_max < limit {
-                                        ProofVerdict::Holds
-                                    } else if inner_bound.lower.saturating_add(offset) >= limit {
-                                        ProofVerdict::Violated
-                                    } else {
-                                        ProofVerdict::Undecided
-                                    };
-                                }
-                                BinaryOpKind::Le => {
-                                    return if combined_max <= limit {
-                                        ProofVerdict::Holds
-                                    } else if inner_bound.lower.saturating_add(offset) > limit {
-                                        ProofVerdict::Violated
-                                    } else {
-                                        ProofVerdict::Undecided
-                                    };
-                                }
-                                BinaryOpKind::Ge => {
-                                    return if inner_bound.lower.saturating_add(offset) >= limit {
-                                        ProofVerdict::Holds
-                                    } else if combined_max < limit {
-                                        ProofVerdict::Violated
-                                    } else {
-                                        ProofVerdict::Undecided
-                                    };
-                                }
-                                BinaryOpKind::Gt => {
-                                    return if inner_bound.lower.saturating_add(offset) > limit {
-                                        ProofVerdict::Holds
-                                    } else if combined_max <= limit {
-                                        ProofVerdict::Violated
-                                    } else {
-                                        ProofVerdict::Undecided
-                                    };
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
     // Non-negativity of bit composition, for `x >= 0` goals only.
     //
     // `a | b >= 0` holds when both operands are non-negative: the sign bit is
     // clear in each, so the OR cannot set it. `(x & m) << k >= 0` holds when the
     // shifted maximum still fits below the sign bit — a *checked* shift, because
     // wrapping shift can otherwise push a positive value negative.
-    if matches!(op, BinaryOpKind::Ge) {
-        if let Some(limit) = rv.try_to_literal() {
-            if limit <= 0 {
-                if let Some(bound) = non_negative_bound(lv, bounds) {
-                    if bound.lower >= 0 {
-                        return ProofVerdict::Holds;
-                    }
-                }
-            }
-        }
+    if matches!(op, BinaryOpKind::Ge)
+        && rv.try_to_literal().is_some_and(|limit| limit <= 0)
+        && non_negative_bound(lv, bounds).is_some()
+    {
+        return ProofVerdict::Holds;
     }
     ProofVerdict::Undecided
 }
 
-/// 2026-12-02 (#200): additive/multiplicative bound discharge.
-///
-/// When the left side is a sum `a + b` or product `a * k` and the right side
-/// is a variable or literal, discharge the comparison using the operand
-/// bounds:
-///   * `a + b >= a` from `b >= 0` (additive monotonicity)
-///   * `a + b >= b` from `a >= 0`
-///   * `a + b >= 0` from `a >= 0 && b >= 0` (non-negativity preservation)
-///   * `a * k >= a` from `k >= 1 && a >= 0` (multiplicative monotonicity)
-///   * `a * k >= 0` from `a >= 0 && k >= 0`
-///
-/// These are the general rules that make sum/mul postconditions provable
-/// without a solver. The left operand is decomposed; the right operand is
-/// matched against one of the operands or a literal.
-fn additive_mul_verdict(
+/// 2027-01-02 (#353, supersedes #200's unguarded sign rules).
+/// Ordering facts about sums and products require a non-wrapping range.
+/// Otherwise defer to the bit-vector solver. This includes masked offsets:
+/// (bits & 0x7fffff) + 0x800000 fits below 1 << 24, but MAX + 1 wraps.
+fn arithmetic_verdict(
     op: BinaryOpKind,
-    lv: &SymbolicValue,
-    rv: &SymbolicValue,
+    expression: &SymbolicValue,
+    other: &SymbolicValue,
     bounds: &HashMap<String, Bound>,
+    flipped: bool,
 ) -> Option<ProofVerdict> {
-    let SymbolicValue::Binary(bin_op, l, r) = lv else {
+    let SymbolicValue::Binary(operator, left, right) = expression else {
         return None;
     };
-    if bin_op.as_str() != "+" && bin_op.as_str() != "*" {
+    let a = value_bound(left, bounds)?;
+    let b = value_bound(right, bounds)?;
+    let result = match operator.as_str() {
+        "+" => a.checked_sum(b)?,
+        "*" => a.checked_product(b)?,
+        _ => return None,
+    };
+    if let Some(limit) = other.try_to_literal() {
+        return Some(interval_verdict(op, result, limit, flipped));
+    }
+    let ge = if flipped {
+        BinaryOpKind::Le
+    } else {
+        BinaryOpKind::Ge
+    };
+    if op != ge || !matches!(other, SymbolicValue::Identifier(_)) {
         return None;
     }
-    // Get bounds for the left and right operands of the sum/product.
-    let lb = value_bound(l, bounds)?;
-    let rb = value_bound(r, bounds)?;
-    match op {
-        BinaryOpKind::Ge => {
-            // `a + b >= a` from `b >= 0`
-            if matches!(rv, SymbolicValue::Identifier(_)) {
-                if let SymbolicValue::Identifier(name) = rv {
-                    if name == l_name(l) {
-                        return Some(if rb.lower >= 0 {
-                            ProofVerdict::Holds
-                        } else {
-                            ProofVerdict::Undecided
-                        });
-                    }
-                    if name == l_name(r) {
-                        return Some(if lb.lower >= 0 {
-                            ProofVerdict::Holds
-                        } else {
-                            ProofVerdict::Undecided
-                        });
-                    }
-                }
-            }
-            // `a + b >= 0` from `a >= 0 && b >= 0`
-            if let Some(v) = rv.try_to_literal() {
-                if v <= 0 && lb.lower >= v && rb.lower >= v {
-                    return Some(ProofVerdict::Holds);
-                }
-            }
-            // `a * k >= a` from `k >= 1 && a >= 0`
-            if matches!(rv, SymbolicValue::Identifier(_)) {
-                if let SymbolicValue::Identifier(name) = rv {
-                    if name == l_name(l) {
-                        return Some(if lb.lower >= 0 && rb.lower >= 1 {
-                            ProofVerdict::Holds
-                        } else {
-                            ProofVerdict::Undecided
-                        });
-                    }
-                }
-            }
-            if let Some(v) = rv.try_to_literal() {
-                if v <= 0 && lb.lower >= v && rb.lower >= v {
-                    return Some(ProofVerdict::Holds);
-                }
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-/// Extract the identifier name from a symbolic operand (for matching).
-fn l_name(v: &SymbolicValue) -> &str {
-    match v {
-        SymbolicValue::Identifier(name) => name.as_str(),
-        _ => "",
-    }
+    // a + b >= a needs b >= 0. For a * b >= a, zero is not a
+    // sufficient multiplier. Check either operand order independently.
+    let preserves = |base: Bound, factor: Bound| match operator.as_str() {
+        "+" => factor.lower >= 0,
+        "*" => base.lower >= 0 && factor.lower >= 1,
+        _ => false,
+    };
+    let holds = (structural_eq(left, other) && preserves(a, b))
+        || (structural_eq(right, other) && preserves(b, a));
+    holds.then_some(ProofVerdict::Holds)
 }
 
 /// An interval for a value built by bit composition, when it is provably
@@ -2977,7 +2852,8 @@ fn non_negative_bound(value: &SymbolicValue, bounds: &HashMap<String, Bound>) ->
             let b = non_negative_bound(r, bounds)?;
             (a.lower >= 0 && b.lower >= 0).then_some(Bound {
                 lower: 0,
-                upper: a.upper.max(b.upper),
+                // OR can combine different set bits from both operands.
+                upper: a.upper.saturating_add(b.upper),
             })
         }
         SymbolicValue::Binary(op, l, r) if op == "<<" => {
@@ -3005,16 +2881,12 @@ fn non_negative_bound(value: &SymbolicValue, bounds: &HashMap<String, Bound>) ->
 /// Returning `None` (rather than `Bound::FULL`) keeps the caller from treating
 /// "no information" as "the whole range is decided".
 fn value_bound(value: &SymbolicValue, bounds: &HashMap<String, Bound>) -> Option<Bound> {
-    if let Some(masked) = mask_bound(value) {
-        return Some(masked);
+    if let Some(n) = value.try_to_literal() {
+        return Some(Bound { lower: n, upper: n });
     }
     match value {
-        SymbolicValue::Literal(n, _) => Some(Bound {
-            lower: *n,
-            upper: *n,
-        }),
         SymbolicValue::Identifier(name) => bounds.get(name).copied(),
-        _ => None,
+        _ => mask_bound(value),
     }
 }
 
@@ -5104,6 +4976,111 @@ mod tautology_discharge_tests {
             "x == 0 || x == 1 must not be treated as exhaustive"
         );
         assert!(!report.violated.iter().any(|n| n.contains("f_int")));
+    }
+}
+
+#[cfg(test)]
+mod wrapping_comparison_tests {
+    use super::*;
+    use BinaryOpKind::{Ge, Gt, Le, Lt};
+    use ProofVerdict::{Holds, Undecided, Violated};
+    use SymbolicValue::{Binary, Identifier};
+    fn lit(n: i64) -> SymbolicValue {
+        SymbolicValue::int_literal(n)
+    }
+
+    fn binary(op: &str, a: SymbolicValue, b: SymbolicValue) -> SymbolicValue {
+        Binary(op.into(), Box::new(a), Box::new(b))
+    }
+
+    #[test]
+    fn comparisons_require_nonwrapping_extrema_before_solver_escalation() {
+        let n = Identifier("n".into());
+        let plus = binary("+", n.clone(), lit(1));
+        let times = binary("*", lit(2), n.clone());
+        let masked = binary("+", binary("&", n.clone(), lit(i64::MAX)), lit(1));
+        let mut bounds = HashMap::from([(
+            "n".into(),
+            Bound {
+                lower: 0,
+                upper: i64::MAX,
+            },
+        )]);
+        for expr in [&plus, &times, &masked] {
+            assert_eq!(rel_verdict(Gt, expr, &lit(0), &bounds), Undecided);
+            assert_eq!(rel_verdict(Ge, expr, &lit(0), &bounds), Undecided);
+            assert_eq!(rel_verdict(Le, expr, &lit(0), &bounds), Undecided);
+            assert_eq!(rel_verdict(Ge, expr, &n, &bounds), Undecided);
+        }
+        bounds.insert(
+            "n".into(),
+            Bound {
+                lower: 0,
+                upper: i64::MAX / 2,
+            },
+        );
+        assert_eq!(rel_verdict(Ge, &times, &n, &bounds), Holds);
+        assert_eq!(rel_verdict(Le, &n, &times, &bounds), Holds);
+        assert_eq!(rel_verdict(Lt, &lit(0), &plus, &bounds), Holds);
+        assert_eq!(rel_verdict(Ge, &plus, &lit(i64::MAX), &bounds), Violated);
+        bounds.insert(
+            "n".into(),
+            Bound {
+                lower: 0,
+                upper: i64::MAX - 1,
+            },
+        );
+        assert_eq!(rel_verdict(Gt, &plus, &lit(0), &bounds), Holds);
+    }
+
+    #[test]
+    fn disjoint_bits_can_exceed_either_operand() {
+        let bounds = HashMap::from([
+            ("a".into(), Bound { lower: 0, upper: 1 }),
+            ("b".into(), Bound { lower: 0, upper: 2 }),
+        ]);
+        let bits = binary("|", Identifier("a".into()), Identifier("b".into()));
+        assert_eq!(non_negative_bound(&bits, &bounds).unwrap().upper, 3);
+    }
+
+    #[test]
+    fn signed_corners_and_zero_factors_constrain_ordering() {
+        let n = Identifier("n".into());
+        let k = Identifier("k".into());
+        let bounds = HashMap::from([
+            (
+                "n".into(),
+                Bound {
+                    lower: 1,
+                    upper: 10,
+                },
+            ),
+            ("k".into(), Bound { lower: 0, upper: 1 }),
+        ]);
+        assert_eq!(
+            rel_verdict(Ge, &binary("*", n.clone(), k), &n, &bounds),
+            Undecided
+        );
+        let mixed = Bound {
+            lower: -4,
+            upper: 2,
+        };
+        assert_eq!(
+            mixed.checked_product(mixed),
+            Some(Bound {
+                lower: -8,
+                upper: 16
+            })
+        );
+        assert_eq!(
+            mixed.checked_sum(mixed),
+            Some(Bound {
+                lower: -8,
+                upper: 4
+            })
+        );
+        assert_eq!(mixed.checked_product(Bound::FULL), None);
+        assert_eq!(mixed.checked_sum(Bound::FULL), None);
     }
 }
 

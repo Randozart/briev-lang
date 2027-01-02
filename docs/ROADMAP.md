@@ -7,6 +7,13 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Signed order proofs](plans/2027-01-02-103624-wrapping-postconditions.md).**
+#353 removes the false universal increment proof blocking the #347
+overflow control. The verifier checks signed extrema before using
+addition or multiplication to establish order. The exact wrapping
+input still reports a violation. This resolves the arithmetic control
+only. Collection mutation and traversal remain separate #347 work.
+
 **[Different sequence types](plans/2027-01-02-091317-heterogeneous-sequence-effects.md).**
 #351 tracks sequences of different element types in one helper call.
 Each write uses the target's own slot bound. Terminal reads distinguish

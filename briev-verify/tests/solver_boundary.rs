@@ -97,3 +97,38 @@ fn wrapping_addition_cannot_prove_unbounded_monotonicity() {
     assert!(report.proven.is_empty(), "false proof: {:?}", report.proven);
     assert_eq!(report.unproven.len(), 1);
 }
+
+#[test]
+#[ignore = "requires a working Z3 executable; run explicitly for the solver-boundary gate"]
+fn signed_increment_distinguishes_the_wrapping_endpoint() {
+    assert!(is_z3_available(), "solver-boundary gate requires Z3");
+    use BinaryOpKind::{Add, And, Ge, Gt, Lt};
+    let binary = |op, l, r| Expr::BinaryOp(op, Box::new(l), Box::new(r));
+    let n = Expr::Identifier("n".into());
+    let positive = binary(
+        Gt,
+        binary(Add, n.clone(), Expr::Decimal(1)),
+        Expr::Decimal(0),
+    );
+    let domain = binary(Ge, n.clone(), Expr::Decimal(0));
+    let bounded = binary(And, domain.clone(), binary(Lt, n, Expr::Decimal(i64::MAX)));
+    let counterexample = |pre| {
+        binary(
+            And,
+            pre,
+            Expr::UnaryOp(
+                briev_verify::ast::UnaryOpKind::Not,
+                Box::new(positive.clone()),
+            ),
+        )
+    };
+    let params = [("n".into(), Type::int())];
+    assert!(matches!(
+        prove_smt(&counterexample(domain), &params),
+        SmtResult::Sat(_)
+    ));
+    assert!(matches!(
+        prove_smt(&counterexample(bounded), &params),
+        SmtResult::Unsat
+    ));
+}

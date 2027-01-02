@@ -81,6 +81,36 @@ impl Interval {
         (self.lower == self.upper).then_some(self.lower)
     }
 
+    /// 2027-01-02 #353. Saturation would drop wrapped results. Return a
+    /// hull only when the mathematical extrema both fit the signed word.
+    pub(super) fn checked_sum(self, rhs: Self) -> Option<Self> {
+        if self.is_empty() || rhs.is_empty() {
+            return None;
+        }
+        Some(Self {
+            lower: self.lower.checked_add(rhs.lower)?,
+            upper: self.upper.checked_add(rhs.upper)?,
+        })
+    }
+
+    /// The extrema of a product on a rectangle occur at its corners,
+    /// including the cross terms when either operand may be negative.
+    pub(super) fn checked_product(self, rhs: Self) -> Option<Self> {
+        if self.is_empty() || rhs.is_empty() {
+            return None;
+        }
+        let corners = [
+            self.lower.checked_mul(rhs.lower)?,
+            self.lower.checked_mul(rhs.upper)?,
+            self.upper.checked_mul(rhs.lower)?,
+            self.upper.checked_mul(rhs.upper)?,
+        ];
+        Some(Self {
+            lower: *corners.iter().min()?,
+            upper: *corners.iter().max()?,
+        })
+    }
+
     pub(super) fn intersect(self, other: Self) -> Self {
         Self {
             lower: self.lower.max(other.lower),

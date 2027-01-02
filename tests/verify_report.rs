@@ -1014,3 +1014,37 @@ fn different_sequence_types_keep_their_own_bounds_and_measures() {
         );
     }
 }
+
+#[test]
+fn signed_order_proofs_respect_wrapping_and_zero_factors() {
+    let (code, json) = run(include_str!("fixtures/verification_wrapping_order.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in ["bounded", "bounded_sum", "bounded_product", "safe_mask"] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    for name in ["overflow_explicit", "zero_product"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "violated",
+            "{name}"
+        );
+    }
+    for name in [
+        "overflow_scalar",
+        "unchecked_ge",
+        "unchecked_mono",
+        "unchecked_product",
+        "negative_limit",
+        "masked_wrap",
+        "variable_zero",
+        "negative_sum",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "unproven",
+            "{name}"
+        );
+    }
+}
