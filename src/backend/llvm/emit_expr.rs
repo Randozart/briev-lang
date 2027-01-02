@@ -5818,6 +5818,35 @@ impl LlvmBackend {
         .ok();
     }
 
+    /// 2027-01-02 (#356): implicit receiver slots and explicit fields share
+    /// inline images, but not pointer-slot conventions. Load before storing
+    /// for overlap. Fold into destination stores once both use one layout.
+    pub(super) fn emit_inline_struct_store(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        target: (&str, &Type),
+        value: &TypedRegister,
+    ) -> bool {
+        let (destination, ty) = target;
+        let Some(bytes) = self.inline_struct_bytes(ty) else {
+            return false;
+        };
+        let source = self.pointer_from_handle(out, indent, &value.name);
+        let image = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{image} = load [{bytes} x i8], ptr {source}, align 1"
+        )
+        .ok();
+        writeln!(
+            out,
+            "{indent}store [{bytes} x i8] {image}, ptr {destination}, align 1"
+        )
+        .ok();
+        true
+    }
+
     /// 2026-11-03: physical pointer slots need pointers, while aggregate slots
     /// contain an image rather than its address carrier. Load the whole image
     /// before storing to preserve overlap. Retire with unified destination stores.
@@ -5829,19 +5858,7 @@ impl LlvmBackend {
         value: &TypedRegister,
     ) -> bool {
         let (destination, ty, layout) = target;
-        if let Some(bytes) = self.inline_struct_bytes(ty) {
-            let source = self.pointer_from_handle(out, indent, &value.name);
-            let image = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{indent}{image} = load [{bytes} x i8], ptr {source}, align 1"
-            )
-            .ok();
-            writeln!(
-                out,
-                "{indent}store [{bytes} x i8] {image}, ptr {destination}, align 1"
-            )
-            .ok();
+        if self.emit_inline_struct_store(out, indent, (destination, ty), value) {
             return true;
         }
         if layout == "i64" && matches!(ty, Type::Ptr(_) | Type::PtrConst(_)) {

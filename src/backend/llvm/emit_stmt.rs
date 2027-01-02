@@ -3952,21 +3952,23 @@ pub(crate) fn emit_assign_statement(
                     } else {
                         backend.llvm_type(&slot_ty)
                     };
-                    let store_val = backend.coerce_scalar_store_value(
-                        out,
-                        indent,
-                        super::helpers::ScalarStoreValue {
-                            val: &val,
-                            want_ty: &slot_ty,
-                            slot_llvm_ty: &llvm_ty,
-                        },
-                    );
-                    writeln!(
-                        out,
-                        "{}store {} {}, ptr {}",
-                        indent, llvm_ty, store_val, gep
-                    )
-                    .ok();
+                    if !backend.emit_inline_struct_store(out, indent, (&gep, &slot_ty), &val) {
+                        let store_val = backend.coerce_scalar_store_value(
+                            out,
+                            indent,
+                            super::helpers::ScalarStoreValue {
+                                val: &val,
+                                want_ty: &slot_ty,
+                                slot_llvm_ty: &llvm_ty,
+                            },
+                        );
+                        writeln!(
+                            out,
+                            "{}store {} {}, ptr {}",
+                            indent, llvm_ty, store_val, gep
+                        )
+                        .ok();
+                    }
                     backend
                         .fun
                         .last_val_temps

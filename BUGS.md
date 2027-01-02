@@ -1,3 +1,12 @@
+## 2027-01-02 — Member assignment stored a handle instead of an inline struct (#356)
+
+An implicit receiver-field assignment sent an integer address carrier to
+`store ptr`. Even a pointer conversion would have overwritten only the first
+word. Member setters now use the same overlap-safe whole-image copy as
+explicit field stores, leaving scalar, packed and atomic stores unchanged.
+[Regression](tests/tier1/inline_struct_member_store.bv) checks both fields
+of a returned struct and the adjacent slots.
+
 ## 2027-01-02 — Signed wraparound invalidated verifier order proofs (#353)
 
 At 7307f6c28 the body verifier proved `n + 1 > 0` for all nonnegative
