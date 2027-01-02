@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Different sequence types](plans/2027-01-02-091317-heterogeneous-sequence-effects.md).**
+#351 tracks sequences of different element types in one helper call.
+Each write uses the target's own slot bound. Terminal reads distinguish
+list slots, UTF-8 bytes and Unicode scalar counts, including through
+copies, nested forwarding and finite loops.
+
 **[Mixed helper effects](plans/2027-01-02-082417-mixed-helper-effects.md).**
 #351 now accepts signed 64-bit words and Booleans alongside tracked
 sequences of a single type. Checked scalar values may be forwarded
@@ -431,9 +437,9 @@ on either edge. No elapsed-time improvement has been established.
 
 ## Next batch
 
-**Verification.** Extend #351 to sequences with different element types
-in one call. Check each writer and terminal measure against its own
-parameter type and preserve the origin of each bound. Keep loop-carried replacements
+**Verification.** Extend #351 to checked index arguments. Carry the
+origin of each index through forwarding and require a nonnegative
+in-range value for every affected sequence before accepting a write. Keep loop-carried replacements
 unresolved until the loop invariant accounts for every version. Require a decreasing measure before accepting recursive proofs.
 Never replay a bound to prove it.
 Prove additional unguarded coverage across alternatives and guards only

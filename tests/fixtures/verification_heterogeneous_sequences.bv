@@ -1,0 +1,112 @@
+import "std/collections.bv";
+defn write_both(nums: List<Int>, flags: List<Bool>, v: Bool) -> Int { nums[0] = 9; flags[1] = v; term flags.Count#(); };
+defn reverse(flags: List<Bool>, nums: List<Int>) -> Int { term write_both(nums,flags,true); };
+defn scatter(a: List<Bool>, nums: List<Int>, b: List<Bool>) -> Int { reverse(a,nums); term reverse(b,nums); };
+defn label(s: String, flags: List<Bool>) -> Int { flags[1] = false; term CharCount#(s); };
+defn unknown(nums: List<Int>, flags: List<Bool>) -> Int { nums[0] = Argc#(); term flags.Count#(); };
+defn cycle(nums: List<Int>, flags: List<Bool>) -> Int { term cycle(nums,flags); };
+defn both() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    write_both(n,f,false);
+    term f.Count#();
+};
+defn backwards() [true][term == 1] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    reverse(f,n);
+    term n.Count#();
+};
+defn wrong_receiver() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    reverse(f,n);
+    term n.Count#();
+};
+defn too_short() [true][term == 1] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    f = [true];
+    reverse(f,n);
+    term n.Count#();
+};
+defn second_edge() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    let b: List<Bool> = [false];
+    scatter(f,n,b);
+    term f.Count#();
+};
+defn first_edge() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    let b: List<Bool> = [false];
+    scatter(b,n,f);
+    term f.Count#();
+};
+defn shared_edge() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    scatter(f,n,f);
+    term f.Count#();
+};
+defn copy_ok() [true][term == 1] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    let b: List<Bool> = f;
+    f = [false];
+    reverse(b,n);
+    term f.Count#();
+};
+defn direct_ok() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    f[1] = true;
+    n[0] = 2;
+    term f.Count#();
+};
+defn direct_short() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    n[1] = 3;
+    term f.Count#();
+};
+defn loop_ok() [true][term == 1] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    foreach i in 0..f.Count#() { reverse(f,n); };
+    term n.Count#();
+};
+defn opaque() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    unknown(n,f);
+    term f.Count#();
+};
+defn recursive() [true][term == 1] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    cycle(n,f);
+    term n.Count#();
+};
+defn byte_length() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    let s: String = "é";
+    label(s,f);
+    term s::Length;
+};
+defn characters() [true][term == 1] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    let s: String = "é";
+    label(s,f);
+    term CharCount#(s);
+};
+defn wrong_chars() [true][term == 2] -> Int {
+    let n: List<Int> = [1];
+    let f: List<Bool> = [true,false];
+    let s: String = "é";
+    label(s,f);
+    term CharCount#(s);
+};

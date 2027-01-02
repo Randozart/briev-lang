@@ -971,3 +971,46 @@ fn mixed_calls_check_scalar_evaluation_and_sequence_slots_separately() {
         );
     }
 }
+
+#[test]
+fn different_sequence_types_keep_their_own_bounds_and_measures() {
+    let (code, json) = run(include_str!(
+        "fixtures/verification_heterogeneous_sequences.bv"
+    ));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_ne!(code, 0);
+    let entry = |name: &str| declaration(&report, name);
+    for name in [
+        "both",
+        "backwards",
+        "shared_edge",
+        "copy_ok",
+        "direct_ok",
+        "loop_ok",
+        "byte_length",
+        "characters",
+    ] {
+        assert_eq!(entry(name)["proof"], "independent", "{name}");
+    }
+    for name in ["wrong_receiver", "wrong_chars"] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "violated",
+            "{name}"
+        );
+    }
+    for name in [
+        "too_short",
+        "second_edge",
+        "first_edge",
+        "direct_short",
+        "opaque",
+        "recursive",
+    ] {
+        assert_eq!(
+            entry(name)["obligations"][0]["verdict"],
+            "skipped",
+            "{name}"
+        );
+    }
+}

@@ -421,11 +421,10 @@ to change verification outcomes.
 | Collection count | A growable compiler-managed local initialized with an empty list or integer, Boolean, character or byte literals, read through `Count#()`. | Fixed storage, user operators, escapes and unverified mutation invalidate this model. |
 | String measures | An explicitly typed standard handle initialized with valid UTF-8 literal bytes. Count bytes for `::Length` and Unicode scalars for `CharCount#`. | No decoding assumption for arbitrary bytes, slices or concatenations. |
 
-Both literal projections allow intervening discarded calls on that exact
-binding. Resolve a unique definition at every step. Require one ordinary
-parameter, trivial contracts, no watchdog and an acyclic chain of direct
-forwarders ending in an inert literal or the same checked class of measure
-on that parameter. Check local effects separately from each forwarded edge.
+Both literal projections allow intervening discarded calls on tracked
+bindings. Resolve a unique definition at every step. Require trivial
+contracts, no watchdog and an acyclic graph of checked operations.
+Check local effects separately from each forwarded edge.
 A checked terminal measure supplies its own read witness because general
 method dispatch has unknown effects. This proves no call result, allocation
 success or equality of sequence contents. [Call controls](../../tests/fixtures/verification_measures.bv).
@@ -435,10 +434,10 @@ same checked local, recompute its measure and discard the old fact.
 The assignment target supplies the collection type when the list
 expression has no annotation. A conflicting annotation blocks the proof.
 Separate signed-word and Boolean locals may be initialized and assigned
-same-type literals. Each write must resolve to the recorded local
+same-type literals or checked scalar copies. Each write must resolve to the recorded local
 declaration.
 
-Track each same-type sequence local by its HIR declaration key. A
+Track each sequence local by its HIR declaration key and exact checked type. A
 fresh literal gives the binding a version with a checked measure. Copy
 the source version on declaration or straight-line assignment. Read the
 right-hand side before updating only the target. For example, after
@@ -457,9 +456,22 @@ The proof covers only the count. Custom writers, unknown indices and
 unchecked computations stay outside the projection.
 See [aggregate controls](../../tests/fixtures/verification_aggregate_measures.bv).
 
-A discarded helper may take one or more tracked sequences of the same
-type alongside signed 64-bit words and Booleans in any position.
-It may mix checked stores with discarded calls on those parameters,
+A discarded helper may take tracked sequences of different types
+alongside signed 64-bit words and Booleans in any position. Resolve
+the writer from the indexed base and its element type. At each call
+edge, check the exact type of every argument against its own formal.
+A helper writing `flags[1]` still requires two Booleans even if another
+parameter supplies a longer integer list.
+
+Keep collection slots separate from validated UTF-8 text. The receiver
+and operation together select the measure at each use. For example,
+the same `"é"` yields two bytes for `::Length` and one character for
+`CharCount#`. Neither result can discharge a collection slot bound.
+Resolve the receiver separately for a loop bound, a helper's terminal
+read and the enclosing return.
+[Different sequence types](../../tests/fixtures/verification_heterogeneous_sequences.bv).
+
+A helper may mix checked stores with discarded calls on its parameters,
 then return an inert literal, a parameter's measure or another direct
 call. Resolve each callee through checked HIR and require an unconstrained
 helper without a watchdog. Rebinding inside the helper, unknown right-hand
