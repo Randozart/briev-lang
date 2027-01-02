@@ -519,3 +519,38 @@ endprogram measure_text();
         32,
     );
 }
+
+#[test]
+fn recursive_counterexamples_execute_before_the_recursive_step() {
+    check_range_program(
+        include_str!("fixtures/verification_recursive_returns.bv"),
+        32,
+    );
+}
+
+#[test]
+fn recursive_base_and_step_execute_at_signed_limits() {
+    let src = concat!(
+        include_str!("fixtures/verification_induction_positive.bv"),
+        r#"
+defn observe() -> Int {
+    when countdown(0) != 0 || countdown(4) != 0 { term 1; };
+    when traverse("") != 0 || traverse("é!") != 3 { term 2; };
+    when upper(9223372036854775806) != 1 { term 3; };
+    when lower(-9223372036854775807) != 0 { term 4; };
+    when two(1) != 1 || two(-1) != 0 { term 5; };
+    term 32;
+};
+endprogram observe();
+"#
+    );
+    check_range_program(src, 32);
+}
+
+#[test]
+fn recursive_stdlib_counters_and_buffer_identity() {
+    check_range_program(
+        include_str!("fixtures/verification_recursive_stdlib.bv"),
+        32,
+    );
+}

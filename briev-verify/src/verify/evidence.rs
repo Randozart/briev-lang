@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Trace {
+    pub(super) induction: bool,
     capture: bool,
     next: usize,
     facts: Vec<(String, String)>,
@@ -33,6 +34,7 @@ impl Trace {
 }
 
 struct Proof {
+    induction: bool,
     index: usize,
     name: String,
     complete: bool,
@@ -80,6 +82,7 @@ impl Evidence {
             facts.push((callee.clone(), fact.clone(), status));
         }
         self.0.push(Proof {
+            induction: trace.induction,
             index,
             name: name.into(),
             complete: complete(r),
@@ -256,8 +259,12 @@ impl Graph<'_> {
                 })
             })
             .collect();
-        json!({"reverse_edges":reverse,"diagnostics":diagnostics,"id":id,"name":p.name,"module":self.modules.get(&p.name),"complete":p.complete,
-            "obligations":obligations,"facts":facts,"proof":class,"unresolved":unresolved})
+        let mut entry = json!({"reverse_edges":reverse,"diagnostics":diagnostics,"id":id,"name":p.name,"module":self.modules.get(&p.name),"complete":p.complete,
+            "obligations":obligations,"facts":facts,"proof":class,"unresolved":unresolved});
+        if p.induction {
+            entry["induction"] = json!({"partial_correctness":"proven","termination":"proven","order":"strict_signed_word"});
+        }
+        entry
     }
 }
 

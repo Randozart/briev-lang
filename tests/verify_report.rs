@@ -1238,3 +1238,77 @@ fn repeated_text_doubling_stops_before_materializing_unbounded_content() {
         "skipped"
     );
 }
+
+#[test]
+fn induction_requires_all_bases_entry_and_signed_progress() {
+    let (code, json) = run(concat!(
+        include_str!("fixtures/verification_induction_positive.bv"),
+        include_str!("fixtures/verification_induction.bv")
+    ));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let entry = |name: &str| declaration(&report, name);
+    assert_eq!(code, 1);
+    let solver = briev_verify::smt::is_z3_available();
+    for name in ["countdown", "walk", "upper", "lower", "two"] {
+        let p = entry(name);
+        if solver {
+            assert_eq!(p["proof"], "independent", "{p}");
+            assert_eq!(p["induction"]["partial_correctness"], "proven");
+            assert_eq!(p["induction"]["termination"], "proven");
+            assert_eq!(p["facts"].as_array().unwrap().len(), 0);
+        } else {
+            assert_eq!(p["proof"], "unknown", "{p}");
+            assert!(p.get("induction").is_none());
+        }
+    }
+    let caller = entry("traverse");
+    assert_eq!(
+        caller["proof"],
+        if solver { "independent" } else { "conditional" }
+    );
+    assert_eq!(caller["facts"][0]["target"], entry("walk")["id"]);
+    assert_eq!(caller["facts"][0]["replay"], "retained");
+    for name in [
+        "stuck",
+        "wrap",
+        "failed",
+        "skip_max",
+        "under",
+        "changed",
+        "unstable",
+        "nested",
+        "frozen",
+        "unchecked",
+        "left_a",
+        "right_a",
+    ] {
+        let p = entry(name);
+        assert_eq!(p["proof"], "unknown", "{p}");
+        assert!(p.get("induction").is_none());
+    }
+    for name in ["wrong", "bad_second"] {
+        assert_eq!(entry(name)["obligations"][0]["verdict"], "violated");
+    }
+}
+
+#[test]
+fn reachable_recursive_returns_have_executable_witnesses() {
+    let (code, json) = run(include_str!("fixtures/verification_recursive_returns.bv"));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(code, 1);
+    let failures = report["violated"].as_array().unwrap();
+    assert_eq!(failures.len(), 3, "{failures:?}");
+    for (name, args, term) in [
+        ("line_number_loop", r#""", 0, 0, -1"#, 0),
+        ("common_prefix_loop", r#""", "", -1, -1"#, -1),
+        ("common_suffix_loop", r#""", "", -1, -1"#, -1),
+    ] {
+        let witness = format!("{name}({args}) returns term = {term}");
+        assert!(
+            failures
+                .iter()
+                .any(|v| v["name"] == name && v["reason"].as_str().unwrap().contains(&witness)),
+            "{failures:?}"
+        );
+    }
+}

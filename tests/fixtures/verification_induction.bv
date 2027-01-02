@@ -1,0 +1,14 @@
+defn stuck(n: Int) [true][term >= 0] -> Int { when n == 0 { term 0; }; term stuck(n); };
+defn wrap(n: Int) [true][term >= 0] -> Int { when n == 0 { term 0; }; term wrap(n + 1); };
+defn failed(n: Int) [n >= 0][term >= 0] -> Int { when n == 0 { term 0; }; term failed(n - 2); };
+defn wrong(n: Int) [n >= 0][term >= 0] -> Int { when n == 0 { term -1; }; term wrong(n - 1); };
+defn left_a(i: Int) [true][term >= 0] -> Int { term right_a(i); };
+defn right_a(i: Int) [true][term >= 0] -> Int { term left_a(i); };
+defn unchecked(n: Int) [true][term >= 0] -> Int { term countdown(n); };
+defn skip_max(n: Int) [n >= 0][term >= 0] -> Int { when n == 9223372036854775807 { term 1; }; term skip_max(n + 2); };
+defn under(n: Int) [true][term >= 0] -> Int { when n == (-9223372036854775807 - 1) { term 0; }; term under(n - 2); };
+defn bad_second(n: Int) [true][term >= 0] -> Int { when n < 0 { term 0; }; when n == 0 { term -1; }; term bad_second(n - 1); };
+defn changed(n: Int, k: Int) [true][term >= 0] -> Int { when n <= 0 { term 0; }; term changed(n - 1, k + 1); };
+defn unstable(n: Int) [true][term >= n] -> Int { when n <= 0 { term 0; }; term unstable(n - 1); };
+defn nested(n: Int) [true][term >= 0] -> Int { when n <= 0 { term 0; }; term nested(n - 1) - 1; };
+defn frozen(n: Int) [true][term >= 0] -> Int { term frozen(n); };

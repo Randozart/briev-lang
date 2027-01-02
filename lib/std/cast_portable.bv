@@ -66,20 +66,26 @@ out defn int_to_str(n: Int) [true][term::Length >= 0] -> String {
 };
 
 // pos_digit_count — decimal digit count (n >= 0).
-defn pos_digit_count(n: Int, acc: Int) [true][term >= 1] -> Int {
+defn pos_digit_count(n: Int, acc: Int) [n >= 0 && acc >= 0][term >= 1] -> Int {
+    // 2027-01-02 (#349): saturate at the target word limit. Ordinary
+    // conversion starts at zero and cannot reach this boundary.
+    when acc + 1 < 0 { term acc; };
     when n < 10 { term acc + 1; };
     term pos_digit_count(n / 10, acc + 1);
 };
 
 // neg_digit_count — digit count of n <= 0's magnitude (INT64_MIN-safe).
 defn neg_digit_count(n: Int, acc: Int) [n <= 0 && acc >= 0][term >= 1] -> Int {
+    // 2027-01-02 (#349): saturate at the target word limit. Ordinary
+    // conversion starts at zero and cannot reach this boundary.
+    when acc + 1 < 0 { term acc; };
     when n > -10 { term acc + 1; };
     term neg_digit_count(n / 10, acc + 1);
 };
 
 // fill_pos — write n's digits into buf[stop-1 ..] backwards; returns buf.
 defn fill_pos(n: Int, buf: Int, stop: Int, buf_ret: Int)
-    [n >= 0][term >= 0] -> Int {
+    [n >= 0][term == buf_ret] -> Int {
     when stop <= 0 {
         term buf_ret;
     };
@@ -93,7 +99,7 @@ defn fill_pos(n: Int, buf: Int, stop: Int, buf_ret: Int)
 
 // fill_neg — same for n <= 0 (srem keeps the sign; 48 - digit encodes).
 defn fill_neg(n: Int, buf: Int, stop: Int, buf_ret: Int)
-    [n <= 0][term >= 0] -> Int {
+    [n <= 0][term == buf_ret] -> Int {
     when stop <= 0 {
         term buf_ret;
     };
@@ -308,7 +314,7 @@ out defn str_to_float(s: String) [true][term >= 0.0 || term < 0.0] -> Float {
 };
 
 // pf_ws — skip isspace (space, \t \n \v \f \r).
-defn pf_ws(s: String, i: Int, len: Int) [true][term >= 0] -> Int {
+defn pf_ws(s: String, i: Int, len: Int) [i >= 0][term >= 0] -> Int {
     when i >= len {
         term i;
     };
@@ -832,7 +838,7 @@ out defn briev_mask_select(data: Int, mask: Int, mask_len: Int)
 
 // gather_bytes — two-index walk: i reads data/mask, w writes obuf.
 defn gather_bytes(data: Int, mask: Int, obuf: Int, ml: Int, i: Int, w: Int)
-    [true][term >= 0]
+    [true][term == obuf]
     -> Int
 {
     when i >= ml {
@@ -1025,7 +1031,7 @@ out defn briev_slice_range_f32(data: Int, n: Int, lo: Int, hi: Int)
 
 // slice_f32_copy — widen f32 elements into obuf slots 1..
 defn slice_f32_copy(data: Int, obuf: Int, l: Int, len: Int, i: Int)
-    [true][term >= 0]
+    [true][term == obuf]
     -> Int
 {
     when i >= len {
@@ -1116,7 +1122,7 @@ out defn briev_slice_strided_f32(data: Int, n: Int, lo: Int, hi: Int, step: Int)
 
 // slice_f32_strided_copy — widen strided f32 elements into obuf slots 1..
 defn slice_f32_strided_copy(data: Int, obuf: Int, l: Int, s: Int, len: Int, i: Int)
-    [true][term >= 0]
+    [true][term == obuf]
     -> Int
 {
     when i >= len {

@@ -1,3 +1,16 @@
+## 2027-01-02 — Recursive early exits and standard-library domains (#349)
+
+At fc028fc01 the verifier skipped three false bounds on immediate returns.
+[Executable controls](tests/fixtures/verification_recursive_returns.bv)
+return 0, −1 and −1 before any recursive call. Their wrappers have different
+entry domains. These witnesses say nothing about wrapper correctness.
+
+The same check exposed eight false native helper contracts. Digit counters,
+whitespace scans and task counts start nonnegative. Digit and task counts
+now saturate at the signed limit. The five buffer helpers return their
+input address exactly, including its sign bit. The portable lane shares
+the digit, whitespace and buffer corrections. Public guarantees are unchanged.
+
 ## 2027-01-02 — Concatenation lost its checked HIR result (#348)
 
 At 931935492, rewriting text addition to Concat left the operands typed

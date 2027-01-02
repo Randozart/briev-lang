@@ -3457,11 +3457,20 @@ is clear in each, so the OR cannot set it), and `(x & m) << k >= 0` only when th
 shifted maximum stays below the sign bit — a *checked* shift, because wrapping
 shift can otherwise push a positive value negative.
 
-**Contracted calls carry their declarations.** A call to a callee with an explicit
-postcondition becomes an opaque atom carrying that postcondition's facts. This is
-what reaches memory-reading accessors (`byte_at`, `byte_raw`) and recursive helpers
-(`pow2`, `pow10`), which can never earn a value summary — the callee's *body* is
-never inspected, only what it declares. Five restrictions keep it sound:
+**Checked recursion.** For a direct tail-recursive definition, the body
+verifier can prove a result-only predicate by checking every guarded base
+return and the recursive entry condition. One signed 64-bit argument must
+move strictly in a fixed direction without wrapping, with the others
+unchanged. The report records both partial correctness and termination
+under `induction` when these checks succeed. An unresolved cycle supplies
+neither guarantee. A concrete early return can still refute a contract
+independently of later calls.
+
+**Contracted calls carry their declarations.** A contracted call can
+supply an opaque atom carrying declared facts. The report tracks their
+dependence on the callee proof. A directly recursive definition with a
+nontrivial entry requirement currently supplies no such fact to other
+callers. The following restrictions apply to modular substitution.
 
 1. **declared** postconditions only — never a body;
 2. only posts that **bound the result against a literal** are substituted (a value

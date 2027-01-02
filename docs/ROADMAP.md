@@ -7,6 +7,12 @@ Start here for the eight tracks and 72 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Current position
 
+**[Checked recursion](plans/2027-01-02-173123-checked-recursion.md).**
+#349 checks direct tail calls with one strictly advancing signed word,
+guarded base returns and an unchanged result predicate. The proof report
+separates termination from partial correctness. Mutual induction, changing
+accumulators and general relational postconditions remain open.
+
 **[Immutable text proofs](plans/2027-01-02-162611-immutable-text-proofs.md).**
 #348 preserves checked concatenation types in HIR. Exact UTF-8 versions
 support byte and scalar counts, contiguous slices, prefix and suffix

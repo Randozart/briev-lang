@@ -1,0 +1,6 @@
+defn countdown(n: Int) [n >= 0][term >= 0] -> Int { when n == 0 { term 0; }; term countdown(n - 1); };
+defn walk(s: String, i: Int) [true][term >= 0] -> Int { when i < 0 { term 0; }; when i >= s::Length { term i; }; term walk(s, i + 1); };
+defn traverse(s: String) [true][term >= 0] -> Int { term walk(s, 0); };
+defn upper(n: Int) [n >= 0][term >= 0] -> Int { when n == 9223372036854775807 { term 1; }; term upper(n + 1); };
+defn lower(n: Int) [true][term >= 0] -> Int { when n == (-9223372036854775807 - 1) { term 0; }; term lower(n - 1); };
+defn two(n: Int) [true][term >= 0] -> Int { when n < 0 { term 0; }; when n == 0 { term 1; }; term two(n - 1); };

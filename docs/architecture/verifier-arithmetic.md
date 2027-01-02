@@ -420,6 +420,32 @@ The additive `diagnostics` array identifies reachable dependency cycles
 with `proof.dependency_cycle`, the reporting declaration ID and the target
 of the back edge. A cycle supplies no evidence of induction or termination.
 
+[Direct induction](../plans/2027-01-02-173123-checked-recursion.md)
+checks a single recursive definition against its original body before
+accepting any self fact. Each guard must return one value. Check the
+postcondition with that value substituted under entry, all earlier guards
+false and this guard true. On the remaining path require a final call to
+the same definition, with all parameters identical except one signed
+64-bit word advanced by a positive literal through addition or subtraction.
+Require both the substituted precondition and strict signed progress in
+that direction. A finite ordered word cannot advance strictly forever.
+A step through either signed endpoint fails the bitvector comparison.
+No potentially overflowing distance is computed.
+
+The result predicate refers only to the returned word. A tail return
+therefore transfers it unchanged. The solver must discharge every query.
+The report adds an `induction` object only on success. Its
+`partial_correctness` and `termination` fields both read `proven`.
+This establishes mathematical termination under the entry condition,
+with no physical stack or allocation guarantee. Other cycles retain
+ordinary dependency diagnostics.
+
+For refutation, replay the first guarded return with zero and minus one
+on up to six trailing argument positions, zero on earlier words and
+empty handles. Require concrete entry, guard, return and contradictory
+postcondition. A later opaque call cannot change that exit. Failure to
+find a witness never establishes validity. See the [executable controls](../../tests/fixtures/verification_recursive_returns.bv).
+
 Following retained edges produces `unresolved` IDs. A complete proof is
 `independent` if this traversal discharges all dependencies, `conditional`
 if it reaches incomplete bodies, and `unknown` on cycles, ambiguous targets

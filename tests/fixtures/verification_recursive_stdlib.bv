@@ -1,0 +1,14 @@
+defn verify_inputs() -> Int {
+    when pos_digit_count(0, 9223372036854775807) != 9223372036854775807 { term 1; };
+    when neg_digit_count(-12, 9223372036854775806) != 9223372036854775807 { term 2; };
+    when fill_pos(0, 0, 0, -1) != -1 { term 3; };
+    when fill_neg(0, 0, 0, -1) != -1 { term 4; };
+    when gather_bytes(0, 0, -1, 0, 0, 0) != -1 { term 5; };
+    when slice_f32_copy(0, -1, 0, 0, 0) != -1 { term 6; };
+    when slice_f32_strided_copy(0, -1, 0, 1, 0, 0) != -1 { term 7; };
+    when task_progress(9223372036854775807) != 9223372036854775807 { term 8; };
+    when task_progress(2) != 3 { term 9; };
+    when pf_ws(" a", 0, 2) != 1 { term 10; };
+    term 32;
+};
+endprogram verify_inputs();

@@ -1,0 +1,31 @@
+import "std/byte_at.bv";
+defn line_number_loop(content: String, off: Int, i: Int, n: Int)
+    [true][term >= 1] -> Int
+{
+    when i >= off { term n + 1; };
+    when byte_at(content, i) == 10 { term line_number_loop(content, off, i + 1, n + 1); };
+    term line_number_loop(content, off, i + 1, n);
+};
+defn common_prefix_loop(a: String, b: String, i: Int, lim: Int)
+    [true][term >= 0] -> Int
+{
+    when i >= lim { term i; };
+    when a[i:i+1] != b[i:i+1] { term i; };
+    term common_prefix_loop(a, b, i + 1, lim);
+};
+defn common_suffix_loop(a: String, b: String, i: Int, lim: Int)
+    [true][term >= 0] -> Int
+{
+    when i >= lim { term i; };
+    when a[a::Length - 1 - i:a::Length - i] != b[b::Length - 1 - i:b::Length - i] {
+        term i;
+    };
+    term common_suffix_loop(a, b, i + 1, lim);
+};
+defn observe() -> Int {
+    when line_number_loop("", 0, 0, -1) != 0 { term 1; };
+    when common_prefix_loop("", "", -1, -1) != -1 { term 2; };
+    when common_suffix_loop("", "", -1, -1) != -1 { term 3; };
+    term 32;
+};
+endprogram observe();

@@ -275,6 +275,7 @@ macro_rules! z3_profile_record {
 mod calls;
 mod endpoints;
 pub mod evidence;
+mod induction;
 mod interval;
 mod literals;
 use interval::{Interval as Bound, Relation};
@@ -756,18 +757,6 @@ fn verify_projected(
         let verify = |body: &[Statement]| {
             let mut result = BodyReport::default();
             let report = &mut result;
-            const HANDLE_CLAIM: &str = "a handle-returning contract about the value is outside the word model (length claims are modelled)";
-            let reason = crate::domain::unsupported_declaration(item, resolve, &globals)
-                .or_else(|| endpoints::unsupported(item, resolve))
-                .or_else(|| unsupported_length_reflection(body, &value_types))
-                .or_else(|| {
-                    unsupported_handle_claim(item, &contract.post_condition)
-                        .then(|| HANDLE_CLAIM.into())
-                });
-            if let Some(reason) = reason {
-                report.skipped.push(format!("{name}: {reason}"));
-                return result;
-            }
             // A loop carrying an `invariant` annotation is proved by its three
             // Hoare obligations, not as one straight-line body. Each obligation is
             // loop-free, so the ordinary path walk discharges it.
@@ -786,13 +775,23 @@ fn verify_projected(
                 },
                 source_has_gate,
             };
+            if let Some(reason) = admission_reason(&context, resolve, &globals, &value_types) {
+                report.skipped.push(format!("{name}: {reason}"));
+                return (result, false);
+            }
+            if !source_has_gate && let Some(outcome) = induction::check(item, resolve, output) {
+                let proved = matches!(outcome, VerifiedBody::Proven);
+                record_verified(report, name, outcome);
+                return (result, proved);
+            }
             verify_signature(report, context, ast_output, output);
-            result
+            (result, false)
         };
-        let result = verify(&lowered);
+        let (result, certified) = verify(&lowered);
+        trace.induction = certified;
         if let Some(graph) = evidence.as_deref_mut() {
             graph.record((item_index, name), &result, trace, |omit| {
-                verify(&lower(omit))
+                verify(&lower(omit)).0
             });
         }
         report.append(result);
@@ -813,6 +812,22 @@ fn emit_profile() {
 // propositions to prove.
 fn proof_target(item: &TopLevel) -> Option<(&str, &crate::ast::Contract, &[Statement])> {
     contract_target(item).filter(|(_, c, _)| c.explicit && !trivially_true(&c.post_condition))
+}
+
+fn admission_reason(
+    ctx: &BodyContext<'_>,
+    resolve: &crate::domain::TypeResolver<'_>,
+    globals: &HashSet<String>,
+    value_types: &HashMap<String, Type>,
+) -> Option<String> {
+    const HANDLE_CLAIM: &str = "a handle-returning contract about the value is outside the word model (length claims are modelled)";
+    crate::domain::unsupported_declaration(ctx.item, resolve, globals)
+        .or_else(|| endpoints::unsupported(ctx.item, resolve))
+        .or_else(|| unsupported_length_reflection(ctx.body, value_types))
+        .or_else(|| {
+            unsupported_handle_claim(ctx.item, &ctx.contract.post_condition)
+                .then(|| HANDLE_CLAIM.into())
+        })
 }
 
 fn unsupported_handle_claim(item: &TopLevel, post: &Expr) -> bool {
@@ -1288,6 +1303,11 @@ fn build_call_contracts<'a>(items: impl Iterator<Item = &'a TopLevel>) -> CallCo
     for item in items {
         match item {
             TopLevel::Definition(d) => {
+                // 2027-01-02 (#349): a recursive entry requirement is local
+                // to the edge. Until call lowering proves it, withhold the fact.
+                if !trivially_true(&d.contract.pre_condition) && induction::recursive(d) {
+                    continue;
+                }
                 collect(&d.name, &d.parameters, &d.contract, d.output_type.as_ref())
             }
             TopLevel::Transaction(t) => {
